@@ -39,6 +39,7 @@ import {
 import { ClubCycleReadinessService } from '../common/services/club-cycle-readiness.service';
 import { LegalService } from '../legal/legal.service';
 import { CountryAgePolicyService } from '../common/age/country-age-policy.service';
+import { RegistrationAgeBlockService } from '../common/age/registration-age-block.service';
 import { FamilyFeatureFlagsService } from '../guardianships/family-feature-flags.service';
 import { SupervisionStateService } from '../guardianships/supervision-state.service';
 import { LoginFailureCounter } from './login-failure-counter';
@@ -216,6 +217,11 @@ describe('AuthService', () => {
     getStatus: jest.fn(),
   };
 
+  const mockAgeBlock = {
+    isBlocked: jest.fn(),
+    block: jest.fn(),
+  };
+
   const mockCountryAgePolicy = {
     getPolicy: jest.fn(),
   };
@@ -262,6 +268,8 @@ describe('AuthService', () => {
   const flushEvents = () => new Promise<void>((r) => setImmediate(r));
 
   beforeEach(async () => {
+    mockAgeBlock.isBlocked.mockReset().mockResolvedValue(false);
+    mockAgeBlock.block.mockReset().mockResolvedValue(undefined);
     mockFamilyFlags.getAll.mockReset().mockReturnValue(FAMILY_FEATURES);
     mockFamilyFlags.isEnabled.mockReset().mockReturnValue(false);
     mockSupervisionState.describe.mockReset();
@@ -340,6 +348,7 @@ describe('AuthService', () => {
         { provide: ConfigService, useValue: mockConfigService },
         { provide: LegalService, useValue: mockLegalService },
         { provide: CountryAgePolicyService, useValue: mockCountryAgePolicy },
+        { provide: RegistrationAgeBlockService, useValue: mockAgeBlock },
         { provide: FamilyFeatureFlagsService, useValue: mockFamilyFlags },
         { provide: SupervisionStateService, useValue: mockSupervisionState },
         { provide: LoginFailureCounter, useValue: mockLoginFailures },
@@ -490,6 +499,43 @@ describe('AuthService', () => {
         expect(mockBetterAuthService.createUser).not.toHaveBeenCalled();
         expect(mockPrismaService.$transaction).not.toHaveBeenCalled();
         expect(mockLegalService.recordOnRegister).not.toHaveBeenCalled();
+      });
+
+      it('an under-age attempt sets the email block', async () => {
+        await expect(
+          service.register({ ...registerDto, birthday: yearsAgo(12) }),
+        ).rejects.toMatchObject({
+          code: ErrorCode.AUTH_REGISTRATION_AGE_BELOW_MINIMUM,
+        });
+        expect(mockAgeBlock.block).toHaveBeenCalledWith(registerDto.email);
+      });
+
+      it('a blocked email is refused with an adult birthday', async () => {
+        mockAgeBlock.isBlocked.mockResolvedValue(true);
+        await expect(
+          service.register({ ...registerDto, birthday: yearsAgo(30) }),
+        ).rejects.toMatchObject({
+          code: ErrorCode.AUTH_REGISTRATION_AGE_BELOW_MINIMUM,
+          status: 422,
+        });
+        expect(mockAgeBlock.isBlocked).toHaveBeenCalledWith(registerDto.email);
+        expect(mockBetterAuthService.createUser).not.toHaveBeenCalled();
+      });
+
+      it('a blocked email is refused when no birthday is sent', async () => {
+        mockAgeBlock.isBlocked.mockResolvedValue(true);
+        await expect(
+          service.register({ ...registerDto }),
+        ).rejects.toMatchObject({
+          code: ErrorCode.AUTH_REGISTRATION_AGE_BELOW_MINIMUM,
+        });
+        expect(mockBetterAuthService.createUser).not.toHaveBeenCalled();
+      });
+
+      it('an adult attempt does not set the block', async () => {
+        stubSuccessfulCreate();
+        await service.register({ ...registerDto, birthday: yearsAgo(30) });
+        expect(mockAgeBlock.block).not.toHaveBeenCalled();
       });
 
       it('lets a user who turned 13 yesterday register', async () => {

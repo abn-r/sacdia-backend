@@ -24,6 +24,7 @@ import type { FileStorageService } from '../common/services/file-storage.service
 import { ageToday, parseCalendarDate } from '../common/age/age.util';
 import type { AuthPrincipal } from '../auth/acting-for/auth-principal';
 import { CountryAgePolicyService } from '../common/age/country-age-policy.service';
+import { RegistrationAgeBlockService } from '../common/age/registration-age-block.service';
 import { ActingForCache } from '../auth/acting-for/acting-for.cache';
 import { AuthorizationContextService } from '../common/services/authorization-context.service';
 
@@ -37,6 +38,7 @@ export class UsersService {
     @Inject(FILE_STORAGE_SERVICE)
     private readonly fileStorage: FileStorageService,
     private readonly countryAgePolicy: CountryAgePolicyService,
+    private readonly registrationAgeBlock: RegistrationAgeBlockService,
     private readonly actingForCache: ActingForCache,
     private readonly authorizationContext: AuthorizationContextService,
   ) {}
@@ -287,6 +289,7 @@ export class UsersService {
     userId: string,
     birthdayInput: string,
     countryId: number | null,
+    email: string | null | undefined,
   ): Promise<void> {
     const parsed =
       parseCalendarDate(birthdayInput.slice(0, 10)) ?? new Date(birthdayInput);
@@ -297,8 +300,17 @@ export class UsersService {
       (await this.prisma.account.count({ where: { userId } })) > 0;
     if (!holdsAccount) return;
 
+    // "No retry" lock: an email that already declared an under-age birthday
+    // stays refused for 24 h whatever date is sent now.
+    if (await this.registrationAgeBlock.isBlocked(email)) {
+      throw new AppUnprocessableEntityException(
+        ErrorCode.USER_SELF_ACCOUNT_BELOW_MINIMUM_AGE,
+      );
+    }
+
     const policy = await this.countryAgePolicy.getPolicy(countryId);
     if (ageToday(parsed, policy.timeZone) < policy.minSelfLoginAge) {
+      await this.registrationAgeBlock.block(email);
       throw new AppUnprocessableEntityException(
         ErrorCode.USER_SELF_ACCOUNT_BELOW_MINIMUM_AGE,
       );
@@ -405,6 +417,13 @@ export class UsersService {
         userId,
         updateUserDto.birthday,
         existingUser.country_id,
+        // The email lock only applies when the birthday is being SET or
+        // CHANGED. Anyone can lock an email they know (an under-age register
+        // attempt with it), so a holder re-sending their stored birthday in a
+        // normal profile save must never be refused by it.
+        isSameCalendarDay(updateUserDto.birthday, existingUser.birthday)
+          ? null
+          : existingUser.email,
       );
     }
 

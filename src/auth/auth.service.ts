@@ -59,6 +59,7 @@ import {
   parseCalendarDate,
   toDateValue,
 } from '../common/age/age.util';
+import { RegistrationAgeBlockService } from '../common/age/registration-age-block.service';
 import {
   CountryAgePolicy,
   CountryAgePolicyService,
@@ -131,6 +132,7 @@ export class AuthService {
     private readonly config: ConfigService,
     private readonly legalService: LegalService,
     private readonly countryAgePolicy: CountryAgePolicyService,
+    private readonly registrationAgeBlock: RegistrationAgeBlockService,
     private readonly familyFlags: FamilyFeatureFlagsService,
     private readonly supervisionState: SupervisionStateService,
     private readonly loginFailures: LoginFailureCounter,
@@ -172,6 +174,14 @@ export class AuthService {
     birthday: Date | null;
     countryId: number | null;
   }> {
+    // "No retry" lock: an email that already declared an under-age birthday
+    // stays refused for 24 h, whatever birthday (or none) is sent now.
+    if (await this.registrationAgeBlock.isBlocked(dto.email)) {
+      throw new AppUnprocessableEntityException(
+        ErrorCode.AUTH_REGISTRATION_AGE_BELOW_MINIMUM,
+      );
+    }
+
     const countryId = await this.knownCountryId(dto.country_id);
     if (!dto.birthday) {
       return { supervised: false, birthday: null, countryId };
@@ -188,6 +198,7 @@ export class AuthService {
     const policy = await this.countryAgePolicy.getPolicy(dto.country_id);
     const age = ageToday(birthday, policy.timeZone);
     if (age < policy.minSelfLoginAge) {
+      await this.registrationAgeBlock.block(dto.email);
       throw new AppUnprocessableEntityException(
         ErrorCode.AUTH_REGISTRATION_AGE_BELOW_MINIMUM,
       );

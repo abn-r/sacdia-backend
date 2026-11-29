@@ -9,6 +9,7 @@ import {
 import { SeverityLevel } from './dto/update-user-medical.dto';
 import { ActingForCache } from '../auth/acting-for/acting-for.cache';
 import { CountryAgePolicyService } from '../common/age/country-age-policy.service';
+import { RegistrationAgeBlockService } from '../common/age/registration-age-block.service';
 import { AuthorizationContextService } from '../common/services/authorization-context.service';
 
 describe('UsersService', () => {
@@ -114,6 +115,11 @@ describe('UsersService', () => {
     ),
   };
 
+  const mockAgeBlock = {
+    isBlocked: jest.fn(),
+    block: jest.fn(),
+  };
+
   const mockCountryAgePolicy = {
     getPolicy: jest.fn(),
   };
@@ -139,6 +145,7 @@ describe('UsersService', () => {
         { provide: PrismaService, useValue: mockPrismaService },
         { provide: FILE_STORAGE_SERVICE, useValue: mockFileStorageService },
         { provide: CountryAgePolicyService, useValue: mockCountryAgePolicy },
+        { provide: RegistrationAgeBlockService, useValue: mockAgeBlock },
         { provide: ActingForCache, useValue: mockActingForCache },
         {
           provide: AuthorizationContextService,
@@ -912,6 +919,7 @@ describe('UsersService', () => {
   describe('update', () => {
     const existingUser = {
       user_id: 'u1',
+      email: 'self@example.com',
       country_id: 1,
       union_id: 2,
       local_field_id: 3,
@@ -1037,6 +1045,8 @@ describe('UsersService', () => {
           union_id: 2,
         });
         mockPrismaService.account.count.mockResolvedValue(1);
+        mockAgeBlock.isBlocked.mockResolvedValue(false);
+        mockAgeBlock.block.mockResolvedValue(undefined);
       });
 
       it('blocks an account holder setting a 10-year-old birthday and saves nothing', async () => {
@@ -1047,6 +1057,61 @@ describe('UsersService', () => {
           status: 422,
         });
         expect(mockPrismaService.users.update).not.toHaveBeenCalled();
+      });
+
+      it('under-age self edit sets the email block before rejecting', async () => {
+        mockAgeBlock.isBlocked.mockResolvedValue(false);
+        await expect(
+          service.update('u1', { birthday: yearsAgo(10) }, selfUser),
+        ).rejects.toMatchObject({
+          code: ErrorCode.USER_SELF_ACCOUNT_BELOW_MINIMUM_AGE,
+        });
+        expect(mockAgeBlock.block).toHaveBeenCalledWith(existingUser.email);
+      });
+
+      it('a blocked email is refused even with an adult birthday', async () => {
+        mockAgeBlock.isBlocked.mockResolvedValue(true);
+        await expect(
+          service.update('u1', { birthday: yearsAgo(30) }, selfUser),
+        ).rejects.toMatchObject({
+          code: ErrorCode.USER_SELF_ACCOUNT_BELOW_MINIMUM_AGE,
+          status: 422,
+        });
+        expect(mockAgeBlock.isBlocked).toHaveBeenCalledWith(existingUser.email);
+        expect(mockPrismaService.users.update).not.toHaveBeenCalled();
+      });
+
+      it('re-sending the stored birthday is never refused by the email lock', async () => {
+        // Anyone can lock an email they know; a normal profile save that
+        // carries the unchanged birthday must still go through.
+        mockPrismaService.users.findUnique.mockResolvedValue({
+          ...existingUser,
+          birthday: new Date('2000-03-15'),
+        });
+        mockAgeBlock.isBlocked.mockImplementation(
+          async (email: string | null) => email === existingUser.email,
+        );
+        await service.update('u1', { birthday: '2000-03-15' }, selfUser);
+        expect(mockAgeBlock.isBlocked).not.toHaveBeenCalledWith(
+          existingUser.email,
+        );
+        expect(mockPrismaService.users.update).toHaveBeenCalled();
+      });
+
+      it('an adult birthday does not set the block', async () => {
+        await service.update('u1', { birthday: yearsAgo(30) }, selfUser);
+        expect(mockAgeBlock.block).not.toHaveBeenCalled();
+      });
+
+      it('guardian-acting edits are not gated by the email block', async () => {
+        mockAgeBlock.isBlocked.mockResolvedValue(true);
+        await service.update(
+          'u1',
+          { birthday: yearsAgo(10) },
+          { sub: 'u1', kind: 'guardian_acting' },
+        );
+        expect(mockAgeBlock.isBlocked).not.toHaveBeenCalled();
+        expect(mockAgeBlock.block).not.toHaveBeenCalled();
       });
 
       it('gates an unknown-age account (social sign-up before step 2) the same way: a 10-year-old birthday is 422', async () => {

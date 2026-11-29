@@ -10,6 +10,8 @@ export interface GateUserRow {
   birthday: Date | null;
   country_id: number | null;
   dependent_profile: { user_id: string } | null;
+  /** Better Auth credential rows: non-empty = holds their own account. */
+  account: Array<{ id: string }>;
 }
 
 const yearsAgo = (years: number): Date => {
@@ -25,6 +27,7 @@ export const gateAdultUser = (userId?: string): GateUserRow => ({
   birthday: new Date('1990-01-01T00:00:00.000Z'),
   country_id: null,
   dependent_profile: null,
+  account: [{ id: 'acc' }],
 });
 
 /** A dependent (under 13, with a dependent profile). */
@@ -33,6 +36,7 @@ export const gateDependentUser = (userId: string): GateUserRow => ({
   birthday: yearsAgo(9),
   country_id: null,
   dependent_profile: { user_id: userId },
+  account: [],
 });
 
 /** A self-registered teen: no dependent profile, under the age of majority. */
@@ -41,6 +45,7 @@ export const gateTeenUser = (userId?: string, years = 16): GateUserRow => ({
   birthday: yearsAgo(years),
   country_id: null,
   dependent_profile: null,
+  account: [{ id: 'acc' }],
 });
 
 /** `users.findMany` rows for a list of dependents. */

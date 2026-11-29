@@ -11,6 +11,7 @@ import { ErrorCode } from '../common/errors/error-codes';
 import { ClubRoleEligibilityService } from '../club-role-eligibility/club-role-eligibility.service';
 import { AuditLogsService } from '../audit-logs/audit-logs.service';
 import { ConsentGateService } from './consent-gate.service';
+import { loadDeclaredAgeFacts } from './assignment-activation-gate';
 import { verdictHasVerifyWork } from './consent-four-eyes';
 import { ActingForCache } from '../auth/acting-for/acting-for.cache';
 import {
@@ -265,10 +266,11 @@ export class MembershipRequestsService {
     options: { verifyOnly?: boolean },
   ) {
     const userIds = [...new Set(requests.map((request) => request.user_id))];
-    const [consent, consentStates, timeoutDays] = await Promise.all([
+    const [consent, consentStates, timeoutDays, ageFacts] = await Promise.all([
       this.consentGate.loadConsentBlocks(this.prisma, userIds, viewerId),
       this.consentGate.loadDependentConsent(this.prisma, userIds),
       this.getPendingTimeoutDays(),
+      loadDeclaredAgeFacts(this.prisma, userIds),
     ]);
     const visible = options.verifyOnly
       ? requests.filter((request) => {
@@ -279,6 +281,11 @@ export class MembershipRequestsService {
     return visible.map((request) => ({
       ...request,
       consent: consent.get(request.user_id) ?? null,
+      // Age is self-declared: the approver sees the age (never the birthday)
+      // and, for an adult with their own account, must confirm it on approve.
+      declared_age: ageFacts.get(request.user_id)?.declaredAge ?? null,
+      age_confirmation_required:
+        ageFacts.get(request.user_id)?.confirmationRequired ?? false,
       // `expires_at` is the stored base timeout; this one applies the real
       // rule the cron uses (same helper).
       effective_expires_at: effectiveMembershipExpiry({
@@ -302,16 +309,24 @@ export class MembershipRequestsService {
    * runs inside the transaction. A FROZEN or PURGED dependent is refused with
    * 404 MR_NOT_FOUND before any of that.
    *
+   * Declared age: an adult with their own account has a self-declared age, so
+   * the approver must pass `declaredAgeConfirmed: true` (409
+   * MR_DECLARED_AGE_CONFIRMATION_REQUIRED otherwise, nothing activated). The
+   * same predicate decides it in the pending list (`age_confirmation_required`).
+   * Minors and dependents are never asked (the consent gate covers them).
+   *
    * Audit trail: the schema has no approved_by_id / approved_at columns on
    * club_role_assignments, so the reviewer is recorded in audit_logs as
-   * `membership_request.approved` (actor = reviewer).
+   * `membership_request.approved` (actor = reviewer); when the age had to be
+   * confirmed the entry carries `declared_age` and `declared_age_confirmed`.
    */
   async approve(
     clubSectionId: number,
     assignmentId: string,
     approvedById: string,
+    options: { declaredAgeConfirmed?: boolean } = {},
   ) {
-    const { result, assignment } = await this.prisma.$transaction(
+    const { result, assignment, ageAudit } = await this.prisma.$transaction(
       async (tx) => {
         const pending = await tx.club_role_assignments.findFirst({
           where: {
@@ -330,7 +345,11 @@ export class MembershipRequestsService {
           const current = await tx.club_role_assignments.findUnique({
             where: { assignment_id: assignmentId },
           });
-          return { result: { count: 0 }, assignment: current };
+          return {
+            result: { count: 0 },
+            assignment: current,
+            ageAudit: null,
+          };
         }
         // A frozen or purged dependent is gone as far as the club is
         // concerned: nothing to approve, and no consent to look at.
@@ -342,6 +361,20 @@ export class MembershipRequestsService {
           throw new AppNotFoundException(ErrorCode.MR_NOT_FOUND);
         }
         await this.consentGate.assertApprovable(tx, pending.user_id);
+        // Self-declared age: the approver confirms it for adults with their own
+        // account. Before anything is activated.
+        const ageFacts = (
+          await loadDeclaredAgeFacts(tx, [pending.user_id])
+        ).get(pending.user_id);
+        let ageAudit: { declared_age: number | null } | null = null;
+        if (ageFacts?.confirmationRequired) {
+          if (options.declaredAgeConfirmed !== true) {
+            throw new AppConflictException(
+              ErrorCode.MR_DECLARED_AGE_CONFIRMATION_REQUIRED,
+            );
+          }
+          ageAudit = { declared_age: ageFacts.declaredAge };
+        }
         await this.roleEligibility.assertAssignment({
           userId: pending.user_id,
           roleName: pending.roles.role_name,
@@ -366,7 +399,7 @@ export class MembershipRequestsService {
             throw new AppNotFoundException(ErrorCode.MR_NOT_FOUND);
           }
         }
-        return { result, assignment };
+        return { result, assignment, ageAudit };
       },
     );
 
@@ -389,7 +422,12 @@ export class MembershipRequestsService {
       assignment.user_id,
     );
 
-    this.recordReviewAudit('approved', assignment, approvedById);
+    this.recordReviewAudit(
+      'approved',
+      assignment,
+      approvedById,
+      ageAudit ? { ...ageAudit, declared_age_confirmed: true } : undefined,
+    );
 
     this.emitRealtimeInvalidation(
       assignment.club_section_id,
@@ -858,6 +896,7 @@ export class MembershipRequestsService {
       club_section_id: number | null;
     },
     reviewerId: string,
+    extraChanges?: Record<string, unknown>,
   ): void {
     void this.auditLogs
       .recordEvent({
@@ -872,6 +911,7 @@ export class MembershipRequestsService {
           club_section_id: assignment.club_section_id,
           from_status: 'pending',
           to_status: outcome === 'approved' ? 'active' : 'rejected',
+          ...(extraChanges ?? {}),
         },
       })
       .catch((error: unknown) => {

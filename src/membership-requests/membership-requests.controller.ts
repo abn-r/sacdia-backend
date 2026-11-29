@@ -26,7 +26,7 @@ import {
 import { Throttle } from '@nestjs/throttler';
 import 'multer';
 import { MembershipRequestsService } from './membership-requests.service';
-import { RejectRequestDto, VerifyConsentDto } from './dto';
+import { ApproveRequestDto, RejectRequestDto, VerifyConsentDto } from './dto';
 import { ConsentVerificationService } from './consent-verification.service';
 import { DEFAULT_UPLOAD_OPTIONS } from '../common/constants/upload-limits.constants';
 import { AppForbiddenException } from '../common/errors/app.exception';
@@ -113,7 +113,7 @@ export class MembershipRequestsController {
   @ApiResponse({
     status: 200,
     description:
-      'Lista de solicitudes pendientes. Cada item incluye `expires_at` (timeout base almacenado, sin cambios) y `effective_expires_at` (ISO): el vencimiento real que aplica el cron. `consent.viewer_can_verify` (boolean) dice si QUIEN CONSULTA puede verificar el consentimiento ahora (true solo con ficha vigente subida, consentimiento pendiente y sin impedimento de cuatro ojos); `consent.viewer_verify_block` es `self_guardian` (es tutor vigente del menor), `self_custodian` (custodia del club y creó al menor, subió la ficha vigente o cedió al menor) o null (puede verificar, o no hay nada que verificar). Nunca se exponen ids de usuario. VISTA FILTRADA: quien consulta con consent:verify pero SIN club_members:approve en esa sección (un coordinador, o un rol de club con solo ese permiso) recibe únicamente las solicitudes con trabajo para él: menores con consentimiento pendiente de verificar Y ficha vigente subida; se omiten adultos, consentimientos ya verificados, menores sin ficha y adolescentes sin tutor vinculado. Si está impedido por cuatro ojos (self_guardian / self_custodian) la fila SÍ aparece, con el bloque que explica por qué. Con club_members:approve se listan todas, sin cambios. La lista no es paginada: el arreglo es el conjunto filtrado. Adulto: created_at + timeout base; menor con consentimiento pendiente: created_at + max(base, 30) dias; menor con consentimiento verificado: max(created_at, verified_at) + timeout base.',
+      'Lista de solicitudes pendientes. Cada item incluye `expires_at` (timeout base almacenado, sin cambios) y `effective_expires_at` (ISO): el vencimiento real que aplica el cron. `consent.viewer_can_verify` (boolean) dice si QUIEN CONSULTA puede verificar el consentimiento ahora (true solo con ficha vigente subida, consentimiento pendiente y sin impedimento de cuatro ojos); `consent.viewer_verify_block` es `self_guardian` (es tutor vigente del menor), `self_custodian` (custodia del club y creó al menor, subió la ficha vigente o cedió al menor) o null (puede verificar, o no hay nada que verificar). Nunca se exponen ids de usuario. `declared_age` (number|null) es la edad en años cumplidos hoy según la fecha de nacimiento autodeclarada (null sin fecha; nunca se expone la fecha) y `age_confirmation_required` (boolean) es true solo para un adulto con cuenta propia (no dependiente): quien aprueba debe enviar `declared_age_confirmed: true` en approve. VISTA FILTRADA: quien consulta con consent:verify pero SIN club_members:approve en esa sección (un coordinador, o un rol de club con solo ese permiso) recibe únicamente las solicitudes con trabajo para él: menores con consentimiento pendiente de verificar Y ficha vigente subida; se omiten adultos, consentimientos ya verificados, menores sin ficha y adolescentes sin tutor vinculado. Si está impedido por cuatro ojos (self_guardian / self_custodian) la fila SÍ aparece, con el bloque que explica por qué. Con club_members:approve se listan todas, sin cambios. La lista no es paginada: el arreglo es el conjunto filtrado. Adulto: created_at + timeout base; menor con consentimiento pendiente: created_at + max(base, 30) dias; menor con consentimiento verificado: max(created_at, verified_at) + timeout base.',
     schema: {
       example: {
         status: 'success',
@@ -126,6 +126,8 @@ export class MembershipRequestsController {
             created_at: '2026-10-01T12:00:00.000Z',
             expires_at: '2026-10-09T12:00:00.000Z',
             effective_expires_at: '2026-10-31T12:00:00.000Z',
+            declared_age: 9,
+            age_confirmation_required: false,
             consent: {
               required: true,
               dependent: true,
@@ -171,8 +173,9 @@ export class MembershipRequestsController {
   @ApiOperation({
     summary: 'Aprobar solicitud de membresía',
     description:
-      'Aprueba una solicitud de membresía pendiente, cambiando el estado a activo',
+      'Aprueba una solicitud de membresía pendiente, cambiando el estado a activo. El cuerpo es OPCIONAL: `{ declared_age_confirmed?: boolean }`. Si el item de la lista trae `age_confirmation_required: true` (adulto con cuenta propia, edad autodeclarada), quien aprueba debe enviar `declared_age_confirmed: true`; sin eso responde 409 MR_DECLARED_AGE_CONFIRMATION_REQUIRED y no se activa nada. Menores y dependientes no lo necesitan. La aprobación queda en auditoría con `declared_age` y `declared_age_confirmed`.',
   })
+  @ApiBody({ type: ApproveRequestDto, required: false })
   @ApiParam({ name: 'clubSectionId', type: Number })
   @ApiParam({ name: 'assignmentId', type: String })
   @ApiResponse({ status: 200, description: 'Solicitud aprobada' })
@@ -186,17 +189,19 @@ export class MembershipRequestsController {
   @ApiResponse({
     status: 409,
     description:
-      'MR_CONSENT_NOT_VERIFIED: the requester is a minor whose guardian consent is not verified yet. MR_ALREADY_PROCESSED: the request was already processed',
+      'MR_CONSENT_NOT_VERIFIED: the requester is a minor whose guardian consent is not verified yet. MR_DECLARED_AGE_CONFIRMATION_REQUIRED: the requester is an adult with their own account and the approver did not send declared_age_confirmed=true. MR_ALREADY_PROCESSED: the request was already processed',
   })
   async approve(
     @Param('clubSectionId', ParseIntPipe) clubSectionId: number,
     @Param('assignmentId', ParseUuidParamPipe) assignmentId: string,
     @CurrentUser() currentUser: CurrentUserPayload,
+    @Body() dto?: ApproveRequestDto,
   ) {
     const data = await this.membershipRequestsService.approve(
       clubSectionId,
       assignmentId,
       currentUser.sub,
+      { declaredAgeConfirmed: dto?.declared_age_confirmed },
     );
     return { status: 'success', data };
   }
