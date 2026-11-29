@@ -10,6 +10,17 @@ describe('ParseUuidParamPipe', () => {
     await expect(pipe.transform(id, meta)).resolves.toBe(id);
   });
 
+  it('accepts a non-RFC id that Postgres uuid parses (Nest 12 would not)', async () => {
+    const id = '00000000-0000-0000-0000-000000000002';
+    await expect(pipe.transform(id, meta)).resolves.toBe(id);
+  });
+
+  it('rejects a UUID-shaped value with a non-hex character', async () => {
+    await expect(
+      pipe.transform('0000000g-0000-0000-0000-000000000002', meta),
+    ).rejects.toMatchObject({ code: ErrorCode.GUARD_ID_PARAM_INVALID });
+  });
+
   it('rejects a malformed id with GUARD_ID_PARAM_INVALID (400)', async () => {
     await expect(pipe.transform('not-a-uuid', meta)).rejects.toMatchObject({
       code: ErrorCode.GUARD_ID_PARAM_INVALID,

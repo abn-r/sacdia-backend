@@ -1,4 +1,5 @@
 import { Injectable, Optional, ParseUUIDPipe } from '@nestjs/common';
+import { UUID_PARAM_PATTERN } from '../authorization/policies/request-values';
 import { AppBadRequestException } from '../errors/app.exception';
 import { ErrorCode } from '../errors/error-codes';
 
@@ -23,5 +24,16 @@ export class ParseUuidParamPipe extends ParseUUIDPipe {
       exceptionFactory: () =>
         new AppBadRequestException(ErrorCode.GUARD_ID_PARAM_INVALID),
     });
+  }
+
+  /**
+   * Accepts any `8-4-4-4-12` hex id, as Postgres `uuid` does and as the
+   * `PermissionsGuard` checks (`UUID_PARAM_PATTERN`). Nest 12's `'all'` mode
+   * requires an RFC version (1-8) and variant, which rejects ids that are
+   * valid in the DB (fixtures and seeded sentinels such as
+   * `00000000-0000-0000-0000-000000000002`).
+   */
+  protected override isUUID(str: unknown): boolean {
+    return typeof str === 'string' && UUID_PARAM_PATTERN.test(str);
   }
 }
