@@ -36,7 +36,7 @@ La documentación funcional por módulo vive en `../docs/features/`.
 
 ## Stack
 
-- NestJS 11 + TypeScript
+- NestJS 12 (paquetes ESM-only, consumidos desde CommonJS vía `require(esm)` de Node 24) + TypeScript
 - Prisma 7.9 + PostgreSQL (Neon). En development, `Slow query` WARN si la query dura más de 400ms (`SLOW_QUERY_WARN_MS`). 100ms era ruido de RTT a Neon us-east-1.
 - JWT via HS256 usando `BETTER_AUTH_SECRET` (Option C: BA handles auth, SACDIA signs JWT; `iss=https://api.sacdia.app`, `aud=sacdia:access`). QR member tokens usan `QR_JWT_SECRET` distinto (`aud=sacdia:qr-member`).
 - Redis (`CACHE_MANAGER`, fail-fast en prod; fallback in-memory solo en dev/test):
@@ -93,7 +93,7 @@ La documentación funcional por módulo vive en `../docs/features/`.
 - `FORCE_JAVASCRIPT_ACTIONS_TO_NODE24=true` sigue habilitado para que las acciones JavaScript corran alineadas con Node 24.
 - Deploy: Render.com (`render.yaml`, service "API Sacdia", Free plan; `prisma migrate deploy` runs at the end of the build, no preDeploy)
 - ESLint: reglas `no-unsafe-*` deshabilitadas para compatibilidad con Prisma (8328 → 0 errores)
-- Jest: `transformIgnorePatterns: []` para paquetes ESM; `prisma generate` corre antes de los tests
+- Jest: `transformIgnorePatterns: []` para paquetes ESM; el transform es `test/transformers/ts-jest-import-meta.transformer.js` (ts-jest + reescritura de `import.meta` en `node_modules`, que NestJS 12 usa); `prisma generate` corre antes de los tests
 - Unit tests: bloqueantes; el job ya no usa `continue-on-error`
 - Dependency audit: job `Dependency Audit` corre `pnpm run audit:security` (high/critical + allowlist). Bloqueante.
 - Rate limiting: `@nestjs/throttler` usa storage Redis distribuido cuando `REDIS_URL` está configurado.

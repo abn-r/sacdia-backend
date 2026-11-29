@@ -303,10 +303,10 @@ export class CamporeeScoringController {
     const validatedIdempotencyKey =
       idempotencyKey === undefined
         ? undefined
-        : await this.idempotencyKeyPipe.transform(idempotencyKey, {
+        : ((await this.idempotencyKeyPipe.transform(idempotencyKey, {
             type: 'custom',
             data: 'idempotency-key',
-          });
+          })) ?? undefined);
     const data = await this.service.submitScore(
       eventId,
       clubSectionId,

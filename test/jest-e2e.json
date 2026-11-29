@@ -4,10 +4,10 @@
   "testEnvironment": "node",
   "testRegex": ".e2e-spec.ts$",
   "transform": {
-    "^.+\\.(t|j)sx?$": "ts-jest"
+    "^.+\\.(t|j)sx?$": "<rootDir>/transformers/ts-jest-import-meta.transformer.js"
   },
   "transformIgnorePatterns": [
-    "/node_modules/.pnpm/(?!(jose@|jwks-rsa@|@scure\\+base@|@otplib\\+|otplib@|@noble\\+hashes@|@noble\\+ciphers@|p-limit@|yocto-queue@|@nestjs\\+passport@|@nestjs\\+schedule@|@nestjs\\+cache-manager@))"
+    "/node_modules/.pnpm/(?!(jose@|jwks-rsa@|@scure\\+base@|@otplib\\+|otplib@|@noble\\+hashes@|@noble\\+ciphers@|p-limit@|yocto-queue@|@nestjs\\+))"
   ],
   "moduleNameMapper": {
     "^src/(.*)$": "<rootDir>/../src/$1",
