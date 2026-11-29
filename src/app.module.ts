@@ -96,8 +96,10 @@ import { PermissionsGuard } from './common/guards/permissions.guard';
     ConfigModule.forRoot({
       isGlobal: true,
       validationSchema: envValidationSchema,
+      // @nestjs/config 12 passes Joi options through Standard Schema's
+      // `libraryOptions` (merged over its Joi defaults, incl. allowUnknown).
       validationOptions: {
-        abortEarly: false,
+        libraryOptions: { abortEarly: false },
       },
     }),
 

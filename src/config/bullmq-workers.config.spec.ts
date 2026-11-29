@@ -3,7 +3,6 @@ jest.mock('./firebase-admin.module', () => ({
 }));
 
 import { Logger } from '@nestjs/common';
-import { WORKER_METADATA } from '@nestjs/bullmq/dist/bull.constants';
 import { AchievementsProcessor } from '../achievements/achievements.processor';
 import { ACHIEVEMENTS_QUEUE } from '../achievements/achievements.constants';
 import { BackgroundJobsProcessor } from '../background-jobs/background-jobs.processor';
@@ -27,6 +26,11 @@ import {
   isBullmqWorkerEnabled,
   parseQueueList,
 } from './bullmq-workers.config';
+
+// @nestjs/bullmq 12 restricts its `exports` map to the package root, so the
+// internal constants module is no longer importable. This is the key that
+// `@Processor()` uses to store the worker options on the class.
+const WORKER_METADATA = 'bullmq:worker_metadata';
 
 beforeAll(() => {
   jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);

@@ -377,9 +377,13 @@ export class CamporeeOrdersController {
     if (idempotencyKey === undefined) {
       return undefined;
     }
-    return this.idempotencyKeyPipe.transform(idempotencyKey, {
-      type: 'custom',
-      data: 'idempotency-key',
-    });
+    // Nest 12 types ParseUUIDPipe.transform as `string | undefined | null`;
+    // null only comes back for a null input, which this method never passes.
+    return (
+      (await this.idempotencyKeyPipe.transform(idempotencyKey, {
+        type: 'custom',
+        data: 'idempotency-key',
+      })) ?? undefined
+    );
   }
 }
