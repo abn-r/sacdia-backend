@@ -487,6 +487,136 @@ describe('MembershipRequestsService', () => {
       });
     });
 
+    describe('declared age confirmation', () => {
+      const adultRow = () => ({
+        ...gateAdultUser(userId),
+        birthday: new Date('1990-01-01T00:00:00.000Z'),
+      });
+
+      it('adult with an account and no flag: 409, nothing activated, nothing audited', async () => {
+        transactionMock.users.findMany.mockResolvedValue([adultRow()]);
+
+        await expect(
+          service.approve(10, pendingAssignment.assignment_id, actorId),
+        ).rejects.toMatchObject({
+          code: ErrorCode.MR_DECLARED_AGE_CONFIRMATION_REQUIRED,
+          status: 409,
+        });
+        await expect(
+          service.approve(10, pendingAssignment.assignment_id, actorId, {
+            declaredAgeConfirmed: false,
+          }),
+        ).rejects.toMatchObject({
+          code: ErrorCode.MR_DECLARED_AGE_CONFIRMATION_REQUIRED,
+        });
+        expect(
+          transactionMock.club_role_assignments.updateMany,
+        ).not.toHaveBeenCalled();
+        expect(mockRoleEligibility.assertAssignment).not.toHaveBeenCalled();
+        expect(mockAuditLogs.recordEvent).not.toHaveBeenCalled();
+      });
+
+      it('adult with an account and the flag: approved and audited with the declared age', async () => {
+        transactionMock.users.findMany.mockResolvedValue([adultRow()]);
+
+        await service.approve(10, pendingAssignment.assignment_id, actorId, {
+          declaredAgeConfirmed: true,
+        });
+
+        expect(
+          transactionMock.club_role_assignments.updateMany,
+        ).toHaveBeenCalled();
+        expect(mockAuditLogs.recordEvent).toHaveBeenCalledTimes(1);
+        expect(mockAuditLogs.recordEvent).toHaveBeenCalledWith(
+          expect.objectContaining({
+            action: 'approved',
+            changes: expect.objectContaining({
+              to_status: 'active',
+              declared_age: expect.any(Number),
+              declared_age_confirmed: true,
+            }),
+          }),
+        );
+        const changes = mockAuditLogs.recordEvent.mock.calls[0][0].changes;
+        expect(changes.declared_age).toBeGreaterThanOrEqual(18);
+        expect(JSON.stringify(changes)).not.toContain('1990');
+      });
+
+      it('adult without a birthday on file is not asked (the consent gate fails closed on it)', async () => {
+        transactionMock.users.findMany.mockResolvedValue([
+          { ...adultRow(), birthday: null },
+        ]);
+        // gate: no birthday = minor needing consent, which is verified here
+        transactionMock.users.findUnique.mockResolvedValue({
+          ...adultRow(),
+          birthday: null,
+        });
+        transactionMock.guardianships.findFirst.mockResolvedValue({
+          guardianship_id: 'g',
+        });
+
+        await service.approve(10, pendingAssignment.assignment_id, actorId);
+        expect(mockAuditLogs.recordEvent).toHaveBeenCalledWith(
+          expect.objectContaining({
+            changes: expect.not.objectContaining({
+              declared_age_confirmed: true,
+            }),
+          }),
+        );
+      });
+
+      it('a dependent adult-aged without an account is not asked', async () => {
+        transactionMock.users.findMany.mockResolvedValue([
+          {
+            ...adultRow(),
+            dependent_profile: { user_id: userId },
+            account: [],
+          },
+        ]);
+        transactionMock.users.findUnique.mockResolvedValue({
+          ...adultRow(),
+          dependent_profile: { user_id: userId },
+          account: [],
+        });
+        transactionMock.guardianships.findFirst.mockResolvedValue({
+          guardianship_id: 'g',
+        });
+
+        await expect(
+          service.approve(10, pendingAssignment.assignment_id, actorId),
+        ).resolves.toBeDefined();
+      });
+
+      it('a teen (consent verified) is not asked', async () => {
+        transactionMock.users.findMany.mockResolvedValue([
+          gateTeenUser(userId, 16),
+        ]);
+        transactionMock.users.findUnique.mockResolvedValue(
+          gateTeenUser(userId, 16),
+        );
+        transactionMock.guardianships.findFirst.mockResolvedValue({
+          guardianship_id: 'g',
+        });
+
+        await expect(
+          service.approve(10, pendingAssignment.assignment_id, actorId),
+        ).resolves.toBeDefined();
+      });
+
+      it('the flag is ignored when not required', async () => {
+        await service.approve(10, pendingAssignment.assignment_id, actorId, {
+          declaredAgeConfirmed: true,
+        });
+        expect(mockAuditLogs.recordEvent).toHaveBeenCalledWith(
+          expect.objectContaining({
+            changes: expect.not.objectContaining({
+              declared_age_confirmed: true,
+            }),
+          }),
+        );
+      });
+    });
+
     describe('reviewer audit (FP-20)', () => {
       it('records membership_request.approved with the reviewer as actor', async () => {
         await service.approve(10, pendingAssignment.assignment_id, actorId);
@@ -1351,6 +1481,38 @@ describe('MembershipRequestsService', () => {
       roles: { role_id: 'r', role_name: 'member' },
     });
 
+    it('adds declared_age and age_confirmation_required (never the birthday)', async () => {
+      const adult = 'a1111111-0000-4000-8000-0000000000a1';
+      const teen = 'a2222222-0000-4000-8000-0000000000a2';
+      const noBirthday = 'a3333333-0000-4000-8000-0000000000a3';
+      const adultBirthday = new Date('1990-01-01T00:00:00.000Z');
+      mockPrismaService.club_role_assignments.findMany.mockResolvedValue([
+        request(adult, 'a@x.org'),
+        request(dependentA, null),
+        request(teen, 't@x.org'),
+        request(noBirthday, 'n@x.org'),
+      ]);
+      mockPrismaService.users.findMany.mockResolvedValue([
+        { ...gateAdultUser(adult), birthday: adultBirthday },
+        ...gateDependentRows([dependentA]),
+        gateTeenUser(teen, 16),
+        { ...gateAdultUser(noBirthday), birthday: null },
+      ]);
+
+      const result = await service.listPending(10, VIEWER);
+      const by = (id: string) => result.find((item) => item.user_id === id)!;
+
+      expect(by(adult).declared_age).toBeGreaterThanOrEqual(35);
+      expect(by(adult).age_confirmation_required).toBe(true);
+      expect(by(dependentA).declared_age).toBe(9);
+      expect(by(dependentA).age_confirmation_required).toBe(false);
+      expect(by(teen).declared_age).toBe(16);
+      expect(by(teen).age_confirmation_required).toBe(false);
+      expect(by(noBirthday).declared_age).toBeNull();
+      expect(by(noBirthday).age_confirmation_required).toBe(false);
+      expect(JSON.stringify(result)).not.toContain('1990-01-01');
+    });
+
     it('adds null to adults and a block to dependents, with constant consent queries', async () => {
       const adults = ['a1', 'a2', 'a3'];
       mockPrismaService.club_role_assignments.findMany.mockResolvedValue([
@@ -1432,8 +1594,8 @@ describe('MembershipRequestsService', () => {
         viewer_verify_block: null,
       });
       // Constant: the reads are batched for the whole page (consent blocks +
-      // verification dates), never one per request.
-      expect(mockPrismaService.users.findMany).toHaveBeenCalledTimes(2);
+      // verification dates + declared age), never one per request.
+      expect(mockPrismaService.users.findMany).toHaveBeenCalledTimes(3);
       // + the viewer's own guardianships (one read for the whole page).
       expect(mockPrismaService.guardianships.findMany).toHaveBeenCalledTimes(3);
     });

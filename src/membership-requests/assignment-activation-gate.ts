@@ -185,6 +185,110 @@ export async function findMinorsForActivation(
 }
 
 /**
+ * What an approver needs to know about the age a requester DECLARED (age is
+ * self-declared at registration, so an approver confirms it for adults).
+ */
+export interface DeclaredAgeFacts {
+  /** Completed years today in the country time zone; null without a birthday. */
+  declaredAge: number | null;
+  /**
+   * true only for a person who holds their own account (not a dependent), has a
+   * birthday and is NOT a minor by {@link isMinorForActivationRow}: the approver
+   * must confirm the declared age before activating. Minors (any of the consent
+   * gate's minors) and dependents are never asked: the consent flow covers them.
+   */
+  confirmationRequired: boolean;
+}
+
+/**
+ * Pure decision shared by the pending list and `approve`, so the two can never
+ * disagree with each other or with the consent gate (it reuses
+ * {@link isMinorForActivationRow}).
+ */
+export function declaredAgeFactsOf(
+  user: {
+    birthday: Date | null;
+    hasDependentProfile: boolean;
+    hasAccount: boolean;
+  },
+  policy: Pick<CountryAgePolicy, 'ageOfMajority' | 'timeZone'>,
+  now: Date = new Date(),
+): DeclaredAgeFacts {
+  if (!user.birthday) return { declaredAge: null, confirmationRequired: false };
+  return {
+    declaredAge: ageToday(user.birthday, policy.timeZone, now),
+    confirmationRequired:
+      user.hasAccount &&
+      !isMinorForActivationRow(
+        {
+          birthday: user.birthday,
+          hasDependentProfile: user.hasDependentProfile,
+        },
+        policy,
+        now,
+      ),
+  };
+}
+
+/**
+ * {@link declaredAgeFactsOf} for several users: ONE users query plus one
+ * countries query per distinct country (no N+1). Users that do not exist are
+ * absent.
+ */
+export async function loadDeclaredAgeFacts(
+  db: Db,
+  userIds: Iterable<string>,
+): Promise<Map<string, DeclaredAgeFacts>> {
+  const unique = [...new Set(userIds)];
+  const facts = new Map<string, DeclaredAgeFacts>();
+  if (unique.length === 0) return facts;
+
+  const users = await db.users.findMany({
+    where: { user_id: { in: unique } },
+    select: {
+      user_id: true,
+      birthday: true,
+      country_id: true,
+      dependent_profile: { select: { user_id: true } },
+      account: { select: { id: true }, take: 1 },
+    },
+  });
+
+  const policies = new Map<number, CountryAgePolicy>();
+  for (const user of users) {
+    if (!user.birthday) {
+      facts.set(user.user_id, {
+        declaredAge: null,
+        confirmationRequired: false,
+      });
+      continue;
+    }
+    let policy = DEFAULT_COUNTRY_AGE_POLICY as CountryAgePolicy;
+    if (user.country_id !== null) {
+      const cached = policies.get(user.country_id);
+      if (cached) {
+        policy = cached;
+      } else {
+        policy = await readAgePolicy(db, user.country_id);
+        policies.set(user.country_id, policy);
+      }
+    }
+    facts.set(
+      user.user_id,
+      declaredAgeFactsOf(
+        {
+          birthday: user.birthday,
+          hasDependentProfile: Boolean(user.dependent_profile),
+          hasAccount: user.account.length > 0,
+        },
+        policy,
+      ),
+    );
+  }
+  return facts;
+}
+
+/**
  * For a transaction that will gate SEVERAL users (the year cut): take the
  * advisory lock of every minor among `userIds` up front, in ascending
  * user_id order (the global order, see {@link lockDependentsAscending}). The

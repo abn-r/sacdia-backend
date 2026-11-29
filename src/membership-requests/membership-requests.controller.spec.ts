@@ -34,6 +34,7 @@ describe('MembershipRequestsController (consent)', () => {
   };
   const requests = {
     listPending: jest.fn().mockResolvedValue([{ assignment_id: 'a-1' }]),
+    approve: jest.fn().mockResolvedValue({ assignment_id: 'a-1' }),
   };
   let controller: MembershipRequestsController;
 
@@ -62,6 +63,34 @@ describe('MembershipRequestsController (consent)', () => {
     });
     expect(requests.listPending).toHaveBeenCalledWith(5, 'director-1', {
       verifyOnly: false,
+    });
+  });
+
+  describe('approve body (declared age confirmation)', () => {
+    it('works with no body at all', async () => {
+      await controller.approve(5, ASSIGNMENT, USER);
+      expect(requests.approve).toHaveBeenCalledWith(
+        5,
+        ASSIGNMENT,
+        'director-1',
+        {
+          declaredAgeConfirmed: undefined,
+        },
+      );
+    });
+
+    it('forwards declared_age_confirmed', async () => {
+      await controller.approve(5, ASSIGNMENT, USER, {
+        declared_age_confirmed: true,
+      });
+      expect(requests.approve).toHaveBeenCalledWith(
+        5,
+        ASSIGNMENT,
+        'director-1',
+        {
+          declaredAgeConfirmed: true,
+        },
+      );
     });
   });
 
