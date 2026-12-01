@@ -546,6 +546,51 @@ describe('ActivitiesService', () => {
       });
     });
 
+    it('formats the calendar date in the notification without a time zone shift', async () => {
+      // activity_date is @db.Date: Prisma returns it at UTC midnight. In a
+      // negative-offset zone the local calendar day is the day before.
+      const previousTz = process.env.TZ;
+      process.env.TZ = 'America/Mexico_City';
+      try {
+        mockPrismaService.clubs.findUnique.mockResolvedValue({ club_id: 1 });
+        mockPrismaService.club_sections.findUnique.mockResolvedValue({
+          club_section_id: 10,
+          main_club_id: 1,
+          club_type_id: 1,
+        });
+        mockPrismaService.activities.create.mockResolvedValue({
+          activity_id: 49,
+          name: 'QA Excursión al parque',
+          activity_date: new Date('2026-12-06T00:00:00.000Z'),
+          club_section_id: 10,
+          activity_instances: [],
+        });
+
+        await service.create(
+          1,
+          {
+            name: 'QA Excursión al parque',
+            activity_date: '2026-12-06',
+            club_section_id: 10,
+          } as any,
+          'user-123',
+        );
+
+        expect(mockNotificationsService.sendToClubMembers).toHaveBeenCalledWith(
+          10,
+          expect.objectContaining({
+            title: 'Nueva actividad para tu club',
+            body: 'QA Excursión al parque - 06 de diciembre de 2026',
+          }),
+          'system',
+          'activities:created',
+        );
+      } finally {
+        if (previousTz === undefined) delete process.env.TZ;
+        else process.env.TZ = previousTz;
+      }
+    });
+
     it('should throw when no club_section_id is provided', async () => {
       const createDto = {
         name: 'Campamento',

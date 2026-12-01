@@ -546,8 +546,11 @@ export class ActivitiesService {
     sectionId: number,
     isJoint = false,
   ): void {
+    // activity_date is a calendar date (@db.Date) that Prisma returns at UTC
+    // midnight: format it in UTC so a negative-offset server zone does not
+    // show the day before.
     const dateLabel = activity.activity_date
-      ? ` - ${activity.activity_date.toLocaleDateString('es-MX', { day: '2-digit', month: 'long', year: 'numeric' })}`
+      ? ` - ${activity.activity_date.toLocaleDateString('es-MX', { day: '2-digit', month: 'long', year: 'numeric', timeZone: 'UTC' })}`
       : '';
     const title = isJoint
       ? 'Actividad conjunta confirmada'
