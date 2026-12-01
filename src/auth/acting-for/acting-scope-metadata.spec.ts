@@ -102,9 +102,8 @@ const EXPECTED_SCOPED_ROUTES: Record<string, ActingForScope> = {
     'evidence:upload',
   'DELETE /users/:userId/classes/:classId/sections/:moduleSectionId/files/:fileId':
     'evidence:upload',
-  // (honor evidence is NOT here: a child's device may upload CLASS evidence only,
-  // so the honor evidence mutations moved to honors:write in 3b, FP3-47)
-  // ---- honors:write (incl. the honor evidence mutations: never the device)
+  // ---- honors:write (incl. the honor evidence mutations; held by the device
+  // since the family-device honors change, never its instructor proposal)
   'POST /users/:userId/honors/:honorId/files': 'honors:write',
   'POST /users/:userId/honors/:honorId/requirements/:requirementId/evidence/upload':
     'honors:write',
@@ -123,6 +122,36 @@ const EXPECTED_SCOPED_ROUTES: Record<string, ActingForScope> = {
     'honors:write',
   // ---- legal:accept
   'POST /users/me/legal-acceptance': 'legal:accept',
+  // ---- achievements:read (ACTIVE teen + linked device; the own progress and
+  // the catalog the app shows next to it. Never a guardian or a pending teen)
+  'GET /achievements/me': 'achievements:read',
+  'GET /achievements/categories': 'achievements:read',
+  'GET /achievements': 'achievements:read',
+  // ---- certificates:import (linked device ONLY; every handler works on the
+  // requester's own batches: `req.user.sub`)
+  'GET /certificate-bulk-imports': 'certificates:import',
+  'POST /certificate-bulk-imports': 'certificates:import',
+  'POST /certificate-bulk-imports/:batchId/process-ocr': 'certificates:import',
+  'GET /certificate-bulk-imports/catalog/classes': 'certificates:import',
+  'GET /certificate-bulk-imports/:batchId': 'certificates:import',
+  'DELETE /certificate-bulk-imports/:batchId': 'certificates:import',
+  'POST /certificate-bulk-imports/:batchId/items': 'certificates:import',
+  'DELETE /certificate-bulk-imports/:batchId/items/:itemId':
+    'certificates:import',
+  'PATCH /certificate-bulk-imports/:batchId/items/:itemId':
+    'certificates:import',
+  'POST /certificate-bulk-imports/:batchId/submit': 'certificates:import',
+  'POST /certificate-bulk-imports/:batchId/items/:itemId/resubmit':
+    'certificates:import',
+  'POST /certificate-bulk-imports/:batchId/files/presign':
+    'certificates:import',
+  'POST /certificate-bulk-imports/:batchId/files/:fileId/confirm':
+    'certificates:import',
+  'GET /certificate-bulk-imports/:batchId/files/:fileId/download':
+    'certificates:import',
+  'DELETE /certificate-bulk-imports/:batchId/files/:fileId':
+    'certificates:import',
+  'GET /certificate-import-institutional-requests': 'certificates:import',
 
   // ======== Phase 3: scopes held by teens (and, where noted, the device) ========
   // ---- agenda:read (teen + linked device; the device payload drops attendees in 3b)
@@ -148,9 +177,7 @@ const EXPECTED_SCOPED_ROUTES: Record<string, ActingForScope> = {
   // "Am I a camporee judge?" (member app home, asked for everyone). Own
   // assignments only; the judging routes stay unscoped.
   'GET /camporee-judges/me/assignments': 'member:read',
-  'GET /achievements/me': 'member:read',
-  'GET /achievements/categories': 'member:read',
-  'GET /achievements': 'member:read',
+  // (the detail route stays member:read: the app never calls it)
   'GET /achievements/:achievementId': 'member:read',
   'GET /resources/me': 'member:read',
   'GET /resources/me/:id': 'member:read',
@@ -255,6 +282,8 @@ const TEEN_ACCESS: Record<
   'account:manage': 'none',
   'credential:read': 'active',
   'club:context': 'active',
+  'achievements:read': 'active',
+  'certificates:import': 'none',
   // Phase 4: released adults only.
   'release:read': 'none',
   'release:email': 'none',
@@ -370,7 +399,7 @@ const DEVICE_ACCESS: Record<ActingForScope, boolean> = {
   'registration:write': false,
   'classes:write': false,
   'evidence:submit': true,
-  'honors:write': false,
+  'honors:write': true,
   'evidence:upload': true,
   'legal:accept': false,
   'consent:evidence': false,
@@ -384,6 +413,8 @@ const DEVICE_ACCESS: Record<ActingForScope, boolean> = {
   'account:manage': false,
   'credential:read': true,
   'club:context': false,
+  'achievements:read': true,
+  'certificates:import': true,
   'release:read': false,
   'release:email': false,
   'data:export': false,
@@ -394,13 +425,26 @@ const DEVICE_ACCESS: Record<ActingForScope, boolean> = {
  * by route: a new self:read route cannot slip in unseen. Reasons:
  *  - own_read: the child's own profile, progress, notifications and dashboard;
  *  - class_evidence: the class-section evidence upload / delete / submit;
+ *  - honors: add / update / abandon the OWN honors, requirement progress and
+ *    honor evidence (honors:write; the instructor proposal is member:write and
+ *    stays out);
+ *  - achievements: the own achievements and the catalog the app shows with them;
+ *  - certificates: the certificate import ("Carga por certificado") of the own
+ *    account, incl. the institutional-requests list the same screen reads;
  *  - agenda: the club agenda WITHOUT attendee lists (stripped in the service);
  *  - push: register / unregister the OWN push token;
  *  - credential: the member QR credential.
  */
 const DEVICE_SURFACE: Record<
   string,
-  'own_read' | 'class_evidence' | 'agenda' | 'push' | 'credential'
+  | 'own_read'
+  | 'class_evidence'
+  | 'honors'
+  | 'achievements'
+  | 'certificates'
+  | 'agenda'
+  | 'push'
+  | 'credential'
 > = {
   'GET /auth/me': 'own_read',
   'GET /auth/profile/completion-status': 'own_read',
@@ -429,6 +473,43 @@ const DEVICE_SURFACE: Record<
     'class_evidence',
   'POST /users/:userId/classes/:classId/sections/:moduleSectionId/submit':
     'class_evidence',
+  'POST /users/:userId/honors': 'honors',
+  'POST /users/:userId/honors/bulk': 'honors',
+  'POST /users/:userId/honors/:honorId': 'honors',
+  'PATCH /users/:userId/honors/:honorId': 'honors',
+  'DELETE /users/:userId/honors/:honorId': 'honors',
+  'POST /users/:userId/honors/:honorId/files': 'honors',
+  'PATCH /users/:userId/honors/:honorId/requirements/progress/batch': 'honors',
+  'PATCH /users/:userId/honors/:honorId/requirements/:requirementId/progress':
+    'honors',
+  'POST /users/:userId/honors/:honorId/requirements/:requirementId/evidence/upload':
+    'honors',
+  'POST /users/:userId/honors/:honorId/requirements/:requirementId/evidence/link':
+    'honors',
+  'DELETE /users/:userId/honors/:honorId/requirements/:requirementId/evidence/:evidenceId':
+    'honors',
+  'GET /achievements/me': 'achievements',
+  'GET /achievements/categories': 'achievements',
+  'GET /achievements': 'achievements',
+  'GET /certificate-bulk-imports': 'certificates',
+  'POST /certificate-bulk-imports': 'certificates',
+  'POST /certificate-bulk-imports/:batchId/process-ocr': 'certificates',
+  'GET /certificate-bulk-imports/catalog/classes': 'certificates',
+  'GET /certificate-bulk-imports/:batchId': 'certificates',
+  'DELETE /certificate-bulk-imports/:batchId': 'certificates',
+  'POST /certificate-bulk-imports/:batchId/items': 'certificates',
+  'DELETE /certificate-bulk-imports/:batchId/items/:itemId': 'certificates',
+  'PATCH /certificate-bulk-imports/:batchId/items/:itemId': 'certificates',
+  'POST /certificate-bulk-imports/:batchId/submit': 'certificates',
+  'POST /certificate-bulk-imports/:batchId/items/:itemId/resubmit':
+    'certificates',
+  'POST /certificate-bulk-imports/:batchId/files/presign': 'certificates',
+  'POST /certificate-bulk-imports/:batchId/files/:fileId/confirm':
+    'certificates',
+  'GET /certificate-bulk-imports/:batchId/files/:fileId/download':
+    'certificates',
+  'DELETE /certificate-bulk-imports/:batchId/files/:fileId': 'certificates',
+  'GET /certificate-import-institutional-requests': 'certificates',
   'GET /clubs/:clubId/activities': 'agenda',
   'GET /activities/:activityId': 'agenda',
   'GET /activity-series/:seriesId': 'agenda',
@@ -1080,7 +1161,6 @@ describe('acting-scope metadata snapshot', () => {
         'club:context',
         'health:read',
         'classes:write',
-        'honors:write',
         'profile:write',
         'registration:write',
         'legal:accept',
@@ -1120,7 +1200,7 @@ describe('acting-scope metadata snapshot', () => {
       }
     });
 
-    it('is denied on the account, security, profile, health, enrollment, honors, family and legacy push routes', () => {
+    it('is denied on the account, security, profile, health, enrollment, instructor proposal, family and legacy push routes', () => {
       for (const key of [
         'POST /auth/update-password',
         'POST /auth/verify-email/send',
@@ -1135,11 +1215,11 @@ describe('acting-scope metadata snapshot', () => {
         'GET /users/:userId/emergency-contacts',
         'POST /users/:userId/classes/enroll',
         'PATCH /users/:userId/classes/:classId/progress',
-        'POST /users/:userId/honors',
-        'POST /users/:userId/honors/:honorId/files',
-        'POST /users/:userId/honors/:honorId/requirements/:requirementId/evidence/upload',
-        'POST /users/:userId/honors/:honorId/requirements/:requirementId/evidence/link',
-        'DELETE /users/:userId/honors/:honorId/requirements/:requirementId/evidence/:evidenceId',
+        'POST /users/:userId/honors/:honorId/instructor-proposal',
+        'DELETE /users/:userId/honors/:honorId/instructor-proposal',
+        'GET /achievements/:achievementId',
+        'GET /certificate-import-institutional-requests/:requestId',
+        'POST /certificate-import-institutional-requests',
         'POST /users/me/legal-acceptance',
         'GET /users/me/notification-preferences',
         'PATCH /users/me/notification-preferences',
@@ -1171,22 +1251,101 @@ describe('acting-scope metadata snapshot', () => {
       }
     });
 
-    it('a device never reaches ANY honor mutation, club write, member or staff route', () => {
+    it('a device never reaches the honor instructor proposal, master honors, club write, member or staff route', () => {
       const reached = routes
         .filter((r) => r.scope !== undefined && isAllowed(r, device))
         .map((r) => r.key);
       expect(
         reached.filter(
-          (key) => /\/honors(\/|$)/.test(key) && !key.startsWith('GET '),
+          (key) =>
+            /\/honors\/.*instructor-proposal$/.test(key) ||
+            /^[A-Z]+ \/users\/:userId\/master-honors/.test(key),
         ),
       ).toEqual([]);
       expect(
         reached.filter((key) =>
-          /^[A-Z]+ \/(club-sections|admin|members|units|resources|achievements|requests|validation)/.test(
+          /^[A-Z]+ \/(club-sections|admin|members|units|resources|requests|validation)/.test(
             key,
           ),
         ),
       ).toEqual([]);
+    });
+
+    it('reaches the own honors, honor evidence, achievements and certificate import (device scopes)', () => {
+      const reachable = Object.entries(DEVICE_SURFACE)
+        .filter(([, label]) =>
+          ['honors', 'achievements', 'certificates'].includes(label),
+        )
+        .map(([key]) => key);
+      // 11 honors:write + 3 achievements + 15 import + 1 institutional list.
+      expect(reachable).toHaveLength(30);
+      for (const key of reachable) {
+        const route = routes.find((r) => r.key === key);
+        expect({ key, exists: route !== undefined }).toEqual({
+          key,
+          exists: true,
+        });
+        expect({ key, allowed: isAllowed(route!, device) }).toEqual({
+          key,
+          allowed: true,
+        });
+      }
+    });
+
+    it('certificates:import is held by the device ONLY (never a guardian, a teen or an unknown-age account)', () => {
+      expect(DEVICE_SCOPES).toContain('certificates:import');
+      for (const set of [
+        GUARDIAN_PENDING_SCOPES,
+        GUARDIAN_VERIFIED_SCOPES,
+        TEEN_PENDING_SCOPES,
+        TEEN_SCOPES,
+        AGE_UNKNOWN_SCOPES,
+      ] as ReadonlyArray<readonly string[]>) {
+        expect(set).not.toContain('certificates:import');
+      }
+      const importRoutes = routes.filter(
+        (r) => r.scope === 'certificates:import',
+      );
+      expect(importRoutes).toHaveLength(16);
+      for (const route of importRoutes) {
+        for (const principal of PRINCIPALS.filter(
+          (p) => p.kind !== 'linked_device',
+        )) {
+          expect({
+            route: route.key,
+            kind: principal.label,
+            allowed: isAllowed(route, principal),
+          }).toEqual({
+            route: route.key,
+            kind: principal.label,
+            allowed: false,
+          });
+        }
+      }
+    });
+
+    it('achievements:read is held by the device and an ACTIVE teen only (a guardian and a pending teen never get the achievements)', () => {
+      expect(DEVICE_SCOPES).toContain('achievements:read');
+      expect(TEEN_SCOPES).toContain('achievements:read');
+      for (const set of [
+        GUARDIAN_PENDING_SCOPES,
+        GUARDIAN_VERIFIED_SCOPES,
+        TEEN_PENDING_SCOPES,
+        AGE_UNKNOWN_SCOPES,
+      ] as ReadonlyArray<readonly string[]>) {
+        expect(set).not.toContain('achievements:read');
+      }
+    });
+
+    it('the device keeps the honor instructor proposal denied (member:write) and the guardian sets are unchanged by the honors grant', () => {
+      for (const key of [
+        'POST /users/:userId/honors/:honorId/instructor-proposal',
+        'DELETE /users/:userId/honors/:honorId/instructor-proposal',
+      ]) {
+        const route = routes.find((r) => r.key === key)!;
+        expect(route.scope).toBe('member:write');
+        expect(isAllowed(route, device)).toBe(false);
+      }
     });
 
     it('a device is denied with PRINCIPAL_SCOPE_DENIED (never the acting code that exits "acting" in the app)', () => {
@@ -1257,7 +1416,6 @@ describe('acting-scope metadata snapshot', () => {
         'POST /users/me/legal-acceptance',
         'PATCH /users/:userId',
         'POST /users/:userId/classes/enroll',
-        'POST /users/:userId/honors',
       ]) {
         const route = routes.find((r) => r.key === key);
         expect(route).toBeDefined();

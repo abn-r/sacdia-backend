@@ -204,6 +204,17 @@ export class PermissionsGuard implements CanActivate {
       userId,
       resource,
     );
+    // A linked child phone only ever acts on the child's own data. Its scopes
+    // (`honors:write`, `evidence:upload`, ...) must never combine with a club
+    // role of the child to reach another member's user resource.
+    if (
+      request.user?.kind === 'linked_device' &&
+      isOwnerAwareResource(resource) &&
+      !isOwnerBypass
+    ) {
+      throw new AppForbiddenException(ErrorCode.GUARD_PERMISSION_DENIED);
+    }
+
     const hasTenantBindings = (resource.bind?.length ?? 0) > 0;
 
     if (isOwnerBypass && !hasTenantBindings) {

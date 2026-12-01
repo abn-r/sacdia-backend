@@ -145,6 +145,41 @@ describe('GuardianNotificationsService.onDependentEvidenceUploaded', () => {
       );
     });
 
+    it.each([
+      ['honor', 'Se subió evidencia de una especialidad.'],
+      [
+        'honor_requirement',
+        'Se subió evidencia de un requisito de especialidad.',
+      ],
+    ] as const)(
+      'notifies every verified guardian of a device honor upload (%s)',
+      async (kind, body) => {
+        const { service, notifications } = setup(dependentWith([G1, G2]));
+
+        await asDevice(() =>
+          service.onDependentEvidenceUploaded({
+            dependentUserId: DEPENDENT,
+            kind,
+          }),
+        );
+
+        expect(
+          notifications.sendToUser.mock.calls.map((c: any[]) => c[0].userId),
+        ).toEqual([G1, G2]);
+        expect(notifications.sendToUser).toHaveBeenCalledWith(
+          expect.objectContaining({
+            body,
+            data: {
+              type: 'dependent_evidence_uploaded',
+              dependent_user_id: DEPENDENT,
+            },
+          }),
+          'system',
+          'family:evidence_uploaded',
+        );
+      },
+    );
+
     it('10 uploads in a row are 10 notices per guardian (each upload, no coalescing)', async () => {
       const { service, notifications } = setup(dependentWith([G1]));
 

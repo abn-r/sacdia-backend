@@ -59,6 +59,13 @@ export const ACTING_FOR_SCOPES = [
   // Switch the active club assignment. Club data too: same holders as above,
   // minus the device.
   'club:context',
+  // The own achievements (progress + catalog). Held by an ACTIVE teen and the
+  // linked device ONLY: it replaces `member:read` on those routes so a guardian
+  // acting and a pending teen (no club data) never gain them.
+  'achievements:read',
+  // Certificate import ("Carga por certificado") for the own account. Held by the
+  // linked device ONLY.
+  'certificates:import',
   // Phase 4: a released adult reads the release state, adds an email and
   // exports their data. Held by `released_user` ONLY.
   'release:read',
@@ -152,17 +159,23 @@ export const TEEN_SCOPES = [
   'self:preferences',
   'credential:read',
   'club:context',
+  'achievements:read',
 ] as const satisfies readonly ActingForScope[];
 
 /**
  * Phase 3b: an under-13 child's paired phone. Replaces the Phase 2
  * LINKED_DEVICE_SCOPES. `health:read` and `classes:write` are deliberately absent
- * (the device submits through the narrower `evidence:submit`).
+ * (the device submits through the narrower `evidence:submit`). It adds the own
+ * honors (`honors:write`; the instructor proposal is `member:write` and stays
+ * out), the own achievements and the certificate import.
  */
 export const DEVICE_SCOPES = [
   'self:read',
+  'honors:write',
   'evidence:upload',
   'evidence:submit',
+  'achievements:read',
+  'certificates:import',
   'push:register',
   'agenda:read',
   'credential:read',

@@ -858,8 +858,8 @@ describe('Linked device E2E (family profiles 3b)', () => {
         ['patch', `/api/v1/users/${CHILD}`],
         ['post', '/api/v1/auth/update-password'],
         ['post', `/api/v1/users/${CHILD}/classes/enroll`],
-        ['post', `/api/v1/users/${CHILD}/honors`],
-        ['post', `/api/v1/users/${CHILD}/honors/5/files`],
+        ['post', `/api/v1/users/${CHILD}/honors/5/instructor-proposal`],
+        ['get', '/api/v1/achievements/5'],
         ['get', '/api/v1/guardianships/me/dependents'],
         ['get', '/api/v1/fcm-tokens'],
       ] as const) {

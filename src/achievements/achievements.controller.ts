@@ -68,7 +68,7 @@ export class AchievementsController {
    * Returns the authenticated user's achievements grouped by category,
    * including a progress summary.
    */
-  @ActingScope('member:read')
+  @ActingScope('achievements:read')
   @Get('me')
   @ApiOperation({
     summary: "Get current user's achievements with progress",
@@ -88,7 +88,7 @@ export class AchievementsController {
    * GET /api/v1/achievements/categories
    * Returns all active achievement categories.
    */
-  @ActingScope('member:read')
+  @ActingScope('achievements:read')
   @Get('categories')
   @ApiOperation({
     summary: 'List active achievement categories',
@@ -110,7 +110,7 @@ export class AchievementsController {
    * Returns all active achievements grouped by category.
    * Secret achievements not yet completed by the user are masked (name = "???").
    */
-  @ActingScope('member:read')
+  @ActingScope('achievements:read')
   @Get()
   @ApiOperation({
     summary: 'List all active achievements grouped by category',

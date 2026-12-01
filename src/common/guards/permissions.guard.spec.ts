@@ -520,6 +520,53 @@ describe('PermissionsGuard', () => {
     ).rejects.toMatchObject({ code: ErrorCode.GUARD_PERMISSION_DENIED });
   });
 
+  describe('linked device', () => {
+    const userResource = (key: string) => {
+      if (key === PERMISSIONS_KEY) {
+        return { permissions: ['honors:update'], mode: 'all' };
+      }
+      if (key === AUTHORIZATION_RESOURCE_KEY) {
+        return { type: 'user', ownerParam: 'userId' };
+      }
+      return undefined;
+    };
+
+    it('lets a linked device act on the child own user resource', async () => {
+      mockReflector.getAllAndOverride.mockImplementation(userResource);
+
+      await expect(
+        guard.canActivate(
+          createContext({
+            user: { sub: 'child-1', kind: 'linked_device' },
+            params: { userId: 'child-1' },
+          }),
+        ),
+      ).resolves.toBe(true);
+    });
+
+    it('denies a linked device on another user resource even when the child role grants the permission', async () => {
+      mockReflector.getAllAndOverride.mockImplementation(userResource);
+      mockAuthorizationContext.resolveUserAuthorization.mockResolvedValue(
+        createResolved({
+          globalPermissions: ['honors:update'],
+          activeClubPermissions: ['honors:update'],
+        }),
+      );
+
+      await expect(
+        guard.canActivate(
+          createContext({
+            user: { sub: 'child-1', kind: 'linked_device' },
+            params: { userId: 'other-member' },
+          }),
+        ),
+      ).rejects.toMatchObject({ code: ErrorCode.GUARD_PERMISSION_DENIED });
+      expect(
+        mockAuthorizationContext.resolveUserAuthorization,
+      ).not.toHaveBeenCalled();
+    });
+  });
+
   it('rejects a global resource when the permission only exists on the active club assignment', async () => {
     mockReflector.getAllAndOverride.mockImplementation((key: string) => {
       if (key === PERMISSIONS_KEY) {
