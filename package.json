@@ -209,7 +209,9 @@
       "proxy-addr": ">=2.0.8 <3",
       "source-map-js": ">=1.2.2 <2",
       "handlebars@4": ">=4.7.10 <5",
-      "effect@3": ">=3.22.1 <4"
+      "effect@3": ">=3.22.1 <4",
+      "websocket-driver@0": ">=0.8.1 <1",
+      "ws@8": ">=8.23.0 <9"
     },
     "patchedDependencies": {
       "pdf-lib@1.17.1": "patches/pdf-lib@1.17.1.patch"
