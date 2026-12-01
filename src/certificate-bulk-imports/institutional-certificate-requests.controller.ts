@@ -9,6 +9,7 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
+import { ActingScope } from '../auth/acting-for/acting-scope.decorator';
 import { JwtAuthGuard } from '../common/guards';
 import { SkipPermissions } from '../common/decorators/skip-permissions.decorator';
 import { InstitutionalCertificateRequestsService } from './institutional-certificate-requests.service';
@@ -40,6 +41,7 @@ export class InstitutionalCertificateRequestsController {
     return { status: 'success', data };
   }
 
+  @ActingScope('certificates:import')
   @Get()
   @ApiOperation({ summary: 'Consultar mis solicitudes institucionales' })
   async listMine(

@@ -86,6 +86,8 @@ describe('acting scope metadata and policy', () => {
         'account:manage',
         'credential:read',
         'club:context',
+        'achievements:read',
+        'certificates:import',
         'release:read',
         'release:email',
         'data:export',
@@ -233,8 +235,11 @@ describe('acting scope metadata and policy', () => {
     expect([...DEVICE_SCOPES].sort()).toEqual(
       [
         'self:read',
+        'honors:write',
         'evidence:upload',
         'evidence:submit',
+        'achievements:read',
+        'certificates:import',
         'push:register',
         'agenda:read',
         'credential:read',
@@ -247,7 +252,7 @@ describe('acting scope metadata and policy', () => {
       'profile:write',
       'self:password',
       'legal:accept',
-      'honors:write',
+      'member:write',
       'consent:evidence',
     ]) {
       expect(DEVICE_SCOPES).not.toContain(forbidden);

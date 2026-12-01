@@ -19,6 +19,7 @@ import {
   ApiResponse,
   ApiTags,
 } from '@nestjs/swagger';
+import { ActingScope } from '../auth/acting-for/acting-scope.decorator';
 import { JwtAuthGuard } from '../common/guards';
 import { SkipPermissions } from '../common/decorators/skip-permissions.decorator';
 import { CertificateBulkImportsService } from './certificate-bulk-imports.service';
@@ -46,6 +47,7 @@ export class CertificateBulkImportsController {
     private readonly draftDeletion: CertificateImportDraftDeletionService,
   ) {}
 
+  @ActingScope('certificates:import')
   @Get()
   @ApiOperation({ summary: 'Listar expedientes propios para retomarlos' })
   async listMine(
@@ -61,6 +63,7 @@ export class CertificateBulkImportsController {
     return { status: 'success', data };
   }
 
+  @ActingScope('certificates:import')
   @Post()
   @ApiOperation({
     summary: 'Crear un borrador de carga por certificado',
@@ -76,6 +79,7 @@ export class CertificateBulkImportsController {
     return { status: 'success', data };
   }
 
+  @ActingScope('certificates:import')
   @Post(':batchId/process-ocr')
   @ApiOperation({ summary: 'Procesar OCR de un borrador del miembro' })
   @ApiParam({ name: 'batchId', description: 'ID UUID del lote' })
@@ -87,6 +91,7 @@ export class CertificateBulkImportsController {
     return { status: 'success', data };
   }
 
+  @ActingScope('certificates:import')
   @Get('catalog/classes')
   @ApiOperation({
     summary: 'Clases que se pueden elegir al cargar un certificado',
@@ -102,6 +107,7 @@ export class CertificateBulkImportsController {
     return { status: 'success', data };
   }
 
+  @ActingScope('certificates:import')
   @Get(':batchId')
   @ApiOperation({ summary: 'Obtener detalle de una carga por certificado' })
   @ApiParam({ name: 'batchId', description: 'ID UUID del lote' })
@@ -113,6 +119,7 @@ export class CertificateBulkImportsController {
     return { status: 'success', data };
   }
 
+  @ActingScope('certificates:import')
   @Delete(':batchId')
   @ApiOperation({
     summary: 'Descartar un borrador propio',
@@ -138,6 +145,7 @@ export class CertificateBulkImportsController {
     return { status: 'success', data };
   }
 
+  @ActingScope('certificates:import')
   @Post(':batchId/items')
   @ApiOperation({ summary: 'Agregar una fila manual al borrador' })
   async addItem(
@@ -149,6 +157,7 @@ export class CertificateBulkImportsController {
     return { status: 'success', data };
   }
 
+  @ActingScope('certificates:import')
   @Delete(':batchId/items/:itemId')
   @ApiOperation({ summary: 'Quitar una fila del borrador' })
   async removeItem(
@@ -160,6 +169,7 @@ export class CertificateBulkImportsController {
     return { status: 'success', data };
   }
 
+  @ActingScope('certificates:import')
   @Patch(':batchId/items/:itemId')
   @ApiOperation({
     summary: 'Corregir o completar una fila detectada por OCR',
@@ -181,6 +191,7 @@ export class CertificateBulkImportsController {
     return { status: 'success', data };
   }
 
+  @ActingScope('certificates:import')
   @Post(':batchId/submit')
   @ApiOperation({
     summary: 'Enviar carga por certificado a validación de Campo Local',
@@ -194,6 +205,7 @@ export class CertificateBulkImportsController {
     return { status: 'success', data };
   }
 
+  @ActingScope('certificates:import')
   @Post(':batchId/items/:itemId/resubmit')
   @ApiOperation({ summary: 'Corregir y reenviar una fila rechazada' })
   @ApiParam({ name: 'batchId', description: 'ID UUID del lote' })
@@ -213,6 +225,7 @@ export class CertificateBulkImportsController {
     return { status: 'success', data };
   }
 
+  @ActingScope('certificates:import')
   @Post(':batchId/files/presign')
   @ApiOperation({ summary: 'Preparar subida firmada de un comprobante' })
   async presignFile(
@@ -224,6 +237,7 @@ export class CertificateBulkImportsController {
     return { status: 'success', data };
   }
 
+  @ActingScope('certificates:import')
   @Post(':batchId/files/:fileId/confirm')
   @ApiOperation({ summary: 'Confirmar bytes reales del comprobante' })
   async confirmFile(
@@ -235,6 +249,7 @@ export class CertificateBulkImportsController {
     return { status: 'success', data };
   }
 
+  @ActingScope('certificates:import')
   @Get(':batchId/files/:fileId/download')
   @ApiOperation({ summary: 'Obtener URL efímera del comprobante sellado' })
   async downloadFile(
@@ -250,6 +265,7 @@ export class CertificateBulkImportsController {
     return { status: 'success', data };
   }
 
+  @ActingScope('certificates:import')
   @Delete(':batchId/files/:fileId')
   @ApiOperation({
     summary: 'Retirar un comprobante que todavía no fue enviado',
