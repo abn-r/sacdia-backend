@@ -107,6 +107,17 @@ const GLOBAL_USERS: GlobalUserSpec[] = [
     scope: 'union',
   },
   {
+    // assistant-admin anchors like admin (union first). It is an alias of
+    // admin in the role guards (global-role-aliases.ts) but not in every
+    // capability (users.manage_in_scope, users.update_admin_fields): this
+    // account is how to check those differences by hand.
+    email: 'assistant-admin-test@sacdia.com',
+    name: 'Assistant',
+    lastName: 'Admin Test',
+    roleName: 'assistant-admin',
+    scope: 'union',
+  },
+  {
     email: 'director-dia@sacdia.com',
     name: 'Director',
     lastName: 'DIA Test',
