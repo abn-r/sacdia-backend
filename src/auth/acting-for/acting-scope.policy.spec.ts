@@ -124,6 +124,8 @@ describe('acting scope metadata and policy', () => {
         'consent:evidence',
         'credential:read',
         'club:context',
+        // The dependent's own certificate import (club data, verified only).
+        'certificates:import',
       ].sort(),
     );
     // The verified set is no longer an alias of the whole vocabulary.
