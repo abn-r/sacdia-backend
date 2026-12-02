@@ -1,22 +1,25 @@
 /**
- * upload-missing-honor-images.ts
+ * upload-missing-honor-assets.ts
  *
- * Uploads honor patch images that the catalog already references but that are
- * missing from the HONORS_IMAGES bucket. Each local file `<name>.png` goes to
- * the relative key `<name>.png`, so the URL stored in `honors.honor_image`
- * starts working without touching the database.
+ * Uploads honor assets that the catalog already references but that are
+ * missing from their bucket: patch images (HONORS_IMAGES, the URL stored in
+ * `honors.honor_image`) or requirement PDFs (HONORS_PDF, the URL stored in
+ * `honors.material_url`). Each local file `<name>.<ext>` goes to the relative
+ * key `<name>.<ext>`, so the stored URL starts working without touching the
+ * database.
  *
  * Never overwrites: a key that already exists is skipped and reported.
  *
  * HOW TO RUN
  * ----------
  * Dry-run (default; validates the files and prints the plan):
- *   pnpm exec tsx scripts/upload-missing-honor-images.ts --dir <folder>
+ *   pnpm exec tsx scripts/upload-missing-honor-assets.ts --kind images --dir <folder>
+ *   pnpm exec tsx scripts/upload-missing-honor-assets.ts --kind pdf --dir <folder>
  *
  * Apply (uploads, then checks every public URL answers 200):
- *   pnpm exec tsx scripts/upload-missing-honor-images.ts --dir <folder> --apply
+ *   pnpm exec tsx scripts/upload-missing-honor-assets.ts --kind pdf --dir <folder> --apply
  *
- * Needs the R2 variables of the HONORS_IMAGES bucket (.env).
+ * Needs the R2 variables of the target bucket (.env).
  */
 
 import 'dotenv/config';
@@ -29,9 +32,33 @@ import { ConfigService } from '@nestjs/config';
 import { StorageBucketAlias } from '../src/common/services/file-storage.service';
 import { R2FileStorageService } from '../src/common/services/r2-file-storage.service';
 
-const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
-const SAFE_NAME = /^[a-z0-9][a-z0-9_-]*\.png$/;
-const MAX_BYTES = 5 * 1024 * 1024;
+interface AssetKind {
+  bucket: StorageBucketAlias;
+  label: string;
+  safeName: RegExp;
+  magic: Buffer;
+  contentType: string;
+  maxBytes: number;
+}
+
+const KINDS: Record<string, AssetKind> = {
+  images: {
+    bucket: StorageBucketAlias.HONORS_IMAGES,
+    label: 'PNG',
+    safeName: /^[a-z0-9][a-z0-9_-]*\.png$/,
+    magic: Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    contentType: 'image/png',
+    maxBytes: 5 * 1024 * 1024,
+  },
+  pdf: {
+    bucket: StorageBucketAlias.HONORS_PDF,
+    label: 'PDF',
+    safeName: /^[a-z0-9][a-z0-9_-]*\.pdf$/,
+    magic: Buffer.from('%PDF-', 'ascii'),
+    contentType: 'application/pdf',
+    maxBytes: 20 * 1024 * 1024,
+  },
+};
 
 function getArg(name: string): string | undefined {
   const index = process.argv.indexOf(name);
@@ -44,6 +71,11 @@ async function publicStatus(url: string): Promise<number> {
 }
 
 async function main(): Promise<void> {
+  const kindArg = getArg('--kind');
+  const kind = kindArg ? KINDS[kindArg] : undefined;
+  if (!kind) {
+    throw new Error(`--kind is required: ${Object.keys(KINDS).join(' | ')}`);
+  }
   const dirArg = getArg('--dir');
   if (!dirArg) throw new Error('--dir <folder> is required');
   const dir = path.resolve(dirArg);
@@ -55,22 +87,25 @@ async function main(): Promise<void> {
   const errors: string[] = [];
   const files: { name: string; buffer: Buffer }[] = [];
   for (const name of names) {
-    if (!SAFE_NAME.test(name)) {
+    if (!kind.safeName.test(name)) {
       errors.push(`${name}: unexpected file name`);
       continue;
     }
     const buffer = await fs.readFile(path.join(dir, name));
-    if (!buffer.subarray(0, PNG_MAGIC.length).equals(PNG_MAGIC)) {
-      errors.push(`${name}: not a PNG`);
-    } else if (buffer.length > MAX_BYTES) {
-      errors.push(`${name}: larger than ${MAX_BYTES} bytes`);
+    if (!buffer.subarray(0, kind.magic.length).equals(kind.magic)) {
+      errors.push(`${name}: not a ${kind.label}`);
+    } else if (buffer.length > kind.maxBytes) {
+      errors.push(`${name}: larger than ${kind.maxBytes} bytes`);
     } else {
       files.push({ name, buffer });
     }
   }
 
   console.log(`Folder: ${dir}`);
-  console.log(`Valid PNG files: ${files.length}; rejected: ${errors.length}`);
+  console.log(`Bucket: ${kind.bucket}`);
+  console.log(
+    `Valid ${kind.label} files: ${files.length}; rejected: ${errors.length}`,
+  );
   if (errors.length > 0) {
     for (const error of errors) console.error(`- ${error}`);
     process.exitCode = 1;
@@ -90,12 +125,10 @@ async function main(): Promise<void> {
   const urls: string[] = [];
   for (const [index, file] of files.entries()) {
     try {
-      const result = await storage.upload(
-        StorageBucketAlias.HONORS_IMAGES,
-        file.name,
-        file.buffer,
-        { contentType: 'image/png', overwrite: false },
-      );
+      const result = await storage.upload(kind.bucket, file.name, file.buffer, {
+        contentType: kind.contentType,
+        overwrite: false,
+      });
       uploaded += 1;
       urls.push(result.url);
       console.log(`[${index + 1}/${files.length}] uploaded ${result.url}`);
