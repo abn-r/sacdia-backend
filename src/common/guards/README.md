@@ -164,7 +164,7 @@ Un principal que no es `kind: 'user'` solo cruza rutas que declaran `@ActingScop
 | `classes:write` / `honors:write` | Inscribir y progresar clases / honores; `honors:write` cubre también TODA mutación de evidencia de honores (subir, enlazar, borrar) | tutor verified, teen activo; `honors:write` también el dispositivo (no `classes:write`) |
 | `evidence:upload` / `evidence:submit` | Archivos de evidencia de CLASES (subir/borrar) / enviar la sección a revisión (solo la ruta `.../submit`) | tutor verified, teen activo, dispositivo |
 | `achievements:read` | Logros propios y su catálogo (`GET /achievements`, `/me`, `/categories`; el detalle `/:achievementId` sigue en `member:read`) | teen activo, dispositivo (nunca tutor ni teen pendiente) |
-| `certificates:import` | Carga por certificado propia (`/certificate-bulk-imports/*` y la lista `GET /certificate-import-institutional-requests`); todo se resuelve con `req.user.sub` | solo dispositivo |
+| `certificates:import` | Carga por certificado propia (`/certificate-bulk-imports/*` y la lista `GET /certificate-import-institutional-requests`); todo se resuelve con `req.user.sub` (actuando, la del menor) | tutor verified, teen activo, dispositivo (nunca tutor ni teen pendiente) |
 | `member:read` / `member:write` | Lecturas y escrituras de la app de miembro (club, sección, unidades, actividades, rankings, jueces) | solo teen activo |
 | `agenda:read` | Agenda y actividades (para el dispositivo SIN `attendees`, `rsvp` ni `attendee_profiles`) | teen activo, dispositivo |
 | `push:register` | Registrar/borrar el token FCM propio (`/users/me/fcm-tokens`; un dispositivo lo deja anotado en su fila) | teen, dispositivo, edad desconocida |

@@ -218,40 +218,12 @@ const TEEN_DENIED: Record<string, string> = {
   'GET /camporees/union/:camporeeId/members/:memberId/payments':
     'camporee payments (union)',
   'GET /camporees/union/:camporeeId/payments': 'camporee payments (union)',
-  // ---- Certificate imports and investiture workflow: coordinators and authorizers
-  'DELETE /certificate-bulk-imports/:batchId':
-    'certificate import tool (staff)',
-  'DELETE /certificate-bulk-imports/:batchId/files/:fileId':
-    'certificate import tool (staff)',
-  'DELETE /certificate-bulk-imports/:batchId/items/:itemId':
-    'certificate import tool (staff)',
-  'GET /certificate-bulk-imports': 'certificate import tool (staff)',
-  'GET /certificate-bulk-imports/:batchId': 'certificate import tool (staff)',
-  'GET /certificate-bulk-imports/:batchId/files/:fileId/download':
-    'certificate import tool (staff)',
-  'GET /certificate-bulk-imports/catalog/classes':
-    'certificate import tool (staff)',
-  'PATCH /certificate-bulk-imports/:batchId/items/:itemId':
-    'certificate import tool (staff)',
-  'POST /certificate-bulk-imports': 'certificate import tool (staff)',
-  'POST /certificate-bulk-imports/:batchId/files/:fileId/confirm':
-    'certificate import tool (staff)',
-  'POST /certificate-bulk-imports/:batchId/files/presign':
-    'certificate import tool (staff)',
-  'POST /certificate-bulk-imports/:batchId/items':
-    'certificate import tool (staff)',
-  'POST /certificate-bulk-imports/:batchId/items/:itemId/resubmit':
-    'certificate import tool (staff)',
-  'POST /certificate-bulk-imports/:batchId/process-ocr':
-    'certificate import tool (staff)',
-  'POST /certificate-bulk-imports/:batchId/submit':
-    'certificate import tool (staff)',
-  'GET /certificate-import-institutional-requests':
-    'certificate import tool (staff)',
+  // ---- Institutional certificate requests and investiture workflow: staff
+  // (the own certificate import is tagged certificates:import, an active-teen scope)
   'GET /certificate-import-institutional-requests/:requestId':
-    'certificate import tool (staff)',
+    'institutional certificate request detail: no acting scope (the own import only lists requests)',
   'POST /certificate-import-institutional-requests':
-    'certificate import tool (staff)',
+    'institutional certificate requests are opened by staff; no acting scope',
   'DELETE /investiture-requests/:requestId/people/:personId':
     'investiture authorization workflow (authorizers)',
   'GET /investiture-history':

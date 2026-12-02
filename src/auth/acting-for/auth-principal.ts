@@ -63,8 +63,10 @@ export const ACTING_FOR_SCOPES = [
   // linked device ONLY: it replaces `member:read` on those routes so a guardian
   // acting and a pending teen (no club data) never gain them.
   'achievements:read',
-  // Certificate import ("Carga por certificado") for the own account. Held by the
-  // linked device ONLY.
+  // Certificate import ("Carga por certificado") for the own account (every
+  // handler resolves by `req.user.sub`). Held wherever the person has club data:
+  // a guardian acting with VERIFIED consent, an ACTIVE teen and the linked device.
+  // Never a pending guardian or a pending teen.
   'certificates:import',
   // Phase 4: a released adult reads the release state, adds an email and
   // exports their data. Held by `released_user` ONLY.
@@ -110,6 +112,7 @@ export const GUARDIAN_VERIFIED_SCOPES = [
   'consent:evidence',
   'credential:read',
   'club:context',
+  'certificates:import',
 ] as const satisfies readonly ActingForScope[];
 
 /**
@@ -160,6 +163,7 @@ export const TEEN_SCOPES = [
   'credential:read',
   'club:context',
   'achievements:read',
+  'certificates:import',
 ] as const satisfies readonly ActingForScope[];
 
 /**

@@ -127,8 +127,9 @@ const EXPECTED_SCOPED_ROUTES: Record<string, ActingForScope> = {
   'GET /achievements/me': 'achievements:read',
   'GET /achievements/categories': 'achievements:read',
   'GET /achievements': 'achievements:read',
-  // ---- certificates:import (linked device ONLY; every handler works on the
-  // requester's own batches: `req.user.sub`)
+  // ---- certificates:import (guardian acting with verified consent, ACTIVE teen
+  // and linked device; every handler works on the requester's own batches:
+  // `req.user.sub`)
   'GET /certificate-bulk-imports': 'certificates:import',
   'POST /certificate-bulk-imports': 'certificates:import',
   'POST /certificate-bulk-imports/:batchId/process-ocr': 'certificates:import',
@@ -283,7 +284,7 @@ const TEEN_ACCESS: Record<
   'credential:read': 'active',
   'club:context': 'active',
   'achievements:read': 'active',
-  'certificates:import': 'none',
+  'certificates:import': 'active',
   // Phase 4: released adults only.
   'release:read': 'none',
   'release:email': 'none',
@@ -1292,13 +1293,17 @@ describe('acting-scope metadata snapshot', () => {
       }
     });
 
-    it('certificates:import is held by the device ONLY (never a guardian, a teen or an unknown-age account)', () => {
-      expect(DEVICE_SCOPES).toContain('certificates:import');
+    it('certificates:import is held where there is club data: verified guardian, active teen and device (never a pending guardian, a pending teen or an unknown-age account)', () => {
+      for (const set of [
+        GUARDIAN_VERIFIED_SCOPES,
+        TEEN_SCOPES,
+        DEVICE_SCOPES,
+      ] as ReadonlyArray<readonly string[]>) {
+        expect(set).toContain('certificates:import');
+      }
       for (const set of [
         GUARDIAN_PENDING_SCOPES,
-        GUARDIAN_VERIFIED_SCOPES,
         TEEN_PENDING_SCOPES,
-        TEEN_SCOPES,
         AGE_UNKNOWN_SCOPES,
       ] as ReadonlyArray<readonly string[]>) {
         expect(set).not.toContain('certificates:import');
@@ -1307,10 +1312,13 @@ describe('acting-scope metadata snapshot', () => {
         (r) => r.scope === 'certificates:import',
       );
       expect(importRoutes).toHaveLength(16);
+      const holders = new Set([
+        'guardian verified',
+        'teen active',
+        'linked device',
+      ]);
       for (const route of importRoutes) {
-        for (const principal of PRINCIPALS.filter(
-          (p) => p.kind !== 'linked_device',
-        )) {
+        for (const principal of PRINCIPALS) {
           expect({
             route: route.key,
             kind: principal.label,
@@ -1318,7 +1326,7 @@ describe('acting-scope metadata snapshot', () => {
           }).toEqual({
             route: route.key,
             kind: principal.label,
-            allowed: false,
+            allowed: holders.has(principal.label),
           });
         }
       }
