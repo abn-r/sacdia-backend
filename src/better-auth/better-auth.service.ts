@@ -1285,7 +1285,11 @@ export class BetterAuthService implements IBetterAuthService {
     currentPassword: string,
     newPassword: string,
   ): Promise<void> {
-    await this.verifyUserPassword(userId, currentPassword);
+    await this.verifyUserPassword(
+      userId,
+      currentPassword,
+      ErrorCode.AUTH_INVALID_PASSWORD,
+    );
     await this.updatePasswordById(userId, newPassword);
   }
 
@@ -1398,22 +1402,27 @@ export class BetterAuthService implements IBetterAuthService {
 
   /**
    * Verifies the user's credential account password.
-   * Throws UnauthorizedException if wrong or if no credential account exists.
+   * Throws 401 (`failureCode`, default AUTH_INVALID_CREDENTIALS) if wrong or if
+   * no credential account exists. update-password passes AUTH_INVALID_PASSWORD
+   * so the app does not treat it as a failed login.
    */
   private async verifyUserPassword(
     userId: string,
     password: string,
+    failureCode:
+      | typeof ErrorCode.AUTH_INVALID_CREDENTIALS
+      | typeof ErrorCode.AUTH_INVALID_PASSWORD = ErrorCode.AUTH_INVALID_CREDENTIALS,
   ): Promise<void> {
     const dbAccount = await this.prisma.account.findFirst({
       where: { userId, providerId: 'credential' },
     });
     if (!dbAccount || !dbAccount.password) {
-      throw new AppUnauthorizedException(ErrorCode.AUTH_INVALID_CREDENTIALS);
+      throw new AppUnauthorizedException(failureCode);
     }
 
     const isValid = await bcrypt.compare(password, dbAccount.password);
     if (!isValid) {
-      throw new AppUnauthorizedException(ErrorCode.AUTH_INVALID_CREDENTIALS);
+      throw new AppUnauthorizedException(failureCode);
     }
   }
 
