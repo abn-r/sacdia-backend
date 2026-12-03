@@ -214,9 +214,18 @@ const sectionRoleAssigner: CapabilityPredicate = some(
   clubRoleIn([ClubRole.DIRECTOR]),
 );
 
+/**
+ * Pastor and no other global role. `user` is the base role every self-registered
+ * account carries, so it does not count: a pastor promoted from a registered
+ * account (`pastor` + `user`) is as pastor-only as one created from the panel.
+ * A club presence is a separate question each surface answers on its own
+ * (onboarding rule 1, the app's `isPastorWithoutClub`).
+ */
 const pastorOnly: CapabilityPredicate = ({ actor }) =>
-  actor.globalRoles.size > 0 &&
-  [...actor.globalRoles].every((role) => role === GlobalRole.PASTOR);
+  actor.globalRoles.has(GlobalRole.PASTOR) &&
+  [...actor.globalRoles].every(
+    (role) => role === GlobalRole.PASTOR || role === GlobalRole.USER,
+  );
 
 const coordinationHubView: CapabilityPredicate = globalRoleIn([
   ...ADMIN_SCOPE_ROLES,

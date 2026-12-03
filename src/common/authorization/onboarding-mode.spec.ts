@@ -116,6 +116,17 @@ describe('computeOnboardingMode', () => {
     expect(computeOnboardingMode(resolvedFor(['pastor']))).toBe('club_exempt');
   });
 
+  it('a pastor promoted from a registered account (pastor + user) is still pastor-only', () => {
+    expect(computeOnboardingMode(resolvedFor(['pastor', 'user']))).toBe(
+      'club_exempt',
+    );
+    expect(
+      computeOnboardingMode(
+        resolvedFor(['pastor', 'user'], [{ status: 'active' }]),
+      ),
+    ).toBe('club');
+  });
+
   it.each([
     'super-admin',
     'admin',
