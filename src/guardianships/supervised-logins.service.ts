@@ -23,6 +23,7 @@ import { ageToday } from '../common/age/age.util';
 import { CountryAgePolicyService } from '../common/age/country-age-policy.service';
 import { AppException } from '../common/errors/app.exception';
 import { ErrorCode } from '../common/errors/error-codes';
+import { normalizeEmail } from '../common/utils/normalize-email.util';
 import { TokenBlacklistService } from '../common/services/token-blacklist.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { DependentActionLimiter } from './dependent-action-limiter';
@@ -237,7 +238,7 @@ export class SupervisedLoginsService {
 
     // Hashing is slow: do it before taking the lock.
     const passwordHash = await bcrypt.hash(dto.password, BCRYPT_ROUNDS);
-    const email = dto.method === 'email' ? (dto.email ?? '').trim() : null;
+    const email = dto.method === 'email' ? normalizeEmail(dto.email ?? '') : null;
 
     let result: { view: SupervisedLoginView; devicesRevoked: number } | null =
       null;

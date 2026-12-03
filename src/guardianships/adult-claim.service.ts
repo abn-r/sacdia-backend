@@ -12,6 +12,7 @@ import {
   AppNotFoundException,
 } from '../common/errors/app.exception';
 import { ErrorCode } from '../common/errors/error-codes';
+import { normalizeEmail } from '../common/utils/normalize-email.util';
 import { PrismaService } from '../prisma/prisma.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { adultClaimTargetState } from './adult-claim-issue.service';
@@ -165,9 +166,10 @@ export class AdultClaimService {
   private async redeemInTransaction(
     tx: Prisma.TransactionClient,
     codeHash: string,
-    email: string,
+    rawEmail: string,
     passwordHash: string,
   ): Promise<{ dependentId: string; issuerId: string }> {
+    const email = normalizeEmail(rawEmail);
     const now = new Date();
     const code = await tx.guardianship_link_codes.findFirst({
       where: {

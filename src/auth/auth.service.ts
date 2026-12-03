@@ -35,6 +35,7 @@ import { SetActiveClubContextDto } from './dto/set-active-club-context.dto';
 import { VerifyEmailDto } from './dto/verify-email.dto';
 import { buildAuthTokenResponse } from './utils/auth-token-response.util';
 import { maskEmail } from '../common/utils/mask-email.util';
+import { normalizeEmail } from '../common/utils/normalize-email.util';
 import { AuthorizationContextService } from '../common/services/authorization-context.service';
 import { EcclesiasticalYearService } from '../common/services/ecclesiastical-year.service';
 import { ClubCycleReadinessService } from '../common/services/club-cycle-readiness.service';
@@ -1659,7 +1660,7 @@ export class AuthService {
     // Mark user as verified and delete the token in a transaction
     await this.prisma.$transaction([
       this.prisma.users.update({
-        where: { email: verification.identifier },
+        where: { email: normalizeEmail(verification.identifier) },
         data: { email_verified: true },
       }),
       this.prisma.verification.delete({
@@ -1717,7 +1718,7 @@ export class AuthService {
     await this.prisma.verification.create({
       data: {
         id: randomUUID(),
-        identifier: email,
+        identifier: normalizeEmail(email),
         value: token,
         expiresAt,
       },

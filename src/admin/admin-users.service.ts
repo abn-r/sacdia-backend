@@ -14,6 +14,7 @@ import {
   AppServiceUnavailableException,
 } from '../common/errors/app.exception';
 import { ErrorCode } from '../common/errors/error-codes';
+import { normalizeEmail } from '../common/utils/normalize-email.util';
 import { randomBytes } from 'crypto';
 import { Prisma, role_category, user_approval_status } from '@prisma/client';
 import { lazyModule } from '../common/utils/lazy-module';
@@ -1049,8 +1050,9 @@ export class AdminUsersService {
     dto: CreateAdminUserDto,
   ): Promise<CreateAdminUserResponseDto> {
     // 1. Pre-flight email uniqueness check
+    const email = normalizeEmail(dto.email);
     const existing = await this.prisma.users.findUnique({
-      where: { email: dto.email },
+      where: { email },
       select: { user_id: true },
     });
     if (existing) {
@@ -1112,7 +1114,7 @@ export class AdminUsersService {
 
     // 5. Create user via BetterAuthService — discard session and accessToken
     const { user: baUser } = await this.betterAuthService.createUser(
-      dto.email,
+      email,
       tempPassword,
       fullName,
     );
@@ -1189,7 +1191,7 @@ export class AdminUsersService {
       `Admin user created: user_id=${newUserId} role=${dto.role} actor=${actorId}`,
     );
 
-    return { user_id: newUserId, email: dto.email, invite_email_sent };
+    return { user_id: newUserId, email, invite_email_sent };
   }
 
   /** True for roles that need a Field (see `ROLES_REQUIRING_LOCAL_FIELD`). */

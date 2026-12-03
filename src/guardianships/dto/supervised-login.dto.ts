@@ -9,6 +9,7 @@ import {
 } from 'class-validator';
 import { MaxLengthIfString } from '../../common/validation/max-length-if-string.decorator';
 import { Transform } from 'class-transformer';
+import { normalizeEmailTransform } from '../../common/utils/normalize-email.util';
 
 export const SUPERVISED_LOGIN_METHODS = ['handle', 'email'] as const;
 export type SupervisedLoginMethod = (typeof SUPERVISED_LOGIN_METHODS)[number];
@@ -36,7 +37,7 @@ export class EnableSupervisedLoginDto {
     example: 'ana@example.com',
   })
   @ValidateIf((dto: EnableSupervisedLoginDto) => dto.method === 'email')
-  @Transform(trim)
+  @Transform(normalizeEmailTransform)
   @IsEmail()
   @MaxLengthIfString(100)
   declare email?: string;

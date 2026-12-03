@@ -4,6 +4,7 @@ import { randomUUID } from 'crypto';
 import { totpIdentifier } from '../../better-auth/better-auth.service';
 import { AppConflictException } from '../../common/errors/app.exception';
 import { ErrorCode } from '../../common/errors/error-codes';
+import { normalizeEmail } from '../../common/utils/normalize-email.util';
 import { PrismaService } from '../../prisma/prisma.service';
 import type { VerifiedIdentity } from './social-sign-in.types';
 import { GlobalRole } from '../../common/authorization/roles';
@@ -97,7 +98,7 @@ export class SocialAccountResolver {
     }
 
     // 2. Same email already registered → link
-    const email = identity.email!; // SocialSignInService rejects null before resolving
+    const email = normalizeEmail(identity.email!); // SocialSignInService rejects null before resolving
     const existing = await tx.users.findUnique({
       where: { email },
       select: { user_id: true, email_verified: true, user_image: true },

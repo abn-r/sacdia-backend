@@ -14,6 +14,10 @@ import { MaxLengthIfString } from '../../common/validation/max-length-if-string.
 import { Transform } from 'class-transformer';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { i18nValidationMessage } from 'nestjs-i18n';
+import {
+  normalizeEmailOrHandleTransform,
+  normalizeEmailTransform,
+} from '../../common/utils/normalize-email.util';
 
 /** Both `identifier` and the legacy `email` at once is ambiguous: 400. */
 @ValidatorConstraint({ name: 'noEmailWithIdentifier', async: false })
@@ -26,9 +30,6 @@ class NoEmailWithIdentifier implements ValidatorConstraintInterface {
     return 'Send either identifier or email, not both';
   }
 }
-
-const trim = ({ value }: { value: unknown }): unknown =>
-  typeof value === 'string' ? value.trim() : value;
 
 /**
  * Login body. `identifier` is an email (contains '@') or a login handle; the
@@ -47,7 +48,7 @@ export class LoginDto {
     (login: LoginDto) =>
       login.identifier !== undefined || login.email === undefined,
   )
-  @Transform(trim)
+  @Transform(normalizeEmailOrHandleTransform)
   @IsString()
   @Length(3, 254)
   @Validate(NoEmailWithIdentifier)
@@ -60,7 +61,7 @@ export class LoginDto {
     deprecated: true,
   })
   @ValidateIf((login: LoginDto) => login.email !== undefined)
-  @Transform(trim)
+  @Transform(normalizeEmailTransform)
   @IsEmail()
   declare email?: string;
 
