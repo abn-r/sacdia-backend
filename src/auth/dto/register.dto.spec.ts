@@ -85,3 +85,32 @@ describe('RegisterDto birthday and country_id (age gate)', () => {
     expect(errors.map((e) => e.property)).toContain('country_id');
   });
 });
+
+describe('RegisterDto maternal_last_name', () => {
+  const { maternal_last_name: _omitted, ...withoutMaternal } = base;
+
+  it('is valid when absent', async () => {
+    expect(await errorsFor(withoutMaternal)).toHaveLength(0);
+  });
+
+  it.each(['', '   '])('treats %j as absent', async (blank) => {
+    const body = { ...base, maternal_last_name: blank };
+    expect(await errorsFor(body)).toHaveLength(0);
+    expect(
+      plainToInstance(RegisterDto, body).maternal_last_name,
+    ).toBeUndefined();
+  });
+
+  it('trims a provided value', () => {
+    const dto = plainToInstance(RegisterDto, {
+      ...base,
+      maternal_last_name: '  López ',
+    });
+    expect(dto.maternal_last_name).toBe('López');
+  });
+
+  it('still rejects a non-string value', async () => {
+    const errors = await errorsFor({ ...base, maternal_last_name: 5 });
+    expect(errors.map((e) => e.property)).toContain('maternal_last_name');
+  });
+});
