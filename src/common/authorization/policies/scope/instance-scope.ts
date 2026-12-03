@@ -220,18 +220,24 @@ export class InstanceScopeValidator {
     requirement: PermissionRequirement,
     clubSectionId: number,
   ): Promise<boolean> {
-    const coordinatorPermissions = coordinatorRolePermissions(
-      resolved.authorization.grants.global_roles,
-    );
-    const satisfied =
-      requirement.mode === 'any'
-        ? requirement.permissions.some((p) => coordinatorPermissions.has(p))
-        : requirement.permissions.every((p) => coordinatorPermissions.has(p));
-    if (!satisfied) {
+    if (!this.coordinatorRoleCarries(resolved, requirement)) {
       return false;
     }
 
     return coordinatorScopeIncludesSection(this.prisma, userId, clubSectionId);
+  }
+
+  /** A coordinator ROLE carries the requirement by itself. No DB access. */
+  coordinatorRoleCarries(
+    resolved: ResolvedAuthorizationProfile,
+    requirement: PermissionRequirement,
+  ): boolean {
+    const coordinatorPermissions = coordinatorRolePermissions(
+      resolved.authorization.grants.global_roles,
+    );
+    return requirement.mode === 'any'
+      ? requirement.permissions.some((p) => coordinatorPermissions.has(p))
+      : requirement.permissions.every((p) => coordinatorPermissions.has(p));
   }
 
   async validateAnyInstanceScope(

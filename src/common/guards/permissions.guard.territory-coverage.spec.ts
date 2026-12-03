@@ -404,7 +404,7 @@ describe('PermissionsGuard territory coverage (union-division-app-surface B8)', 
 
   // -------------------------------------------------------------------------
   // S7.3: club summary outside the territory.
-  // Enforcing code: ClubPolicy.resolve (policies/club/club.policy.ts:15-27)
+  // Enforcing code: ClubPolicy.resolve (policies/club/club.policy.ts)
   //   -> assertClubAccess (policies/scope/club-access.ts:8-24)
   //   -> AuthorizationContextService.canManageClub
   //   (services/authorization-context.service.ts:763-778).

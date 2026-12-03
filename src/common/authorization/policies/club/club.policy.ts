@@ -73,6 +73,13 @@ export class ClubPolicy implements ResourcePolicy<'club'> {
       }
     }
 
+    // Not a coordinator for this permission: deny without loading sections.
+    if (
+      !this.scopes?.coordinatorRoleCarries(resolved, coordinator.requirement)
+    ) {
+      throw new AppForbiddenException(ErrorCode.GUARD_CLUB_SCOPE_REQUIRED);
+    }
+
     const sectionIds = await this.coveredSectionIds(
       userId,
       resolved,

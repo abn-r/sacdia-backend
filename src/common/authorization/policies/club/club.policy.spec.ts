@@ -59,6 +59,7 @@ describe('ClubPolicy', () => {
       check?: { clubAuthority: boolean };
       sections?: number[];
       covered?: number[];
+      coordinatorRole?: boolean;
     }) => {
       const authorizationContext = {
         canManageClub: jest.fn().mockResolvedValue(opts.canManage ?? false),
@@ -81,6 +82,9 @@ describe('ClubPolicy', () => {
         },
       } as any;
       const scopes = {
+        coordinatorRoleCarries: jest
+          .fn()
+          .mockReturnValue(opts.coordinatorRole ?? true),
         coordinatorSectionsCheck: jest.fn().mockReturnValue(
           opts.check
             ? {
@@ -142,6 +146,19 @@ describe('ClubPolicy', () => {
       await expect(
         policy.resolve(optIn({ clubId: '10' }, 10)),
       ).rejects.toMatchObject({ code: ErrorCode.GUARD_CLUB_SCOPE_REQUIRED });
+    });
+
+    it('denies without loading sections when no coordinator role carries the permission', async () => {
+      const { policy, prisma } = buildWithScopes({
+        check: { clubAuthority: true },
+        sections: [1],
+        covered: [1],
+        coordinatorRole: false,
+      });
+      await expect(
+        policy.resolve(optIn({ clubId: '10' })),
+      ).rejects.toMatchObject({ code: ErrorCode.GUARD_CLUB_SCOPE_REQUIRED });
+      expect(prisma.club_sections.findMany).not.toHaveBeenCalled();
     });
 
     it('grants a coordinator the covered sections only', async () => {
