@@ -65,7 +65,7 @@ export function buildResourcePolicyRegistry(
     global: new GlobalPolicy(),
     user: new UserPolicy(),
     active_assignment: new ActiveAssignmentPolicy(),
-    club: new ClubPolicy(deps.authorizationContext),
+    club: new ClubPolicy(deps.authorizationContext, prisma, scopes),
     club_section: new ClubSectionPolicy(prisma, scopes),
     camporee: new CamporeePolicy(territory, loader),
     union_camporee: new UnionCamporeePolicy(territory, loader),

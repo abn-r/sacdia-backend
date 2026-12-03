@@ -1,19 +1,39 @@
+import type { PrismaService } from '../../../../prisma/prisma.service';
+import { AppForbiddenException } from '../../../errors/app.exception';
+import { ErrorCode } from '../../../errors/error-codes';
 import type { AuthorizationContextService } from '../../../services/authorization-context.service';
 import { getRequestValue, getRequiredNumericValue } from '../request-values';
 import type { PolicyContext, ResourcePolicy } from '../resource-policy';
 import { assertClubAccess } from '../scope/club-access';
+import type {
+  CoordinatorSectionsCheck,
+  InstanceScopeValidator,
+} from '../scope/instance-scope';
 
+/**
+ * Club-wide scope check. Routes that opted in with `coordinatorSections`
+ * (read-only club detail) also admit a coordinator whose canonical scope
+ * covers at least one active section of the club. `idParam`, when set, names
+ * the route's section param: the coordinator path then needs THAT section.
+ *
+ * When the request gets in only through the coordinator path, the request
+ * carries `coordinatorSectionGrant = true` and `coordinatorSectionIds` (the
+ * covered sections): handlers narrow what they return to those sections.
+ */
 export class ClubPolicy implements ResourcePolicy<'club'> {
   readonly type = 'club' as const;
 
   constructor(
     private readonly authorizationContext: AuthorizationContextService,
+    private readonly prisma?: PrismaService,
+    private readonly scopes?: InstanceScopeValidator,
   ) {}
 
   async resolve({
     userId,
     request,
     resolved,
+    requirement,
     resource,
   }: PolicyContext): Promise<boolean> {
     const clubId = getRequiredNumericValue(
@@ -21,7 +41,102 @@ export class ClubPolicy implements ResourcePolicy<'club'> {
       'Club ID not found in request',
     );
 
-    await assertClubAccess(this.authorizationContext, userId, resolved, clubId);
+    const coordinator = this.scopes?.coordinatorSectionsCheck(
+      resolved,
+      requirement,
+      resource,
+    );
+
+    if (!coordinator) {
+      await assertClubAccess(
+        this.authorizationContext,
+        userId,
+        resolved,
+        clubId,
+      );
+      return true;
+    }
+
+    // Same rule as validateInstanceScope: the club branches count only when
+    // the requirement is met without the coordinator roles' permissions.
+    if (coordinator.clubAuthority) {
+      try {
+        await assertClubAccess(
+          this.authorizationContext,
+          userId,
+          resolved,
+          clubId,
+        );
+        return true;
+      } catch (error) {
+        if (!(error instanceof AppForbiddenException)) throw error;
+      }
+    }
+
+    // Not a coordinator for this permission: deny without loading sections.
+    if (
+      !this.scopes?.coordinatorRoleCarries(resolved, coordinator.requirement)
+    ) {
+      throw new AppForbiddenException(ErrorCode.GUARD_CLUB_SCOPE_REQUIRED);
+    }
+
+    const sectionIds = await this.coveredSectionIds(
+      userId,
+      resolved,
+      coordinator,
+      clubId,
+      resource.idParam
+        ? getRequiredNumericValue(
+            getRequestValue(request, 'param', resource.idParam),
+            'Club section ID not found in request',
+          )
+        : undefined,
+    );
+    if (sectionIds.length === 0) {
+      throw new AppForbiddenException(ErrorCode.GUARD_CLUB_SCOPE_REQUIRED);
+    }
+
+    if (request) {
+      request.coordinatorSectionGrant = true;
+      request.coordinatorSectionIds = sectionIds;
+    }
     return true;
+  }
+
+  private async coveredSectionIds(
+    userId: string,
+    resolved: PolicyContext['resolved'],
+    coordinator: CoordinatorSectionsCheck,
+    clubId: number,
+    onlySectionId: number | undefined,
+  ): Promise<number[]> {
+    if (!this.prisma || !this.scopes) return [];
+
+    const sections = await this.prisma.club_sections.findMany({
+      where: {
+        main_club_id: clubId,
+        active: true,
+        ...(onlySectionId !== undefined
+          ? { club_section_id: onlySectionId }
+          : {}),
+      },
+      select: { club_section_id: true },
+      orderBy: { club_section_id: 'asc' },
+    });
+
+    const covered: number[] = [];
+    for (const { club_section_id } of sections) {
+      if (
+        await this.scopes.coordinatorCoversSection(
+          userId,
+          resolved,
+          coordinator.requirement,
+          club_section_id,
+        )
+      ) {
+        covered.push(club_section_id);
+      }
+    }
+    return covered;
   }
 }
