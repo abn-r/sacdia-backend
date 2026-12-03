@@ -7,6 +7,7 @@ import {
   type ValidatorConstraintInterface,
 } from 'class-validator';
 import { Transform } from 'class-transformer';
+import { normalizeEmailOrHandleTransform } from '../../common/utils/normalize-email.util';
 import { ApiProperty } from '@nestjs/swagger';
 
 /** Shape of a server-generated login handle (any letter case on input). */
@@ -36,9 +37,7 @@ export class ResetPasswordRequestDto {
     description:
       'Correo para recuperación. Un usuario (handle) recibe la misma respuesta neutra y no se envía ningún correo: su tutor restablece la contraseña.',
   })
-  @Transform(({ value }: { value: unknown }) =>
-    typeof value === 'string' ? value.trim() : value,
-  )
+  @Transform(normalizeEmailOrHandleTransform)
   @IsString()
   @Length(3, 254)
   @Validate(EmailOrHandleShape)

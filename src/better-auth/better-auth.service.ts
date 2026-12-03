@@ -18,6 +18,7 @@ import { randomUUID, randomBytes } from 'crypto';
 import { generateSecret, generateURI, verifySync } from 'otplib';
 import { PrismaService } from '../prisma/prisma.service';
 import { maskEmail } from '../common/utils/mask-email.util';
+import { normalizeEmail } from '../common/utils/normalize-email.util';
 import { getTotpEncryptionKey } from '../common/crypto/totp-secret-cipher';
 import {
   parseTotpRecord,
@@ -426,11 +427,12 @@ export class BetterAuthService implements IBetterAuthService {
    *   6. Sign SACDIA JWT
    */
   async createUser(
-    email: string,
+    rawEmail: string,
     password: string,
     name: string,
     context?: SessionRequestContext,
   ): Promise<BaAuthResult> {
+    const email = normalizeEmail(rawEmail);
     // Public register must not say "email already in use". Same code as login
     // plus dummy hash so the timing matches a real create. Admin invite still
     // uses AUTH_EMAIL_ALREADY_IN_USE on its own preflight.
@@ -490,7 +492,9 @@ export class BetterAuthService implements IBetterAuthService {
   private async findUserForLogin(identifier: string) {
     const trimmed = identifier.trim();
     if (trimmed.includes('@')) {
-      return this.prisma.users.findUnique({ where: { email: trimmed } });
+      return this.prisma.users.findUnique({
+        where: { email: normalizeEmail(trimmed) },
+      });
     }
 
     const handle = trimmed.toLowerCase();
@@ -938,9 +942,10 @@ export class BetterAuthService implements IBetterAuthService {
    * Always succeeds silently for unknown emails (enumeration-safe).
    */
   async resetPasswordForEmail(
-    email: string,
+    rawEmail: string,
     _redirectTo?: string,
   ): Promise<void> {
+    const email = normalizeEmail(rawEmail);
     // Guard: email transport must be explicitly enabled.
     if (process.env.EMAIL_ENABLED !== 'true') {
       throw new ServiceUnavailableException(
@@ -1037,8 +1042,9 @@ export class BetterAuthService implements IBetterAuthService {
       );
     }
 
-    const email = verification.identifier.slice(
-      PASSWORD_RESET_IDENTIFIER_PREFIX.length,
+    // Tokens issued before the normalization migration may hold a mixed-case email.
+    const email = normalizeEmail(
+      verification.identifier.slice(PASSWORD_RESET_IDENTIFIER_PREFIX.length),
     );
     const dbUser = email
       ? await this.prisma.users.findUnique({ where: { email } })

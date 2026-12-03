@@ -4,6 +4,7 @@ import { AuditLogsService } from '../audit-logs/audit-logs.service';
 import { AuthService } from '../auth/auth.service';
 import { AppConflictException } from '../common/errors/app.exception';
 import { ErrorCode } from '../common/errors/error-codes';
+import { normalizeEmail } from '../common/utils/normalize-email.util';
 import { PrismaService } from '../prisma/prisma.service';
 import { isUniqueViolation } from './login-handle.util';
 import { ReleaseCompletionService } from './release-completion.service';
@@ -38,8 +39,9 @@ export class ReleaseService {
 
   async setEmail(
     userId: string,
-    email: string,
+    rawEmail: string,
   ): Promise<SetReleaseEmailResult> {
+    const email = normalizeEmail(rawEmail);
     let result: SetReleaseEmailResult;
     try {
       result = await this.prisma.$transaction(async (tx) => {

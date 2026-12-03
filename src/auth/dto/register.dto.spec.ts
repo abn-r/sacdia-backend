@@ -16,6 +16,16 @@ async function errorsFor(body: Record<string, unknown>) {
   return validate(plainToInstance(RegisterDto, body));
 }
 
+describe('RegisterDto email', () => {
+  it('trims and lowercases the email', () => {
+    const dto = plainToInstance(RegisterDto, {
+      ...base,
+      email: '  Juan.Garcia@Example.COM ',
+    });
+    expect(dto.email).toBe('juan.garcia@example.com');
+  });
+});
+
 describe('RegisterDto legal versions', () => {
   it('accepts a body carrying both versions', async () => {
     expect(await errorsFor(base)).toHaveLength(0);

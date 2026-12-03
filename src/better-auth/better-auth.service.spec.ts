@@ -347,6 +347,19 @@ describe('BetterAuthService', () => {
       );
     });
 
+    it('stores and looks up the email lowercased', async () => {
+      const { svc } = buildService();
+
+      await svc.createUser(' Test@Example.COM ', 'Password123!', 'Test User');
+
+      expect(mockUsersFindUnique).toHaveBeenCalledWith({
+        where: { email: 'test@example.com' },
+      });
+      expect(mockUsersCreate).toHaveBeenCalledWith({
+        data: expect.objectContaining({ email: 'test@example.com' }),
+      });
+    });
+
     it('does not reveal that the email is already registered', async () => {
       const { svc } = buildService();
 
@@ -525,6 +538,20 @@ describe('BetterAuthService', () => {
       mockSessionCreate.mockResolvedValue(mockDbSession);
 
       await svc.signInWithIdentifier('test@example.com', 'Password123!');
+
+      expect(mockUsersFindUnique).toHaveBeenCalledWith({
+        where: { email: 'test@example.com' },
+      });
+      expect(mockSupervisedLoginsFindFirst).not.toHaveBeenCalled();
+    });
+
+    it('finds an email account whatever the case of the typed email', async () => {
+      const { svc } = buildService();
+      mockUsersFindUnique.mockResolvedValue(mockDbUser);
+      mockAccountFindFirst.mockResolvedValue(await realAccount());
+      mockSessionCreate.mockResolvedValue(mockDbSession);
+
+      await svc.signInWithIdentifier('  Test@Example.COM ', 'Password123!');
 
       expect(mockUsersFindUnique).toHaveBeenCalledWith({
         where: { email: 'test@example.com' },
@@ -1524,6 +1551,23 @@ describe('BetterAuthService', () => {
           }),
         }),
       );
+    });
+
+    it('looks up and keys the reset token by the lowercased email', async () => {
+      const { svc } = buildService();
+
+      mockUsersFindUnique.mockResolvedValue(mockDbUser);
+      mockVerificationDeleteMany.mockResolvedValue({ count: 0 });
+      mockVerificationCreate.mockResolvedValue({});
+
+      await svc.resetPasswordForEmail('Test@Example.COM');
+
+      expect(mockUsersFindUnique).toHaveBeenCalledWith({
+        where: { email: 'test@example.com' },
+      });
+      expect(mockVerificationDeleteMany).toHaveBeenCalledWith({
+        where: { identifier: 'password-reset:test@example.com' },
+      });
     });
 
     it('should complete silently for unknown emails (enumeration-safe)', async () => {

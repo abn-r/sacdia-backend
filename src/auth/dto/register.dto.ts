@@ -1,4 +1,5 @@
 import { Transform } from 'class-transformer';
+import { normalizeEmailTransform } from '../../common/utils/normalize-email.util';
 import {
   IsEmail,
   IsInt,
@@ -34,6 +35,7 @@ export class RegisterDto {
     example: 'juan.garcia@example.com',
     description: 'Correo electrónico',
   })
+  @Transform(normalizeEmailTransform)
   @IsEmail()
   declare email: string;
 
