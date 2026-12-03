@@ -7,6 +7,7 @@ import {
 import { SectionRoleMutationPolicy } from '../common/authorization/section-role-mutation.policy';
 import { TemporalContextFactory } from '../common/clock/temporal-context.factory';
 import { RoleRequirementService } from '../role-requirements/role-requirement.service';
+import { ReviewerScopeService } from '../common/authorization/reviewer-scope.service';
 import { AuthorizationContextService } from '../common/services/authorization-context.service';
 import { EcclesiasticalYearService } from '../common/services/ecclesiastical-year.service';
 import { FILE_STORAGE_SERVICE } from '../common/services/file-storage.service';
@@ -146,6 +147,7 @@ describe('ClubsService role mutations: durable audit with the real actor', () =>
           provide: RoleRequirementService,
           useValue: { assertMet: jest.fn().mockResolvedValue(undefined) },
         },
+        { provide: ReviewerScopeService, useValue: {} },
         {
           provide: TemporalContextFactory,
           useValue: {

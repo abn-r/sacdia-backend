@@ -106,7 +106,18 @@ export class ClubsController {
     type: Number,
     description: 'Elementos por página (max 100)',
   })
+  @ApiQuery({
+    name: 'scope',
+    required: false,
+    enum: ['managed'],
+    description:
+      'managed: listado de gestión del panel. Un actor sin rol territorial (coordinador, pastor, roles de club) recibe solo los clubes que cubre: secciones asignadas, distritos y su propio club. Sin este parámetro, el listado es el directorio del post-registro.',
+  })
   @ApiResponse({ status: 200, description: 'Lista paginada de clubs' })
+  @ApiResponse({
+    status: 400,
+    description: 'scope distinto de managed (VALIDATION_FAILED)',
+  })
   async findAll(
     @Query('localFieldId', new ParseIntPipe({ optional: true }))
     localFieldId?: number,
@@ -117,8 +128,16 @@ export class ClubsController {
     @Query('search') search?: string,
     @Query('page', new ParseIntPipe({ optional: true })) page?: number,
     @Query('limit', new ParseIntPipe({ optional: true })) limit?: number,
+    @Query('scope') scope?: string,
     @CurrentUser() user?: { sub: string },
   ) {
+    if (scope !== undefined && scope !== 'managed') {
+      throw new AppBadRequestException(ErrorCode.VALIDATION_FAILED, {
+        field: 'scope',
+        allowed: ['managed'],
+      });
+    }
+
     const pagination = new PaginationDto();
     if (page) pagination.page = page;
     if (limit) pagination.limit = Math.min(limit, 100);
@@ -134,6 +153,7 @@ export class ClubsController {
       },
       pagination,
       user?.sub,
+      scope === 'managed' ? 'managed' : 'directory',
     );
   }
 

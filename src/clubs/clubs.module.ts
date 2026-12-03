@@ -10,6 +10,8 @@ import { ClubRolesGuard } from '../common/guards';
 import { NotificationsModule } from '../notifications/notifications.module';
 import { RoleRequirementsModule } from '../role-requirements/role-requirements.module';
 import { AuditLogsModule } from '../audit-logs/audit-logs.module';
+import { CoordinationModule } from '../coordination/coordination.module';
+import { ReviewerScopeService } from '../common/authorization/reviewer-scope.service';
 
 @Module({
   imports: [
@@ -18,6 +20,7 @@ import { AuditLogsModule } from '../audit-logs/audit-logs.module';
     AuditLogsModule,
     ClubRoleEligibilityModule,
     RoleRequirementsModule,
+    CoordinationModule,
   ],
   controllers: [ClubsController, ClubRolesController],
   providers: [
@@ -26,6 +29,7 @@ import { AuditLogsModule } from '../audit-logs/audit-logs.module';
     DirectorDesignationService,
     ClubRoleCandidatesService,
     ConsentGateService,
+    ReviewerScopeService,
   ],
   exports: [ClubsService, DirectorDesignationService],
 })
