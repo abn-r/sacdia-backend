@@ -19,6 +19,26 @@ async function validate(value: unknown) {
 }
 
 describe('LoginDto', () => {
+  it('lowercases an email identifier and the legacy email, not a handle', async () => {
+    const byEmail = await validate({
+      identifier: ' Director-Club@SACDIA.com ',
+      password: 'Password123!',
+    });
+    expect(byEmail.ok && byEmail.value.identifier).toBe(
+      'director-club@sacdia.com',
+    );
+    const legacy = await validate({
+      email: 'Ana@Example.com',
+      password: 'Password123!',
+    });
+    expect(legacy.ok && legacy.value.email).toBe('ana@example.com');
+    const handle = await validate({
+      identifier: 'Ana-7KQ4M9TX',
+      password: 'Password123!',
+    });
+    expect(handle.ok && handle.value.identifier).toBe('Ana-7KQ4M9TX');
+  });
+
   it('accepts the legacy email field', async () => {
     const result = await validate({
       email: 'ana@example.com',

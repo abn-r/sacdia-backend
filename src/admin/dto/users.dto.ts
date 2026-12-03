@@ -1,6 +1,7 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { user_approval_status } from '@prisma/client';
 import { Transform, Type } from 'class-transformer';
+import { normalizeEmailTransform } from '../../common/utils/normalize-email.util';
 import {
   IsBoolean,
   IsEmail,
@@ -276,6 +277,7 @@ export class CreateAdminUserDto {
     example: 'juan.perez@example.com',
     description: 'Email único del usuario (máx 120 caracteres)',
   })
+  @Transform(normalizeEmailTransform)
   @IsEmail()
   @MaxLengthIfString(120)
   email!: string;
