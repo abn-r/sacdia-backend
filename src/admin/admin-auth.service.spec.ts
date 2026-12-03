@@ -9,6 +9,7 @@ import { BetterAuthService } from '../better-auth/better-auth.service';
 import { AdminAuthService } from './admin-auth.service';
 import { AdminUsersService } from './admin-users.service';
 import { LinkedDeviceRevocation } from '../auth/device/linked-device-revocation';
+import { TokenBlacklistService } from '../common/services/token-blacklist.service';
 
 describe('AdminAuthService', () => {
   let service: AdminAuthService;
@@ -53,6 +54,13 @@ describe('AdminAuthService', () => {
         { provide: BetterAuthService, useValue: mockBetterAuthService },
         { provide: AdminUsersService, useValue: mockAdminUsersService },
         { provide: LinkedDeviceRevocation, useValue: mockDeviceRevocation },
+        {
+          provide: TokenBlacklistService,
+          useValue: {
+            blacklistSession: jest.fn().mockResolvedValue(undefined),
+            blacklistAllUserTokens: jest.fn().mockResolvedValue(undefined),
+          },
+        },
       ],
     }).compile();
 

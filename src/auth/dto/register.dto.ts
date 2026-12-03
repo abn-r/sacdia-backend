@@ -26,10 +26,20 @@ export class RegisterDto {
   @MaxLengthIfString(50)
   declare paternal_last_name: string;
 
-  @ApiProperty({ example: 'López', description: 'Apellido materno' })
+  @ApiPropertyOptional({
+    example: 'López',
+    description:
+      'Apellido materno (opcional). Se recorta; vacío o ausente se guarda como null.',
+  })
+  @Transform(({ value }: { value: unknown }) => {
+    if (typeof value !== 'string') return value;
+    const trimmed = value.trim();
+    return trimmed === '' ? undefined : trimmed;
+  })
+  @IsOptional()
   @IsString()
   @MaxLengthIfString(50)
-  declare maternal_last_name: string;
+  declare maternal_last_name?: string;
 
   @ApiProperty({
     example: 'juan.garcia@example.com',

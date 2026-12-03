@@ -131,6 +131,35 @@ export class TokenBlacklistService {
     return tokenIssuedAt < normalizedSeconds ? 'revoked' : 'ok';
   }
 
+  /**
+   * Revoke the access JWTs bound to one session (`sid` claim). Called whenever
+   * a session row is deleted server-side so its JWT stops working within
+   * seconds instead of at expiry. Throws if the cache write fails.
+   * @param sessionId - `sid` of the revoked session
+   * @param expiresInSeconds - JWT TTL (the longest a token can still live)
+   */
+  async blacklistSession(
+    sessionId: string,
+    expiresInSeconds: number = 28800,
+  ): Promise<void> {
+    await this.guardedWrite(() =>
+      this.cacheManager.set(
+        `${this.BLACKLIST_PREFIX}sid:${sessionId}`,
+        'revoked',
+        expiresInSeconds * 1000,
+      ),
+    );
+  }
+
+  /** Whether the session behind a JWT `sid` was revoked. */
+  async checkSession(sessionId: string): Promise<RevocationStatus> {
+    const read = await this.guardedRead(() =>
+      this.cacheManager.get<string>(`${this.BLACKLIST_PREFIX}sid:${sessionId}`),
+    );
+    if (!read.available) return 'unavailable';
+    return read.value === 'revoked' ? 'revoked' : 'ok';
+  }
+
   private async guardedRead<T>(
     operation: () => Promise<T>,
   ): Promise<GuardedRead<T>> {

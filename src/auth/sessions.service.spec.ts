@@ -3,6 +3,7 @@ import { SessionsService } from './sessions.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { ErrorCode } from '../common/errors/error-codes';
 import { LinkedDeviceRevocation } from './device/linked-device-revocation';
+import { TokenBlacklistService } from '../common/services/token-blacklist.service';
 
 // ---------------------------------------------------------------------------
 // Fixtures
@@ -60,6 +61,10 @@ const mockDeviceRevocation = {
   markMissingSessionsRevoked: jest.fn(),
 };
 
+const mockTokenBlacklist = {
+  blacklistSession: jest.fn(),
+};
+
 // ---------------------------------------------------------------------------
 // Test suite
 // ---------------------------------------------------------------------------
@@ -73,12 +78,15 @@ describe('SessionsService', () => {
         SessionsService,
         { provide: PrismaService, useValue: mockPrisma },
         { provide: LinkedDeviceRevocation, useValue: mockDeviceRevocation },
+        { provide: TokenBlacklistService, useValue: mockTokenBlacklist },
       ],
     }).compile();
 
     service = module.get<SessionsService>(SessionsService);
     mockPrisma.linked_devices.findMany.mockResolvedValue([]);
     mockDeviceRevocation.markMissingSessionsRevoked.mockResolvedValue([]);
+    mockTokenBlacklist.blacklistSession.mockResolvedValue(undefined);
+    mockPrisma.session.findMany.mockResolvedValue([]);
   });
 
   afterEach(() => jest.clearAllMocks());
@@ -282,6 +290,10 @@ describe('SessionsService', () => {
       expect(mockPrisma.session.delete).toHaveBeenCalledWith({
         where: { id: SESSION_A },
       });
+      expect(mockTokenBlacklist.blacklistSession).toHaveBeenCalledWith(
+        SESSION_A,
+        expect.any(Number),
+      );
     });
 
     it('records the device of a revoked session as revoked (session_revoked) after the delete', async () => {
@@ -317,6 +329,40 @@ describe('SessionsService', () => {
   // -------------------------------------------------------------------------
 
   describe('revokeAllOtherSessions', () => {
+    it('blacklists the sid of every revoked session but not the current one', async () => {
+      mockPrisma.session.findMany.mockResolvedValue([
+        { id: SESSION_B },
+        { id: 'session-uuid-c' },
+      ]);
+      mockPrisma.session.deleteMany.mockResolvedValue({ count: 2 });
+
+      await service.revokeAllOtherSessions(USER_ID, SESSION_A);
+
+      const sids = mockTokenBlacklist.blacklistSession.mock.calls.map(
+        (c) => c[0],
+      );
+      expect(sids.sort()).toEqual([SESSION_B, 'session-uuid-c'].sort());
+      expect(sids).not.toContain(SESSION_A);
+      expect(mockPrisma.session.findMany).toHaveBeenCalledWith({
+        where: {
+          userId: USER_ID,
+          id: { not: SESSION_A },
+          expiresAt: { gt: expect.any(Date) },
+        },
+        select: { id: true },
+      });
+    });
+
+    it('still succeeds when the blacklist write fails', async () => {
+      mockPrisma.session.findMany.mockResolvedValue([{ id: SESSION_B }]);
+      mockPrisma.session.deleteMany.mockResolvedValue({ count: 1 });
+      mockTokenBlacklist.blacklistSession.mockRejectedValue(new Error('down'));
+
+      await expect(
+        service.revokeAllOtherSessions(USER_ID, SESSION_A),
+      ).resolves.toEqual({ revoked_count: 1 });
+    });
+
     it('excludes current session from deletion when sid is present', async () => {
       mockPrisma.session.deleteMany.mockResolvedValue({ count: 3 });
 

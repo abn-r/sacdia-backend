@@ -257,7 +257,7 @@ export class AuthService {
           where: { user_id: baResult.user.id },
           data: {
             paternal_last_name: dto.paternal_last_name,
-            maternal_last_name: dto.maternal_last_name,
+            maternal_last_name: dto.maternal_last_name?.trim() || null,
             ...(ageFacts.birthday ? { birthday: ageFacts.birthday } : {}),
             ...(ageFacts.countryId !== null
               ? { country_id: ageFacts.countryId }
@@ -371,7 +371,7 @@ export class AuthService {
           email: baResult.user.email,
           name: baResult.user.name,
           paternal_last_name: dto.paternal_last_name,
-          maternal_last_name: dto.maternal_last_name,
+          maternal_last_name: dto.maternal_last_name?.trim() || null,
           avatar: null,
           roles: ['user'],
         },
