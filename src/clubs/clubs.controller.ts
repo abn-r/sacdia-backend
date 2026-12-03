@@ -26,6 +26,10 @@ import {
 } from '@nestjs/swagger';
 import { ActingScope } from '../auth/acting-for/acting-scope.decorator';
 import { ClubsService } from './clubs.service';
+import {
+  coordinatorSectionFilter,
+  type CoordinatorSectionRequest,
+} from './coordinator-section-filter';
 import { DirectorDesignationService } from './director-designation.service';
 import { ClubRoleCandidatesService } from './club-role-candidates.service';
 import { RoleCandidatesQueryDto } from './dto/role-candidates-query.dto';
@@ -160,13 +164,24 @@ export class ClubsController {
   @ActingScope('member:read')
   @Get(':clubId')
   @RequirePermissions('clubs:read')
-  @AuthorizationResource({ type: 'club', clubIdParam: 'clubId' })
-  @ApiOperation({ summary: 'Obtener club por ID' })
+  @AuthorizationResource({
+    type: 'club',
+    clubIdParam: 'clubId',
+    coordinatorSections: true,
+  })
+  @ApiOperation({
+    summary: 'Obtener club por ID',
+    description:
+      'Un coordinador entra solo si su alcance cubre alguna sección del club; entonces `club_sections` trae únicamente esas secciones y `sections_scope` vale `covered` (`all` en cualquier otro caso).',
+  })
   @ApiParam({ name: 'clubId', type: Number })
   @ApiResponse({ status: 200, description: 'Club encontrado' })
   @ApiResponse({ status: 404, description: 'Club no encontrado' })
-  async findOne(@Param('clubId', ParseIntPipe) clubId: number) {
-    return this.clubsService.findOne(clubId);
+  async findOne(
+    @Param('clubId', ParseIntPipe) clubId: number,
+    @Request() req: CoordinatorSectionRequest,
+  ) {
+    return this.clubsService.findOne(clubId, coordinatorSectionFilter(req));
   }
 
   @Post()
@@ -328,21 +343,32 @@ export class ClubsController {
   @ActingScope('member:read')
   @Get(':clubId/leadership')
   @RequirePermissions('clubs:read')
-  @AuthorizationResource({ type: 'club', clubIdParam: 'clubId' })
+  @AuthorizationResource({
+    type: 'club',
+    clubIdParam: 'clubId',
+    coordinatorSections: true,
+  })
   @ApiOperation({
     summary: 'Liderazgo del club',
     description:
       'Devuelve los roles de liderazgo activos (director, deputy-directors, secretaries y otros) ' +
       'agregados a través de todas las secciones del club. ' +
-      'Filtra club_role_assignments donde club_sections.main_club_id = clubId y active = true.',
+      'Filtra club_role_assignments donde club_sections.main_club_id = clubId y active = true. ' +
+      'Para un coordinador, solo las secciones que cubre su alcance.',
   })
   @ApiParam({ name: 'clubId', type: Number })
   @ApiResponse({
     status: 200,
     description: 'Liderazgo agrupado por categoría de rol',
   })
-  async getLeadership(@Param('clubId', ParseIntPipe) clubId: number) {
-    return this.clubsService.getClubLeadership(clubId);
+  async getLeadership(
+    @Param('clubId', ParseIntPipe) clubId: number,
+    @Request() req: CoordinatorSectionRequest,
+  ) {
+    return this.clubsService.getClubLeadership(
+      clubId,
+      coordinatorSectionFilter(req),
+    );
   }
 
   @Get(':clubId/overview')
@@ -408,7 +434,12 @@ export class ClubsController {
 
   @Get(':clubId/sections/:sectionId/members')
   @RequirePermissions('club_roles:read')
-  @AuthorizationResource({ type: 'club', clubIdParam: 'clubId' })
+  @AuthorizationResource({
+    type: 'club',
+    clubIdParam: 'clubId',
+    idParam: 'sectionId',
+    coordinatorSections: true,
+  })
   @ApiOperation({
     summary: 'Listar miembros de la sección',
     description:

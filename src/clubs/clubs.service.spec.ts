@@ -408,13 +408,31 @@ describe('ClubsService', () => {
 
       const result = await service.findOne(1);
 
-      expect(result).toEqual({ ...mockClub, club_sections: sections });
+      expect(result).toEqual({
+        ...mockClub,
+        club_sections: sections,
+        sections_scope: 'all',
+      });
       expect(mockPrismaService.club_sections.findMany).toHaveBeenCalledWith({
         where: { main_club_id: 1 },
         include: {
           club_types: { select: { club_type_id: true, name: true } },
         },
       });
+    });
+
+    it('narrows club_sections to the given sections (coordinator grant)', async () => {
+      mockPrismaService.clubs.findUnique.mockResolvedValue({ club_id: 1 });
+      mockPrismaService.club_sections.findMany.mockResolvedValue([]);
+
+      const result = await service.findOne(1, [3, 4]);
+
+      expect(result.sections_scope).toBe('covered');
+      expect(mockPrismaService.club_sections.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { main_club_id: 1, club_section_id: { in: [3, 4] } },
+        }),
+      );
     });
 
     it('should throw NotFoundException when club not found', async () => {
@@ -2827,6 +2845,23 @@ describe('ClubsService', () => {
         end_date: new Date('2025-12-31'),
         active: true,
       });
+    });
+
+    it('narrows the assignments to the given sections (coordinator grant)', async () => {
+      mockPrismaService.club_role_assignments.findMany.mockResolvedValue([]);
+
+      await service.getClubLeadership(CLUB_ID, [7]);
+
+      expect(
+        mockPrismaService.club_role_assignments.findMany,
+      ).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            club_sections: { main_club_id: CLUB_ID },
+            club_section_id: { in: [7] },
+          }),
+        }),
+      );
     });
 
     it('passes status="active" and ecclesiastical_year_id in the where clause', async () => {

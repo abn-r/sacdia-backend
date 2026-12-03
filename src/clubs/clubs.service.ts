@@ -249,7 +249,11 @@ export class ClubsService {
     };
   }
 
-  async findOne(clubId: number) {
+  /**
+   * `sectionIds` narrows `club_sections` to those sections (a coordinator's
+   * covered sections); undefined returns every section of the club.
+   */
+  async findOne(clubId: number, sectionIds?: number[]) {
     // Sections load beside the club instead of nested under it: Prisma runs
     // one round trip per include level, so nesting cost a third wave.
     const [club, clubSections] = await Promise.all([
@@ -262,7 +266,10 @@ export class ClubsService {
         },
       }),
       this.prisma.club_sections.findMany({
-        where: { main_club_id: clubId },
+        where: {
+          main_club_id: clubId,
+          ...(sectionIds ? { club_section_id: { in: sectionIds } } : {}),
+        },
         include: {
           club_types: { select: { club_type_id: true, name: true } },
         },
@@ -273,7 +280,13 @@ export class ClubsService {
       throw new AppNotFoundException(ErrorCode.CLUB_NOT_FOUND);
     }
 
-    return { ...club, club_sections: clubSections };
+    // 'covered': the reader is a coordinator and club_sections holds only the
+    // sections their scope covers, so a missing type is not "not created".
+    return {
+      ...club,
+      club_sections: clubSections,
+      sections_scope: sectionIds ? ('covered' as const) : ('all' as const),
+    };
   }
 
   async create(dto: CreateClubDto, authorization?: AuthorizationSnapshot) {
@@ -1568,7 +1581,7 @@ export class ClubsService {
    * Secretary roles: 'secretary', 'secretary-treasurer'
    * Others: all remaining CLUB-category assignments
    */
-  async getClubLeadership(clubId: number) {
+  async getClubLeadership(clubId: number, sectionIds?: number[]) {
     // Resolve the current ecclesiastical year so we only return operational
     // (current-year, status='active') assignments.  Designated directors have
     // status='designated' and must be excluded here so that a single
@@ -1593,6 +1606,7 @@ export class ClubsService {
         club_sections: {
           main_club_id: clubId,
         },
+        ...(sectionIds ? { club_section_id: { in: sectionIds } } : {}),
       },
       include: {
         users: {
