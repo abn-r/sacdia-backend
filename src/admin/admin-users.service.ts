@@ -85,6 +85,14 @@ export type BulkUsersResult = {
   results: BulkUserRowResult[];
 };
 
+/** assertCreateTerritory's 400s, reported per row by the bulk import. */
+const BULK_TERRITORY_INVALID_CODES: ReadonlySet<ErrorCode> = new Set([
+  ErrorCode.USER_UNION_INVALID,
+  ErrorCode.USER_LOCAL_FIELD_INVALID,
+  ErrorCode.USER_LOCAL_FIELD_UNION_MISMATCH,
+  ErrorCode.USER_UNION_COUNTRY_MISMATCH,
+]);
+
 // ── Scope types ───────────────────────────────────────────────────────────────
 type ScopeType = 'ALL' | 'DIVISION' | 'UNION' | 'LOCAL_FIELD' | 'SECTIONS';
 
@@ -956,6 +964,74 @@ export class AdminUsersService {
     return { email: targetRecord.email, active: targetRecord.active };
   }
 
+  /**
+   * Where POST /admin/users (and the bulk import, which calls it) places the
+   * new user. The country, union and local field must agree with each other
+   * (400) and the placement must fall inside the actor's own territory, the
+   * same one resolveScope uses for the user list (403
+   * ADMIN_USER_TERRITORY_OUT_OF_SCOPE): a division role places users in a
+   * union of its division, a union role in its union, a local-field role in
+   * its field. Only super-admin (scope ALL) places users anywhere, or nowhere.
+   */
+  private async assertCreateTerritory(
+    actorId: string,
+    dto: CreateAdminUserDto,
+  ): Promise<void> {
+    const localFieldId = dto.local_field_id ?? null;
+    const localField =
+      localFieldId === null
+        ? null
+        : await this.prisma.local_fields.findUnique({
+            where: { local_field_id: localFieldId },
+            select: { union_id: true },
+          });
+    if (localFieldId !== null && !localField) {
+      throw new AppBadRequestException(ErrorCode.USER_LOCAL_FIELD_INVALID);
+    }
+    if (
+      localField &&
+      dto.union_id != null &&
+      localField.union_id !== dto.union_id
+    ) {
+      throw new AppBadRequestException(
+        ErrorCode.USER_LOCAL_FIELD_UNION_MISMATCH,
+      );
+    }
+
+    const unionId = dto.union_id ?? localField?.union_id ?? null;
+    const union =
+      unionId === null
+        ? null
+        : await this.prisma.unions.findUnique({
+            where: { union_id: unionId },
+            select: { country_id: true, division_id: true },
+          });
+    if (unionId !== null && !union) {
+      throw new AppBadRequestException(ErrorCode.USER_UNION_INVALID);
+    }
+    if (
+      union &&
+      dto.country_id != null &&
+      union.country_id !== dto.country_id
+    ) {
+      throw new AppBadRequestException(ErrorCode.USER_UNION_COUNTRY_MISMATCH);
+    }
+
+    const scope = await this.resolveScope(actorId);
+    const inScope =
+      scope.type === 'ALL' ||
+      (scope.type === 'DIVISION' &&
+        union !== null &&
+        union.division_id === scope.divisionId) ||
+      (scope.type === 'UNION' && unionId === scope.unionId) ||
+      (scope.type === 'LOCAL_FIELD' && localFieldId === scope.localFieldId);
+    if (!inScope) {
+      throw new AppForbiddenException(
+        ErrorCode.ADMIN_USER_TERRITORY_OUT_OF_SCOPE,
+      );
+    }
+  }
+
   async updateUserApproval(userId: string, dto: UpdateUserApprovalDto) {
     return this.prisma.users.update({
       where: { user_id: userId },
@@ -1124,6 +1200,10 @@ export class AdminUsersService {
         ErrorCode.ADMIN_USER_LOCAL_FIELD_REQUIRED,
       );
     }
+
+    // 3c. The new user lands inside the actor's territory, also checked
+    // before anything is created.
+    await this.assertCreateTerritory(actorId, dto);
 
     // 4. Generate temp password — never logged, exists in memory only
     // 18 random bytes → 24 base64url chars + fixed suffix satisfies most policies
@@ -2278,6 +2358,30 @@ export class AdminUsersService {
             status: 'error',
             error_code: 'LOCAL_FIELD_REQUIRED',
             error_message: `El rol ${role} requiere local_field_id`,
+          });
+        } else if (
+          err instanceof AppForbiddenException &&
+          err.code === ErrorCode.ADMIN_USER_TERRITORY_OUT_OF_SCOPE
+        ) {
+          results.push({
+            row: rowNumber,
+            email: rawEmail,
+            status: 'error',
+            error_code: 'TERRITORY_OUT_OF_SCOPE',
+            error_message:
+              'Falta la unión o el campo local, o está fuera de tu territorio',
+          });
+        } else if (
+          err instanceof AppBadRequestException &&
+          BULK_TERRITORY_INVALID_CODES.has(err.code)
+        ) {
+          results.push({
+            row: rowNumber,
+            email: rawEmail,
+            status: 'error',
+            error_code: 'TERRITORY_INVALID',
+            error_message:
+              'country_id, union_id y local_field_id no existen o no coinciden entre sí',
           });
         } else if (err instanceof AppForbiddenException) {
           results.push({

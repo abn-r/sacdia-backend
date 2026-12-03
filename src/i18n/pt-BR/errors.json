@@ -109,6 +109,7 @@
   "ADMIN_USER_NO_GLOBAL_PERMISSIONS": "Você não tem permissões globais para consultar usuários administrativos",
   "ADMIN_USER_MFA_NOT_ENABLED": "O usuário não tem MFA habilitado",
   "ADMIN_USER_LOCAL_FIELD_REQUIRED": "Este papel exige um Campo Local. Selecione um Campo Local para continuar.",
+  "ADMIN_USER_TERRITORY_OUT_OF_SCOPE": "Você só pode cadastrar usuários dentro do seu território. Escolha uma União ou Campo Local que você administra.",
   "ADMIN_USER_INVITATION_ALREADY_ACCEPTED": "O convite já foi aceito: o usuário já ativou a conta",
   "ADMIN_USER_INVITATION_UNAVAILABLE": "Não é possível enviar o convite agora: o envio de e-mails está indisponível",
   "ADMIN_USER_INVITATION_COOLDOWN": "Um convite foi enviado há pouco. Aguarde um momento antes de reenviá-lo",
