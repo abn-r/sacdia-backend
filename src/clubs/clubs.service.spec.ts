@@ -23,6 +23,7 @@ import { CriticalAuditWriterService } from '../audit-logs/critical-audit-writer.
 import { SectionRoleMutationPolicy } from '../common/authorization/section-role-mutation.policy';
 import { TemporalContextFactory } from '../common/clock/temporal-context.factory';
 import { RoleRequirementService } from '../role-requirements/role-requirement.service';
+import { ReviewerScopeService } from '../common/authorization/reviewer-scope.service';
 
 const ACTOR_USER_ID = '99999999-9999-4999-8999-999999999999';
 
@@ -211,6 +212,7 @@ describe('ClubsService', () => {
         },
         { provide: TemporalContextFactory, useValue: mockTemporalContexts },
         { provide: RoleRequirementService, useValue: mockRoleRequirements },
+        { provide: ReviewerScopeService, useValue: {} },
       ],
     }).compile();
 

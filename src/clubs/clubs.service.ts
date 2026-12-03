@@ -67,6 +67,24 @@ import { GlobalRole, ClubRole } from '../common/authorization/roles';
 import { effectiveMaxPerSection } from './club-role-rules';
 import { assertServiceRoleAssignable } from './club-role-candidates.queries';
 import { RoleRequirementService } from '../role-requirements/role-requirement.service';
+import { ReviewerScopeService } from '../common/authorization/reviewer-scope.service';
+import { clubSectionIdsWithPermission } from '../common/authorization/actor-section-scope';
+import type { ResolvedAuthorizationProfile } from '../common/services/authorization-context.service';
+
+/**
+ * How `GET /clubs` scopes the list.
+ * - `directory` (default): the club picker of post-registration. Territorial
+ *   roles get their territory; everyone else sees every club.
+ * - `managed`: the admin panel list. Territorial roles get their territory too,
+ *   but an actor without one (coordinators, pastor, club roles) sees only the
+ *   clubs it covers, never the whole directory.
+ */
+export type ClubListMode = 'directory' | 'managed';
+
+/** Permission a role must carry for its clubs to count in the managed list. */
+const MANAGED_LIST_PERMISSION = 'clubs:read';
+
+const MATCH_NO_CLUB: Prisma.clubsWhereInput = { club_id: { in: [] } };
 
 @Injectable()
 export class ClubsService {
@@ -85,6 +103,7 @@ export class ClubsService {
     private readonly sectionRoleMutation: SectionRoleMutationPolicy,
     private readonly temporalContexts: TemporalContextFactory,
     private readonly roleRequirements: RoleRequirementService,
+    private readonly reviewerScope: ReviewerScopeService,
   ) {}
 
   // ========================================
@@ -101,6 +120,7 @@ export class ClubsService {
     },
     pagination?: PaginationDto,
     actorUserId?: string,
+    mode: ClubListMode = 'directory',
   ): Promise<PaginatedResult<any>> {
     const clientWhere: Prisma.clubsWhereInput = {
       ...(filters?.localFieldId && { local_field_id: filters.localFieldId }),
@@ -119,7 +139,10 @@ export class ClubsService {
         await this.authorizationContext.resolveUserAuthorization(actorUserId);
       const scope = resolveActorTerritoryScope(resolved);
       await assertClubListFiltersInActorScope(this.prisma, scope, filters);
-      const territorialWhere = clubsWhereForActor(scope);
+      const territorialWhere =
+        mode === 'managed' && scope.level === 'open'
+          ? await this.coveredClubsWhere(actorUserId, resolved)
+          : clubsWhereForActor(scope);
       where =
         Object.keys(territorialWhere).length === 0
           ? clientWhere
@@ -154,6 +177,54 @@ export class ClubsService {
       total,
       pagination ?? new PaginationDto(),
     );
+  }
+
+  /**
+   * Clubs an actor without a territorial tier covers, for the managed list:
+   * the sections of its coordinator assignments, the districts it serves as
+   * pastor and the sections of its own operational club assignments. Only
+   * roles that carry `clubs:read` count. No coverage matches no club.
+   */
+  private async coveredClubsWhere(
+    actorUserId: string,
+    resolved: ResolvedAuthorizationProfile,
+  ): Promise<Prisma.clubsWhereInput> {
+    const channels = await this.reviewerScope.resolveReviewerChannels(
+      actorUserId,
+      MANAGED_LIST_PERMISSION,
+      { everywhere: [] },
+    );
+    const scope = this.reviewerScope.combinedScope(channels);
+    if (scope?.all) {
+      return {};
+    }
+
+    const sectionIds = new Set<number>(scope?.sectionIds ?? []);
+    for (const id of clubSectionIdsWithPermission(
+      resolved,
+      MANAGED_LIST_PERMISSION,
+    )) {
+      sectionIds.add(id);
+    }
+
+    const branches: Prisma.clubsWhereInput[] = [];
+    if (scope?.clubs) {
+      branches.push(scope.clubs);
+    }
+    if (sectionIds.size > 0) {
+      branches.push({
+        club_sections: {
+          some: {
+            club_section_id: { in: [...sectionIds].sort((a, b) => a - b) },
+          },
+        },
+      });
+    }
+
+    if (branches.length === 0) {
+      return MATCH_NO_CLUB;
+    }
+    return branches.length === 1 ? branches[0] : { OR: branches };
   }
 
   // Matches the club name or the name of its church, district or local
