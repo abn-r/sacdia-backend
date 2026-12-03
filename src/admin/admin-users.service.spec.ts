@@ -40,6 +40,26 @@ describe('AdminUsersService', () => {
     users_roles: {
       create: jest.fn(),
     },
+    // Territory of a new user (assertCreateTerritory): fields 10 and 34 sit
+    // in unions 2 and 12 of division 1; field 40 in union 30 of division 2.
+    local_fields: {
+      findUnique: jest.fn(
+        async ({ where }: { where: { local_field_id: number } }) =>
+          ({ 10: { union_id: 2 }, 34: { union_id: 12 }, 40: { union_id: 30 } })[
+            where.local_field_id
+          ] ?? null,
+      ),
+    },
+    unions: {
+      findUnique: jest.fn(
+        async ({ where }: { where: { union_id: number } }) =>
+          ({
+            2: { country_id: 1, division_id: 1 },
+            12: { country_id: 1, division_id: 1 },
+            30: { country_id: 5, division_id: 2 },
+          })[where.union_id] ?? null,
+      ),
+    },
     ecclesiastical_years: {
       findFirst: jest.fn(),
     },
@@ -2223,6 +2243,9 @@ describe('AdminUsersService', () => {
     const adminActorRoles = [{ roles: { role_name: 'admin' } }];
 
     beforeEach(() => {
+      mockAuthorizationContextService.resolveUserAuthorization.mockResolvedValue(
+        buildResolvedAuthorization({ roles: ['admin'], divisionId: 1 }),
+      );
       // Default happy-path stubs
       mockPrismaService.users.findUnique
         // First call: email uniqueness check → not found
@@ -2732,6 +2755,178 @@ describe('AdminUsersService', () => {
 
   // ── bulkCreateAdminUsers ─────────────────────────────────────────────────────
 
+  describe('createAdminUser territory', () => {
+    const dtoFor = (
+      overrides: Partial<CreateAdminUserDto> = {},
+    ): CreateAdminUserDto => ({
+      name: 'Mateo',
+      paternal_last_name: 'Herrera',
+      email: 'mateo.herrera@example.com',
+      role: 'pastor',
+      country_id: 1,
+      union_id: 2,
+      local_field_id: 10,
+      ...overrides,
+    });
+
+    const actingAs = (
+      roleName: string,
+      scope: { divisionId?: number; unionId?: number; localFieldId?: number },
+    ) => {
+      mockPrismaService.users.findUnique
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce({
+          users_roles: [{ roles: { role_name: roleName } }],
+        });
+      mockAuthorizationContextService.resolveUserAuthorization.mockResolvedValue(
+        buildResolvedAuthorization({ roles: [roleName], ...scope }),
+      );
+    };
+
+    beforeEach(() => {
+      mockPrismaService.users.findUnique.mockReset();
+      mockPrismaService.roles.findFirst.mockResolvedValue({
+        role_id: 'role-uuid',
+        role_name: 'pastor',
+      });
+      mockBetterAuthService.createUser.mockResolvedValue({
+        user: { id: 'new-user-uuid', email: 'mateo.herrera@example.com' },
+        session: {},
+      });
+      mockPrismaService.$transaction.mockImplementation(
+        (ops: Promise<unknown>[]) => Promise.all(ops),
+      );
+      mockPrismaService.users.update.mockResolvedValue({});
+      mockPrismaService.users_roles.create.mockResolvedValue({});
+      mockPrismaService.users_pr.createMany.mockResolvedValue({ count: 1 });
+      mockBetterAuthService.sendInvitation.mockResolvedValue({
+        expiresAt: new Date(),
+      });
+    });
+
+    const expectRejected = async (dto: CreateAdminUserDto, code: ErrorCode) => {
+      await expect(
+        service.createAdminUser('actor-uuid', dto),
+      ).rejects.toMatchObject({ code });
+      expect(mockBetterAuthService.createUser).not.toHaveBeenCalled();
+      expect(mockPrismaService.users_roles.create).not.toHaveBeenCalled();
+    };
+
+    it('lets a union director create inside their own union', async () => {
+      actingAs('director-union', { unionId: 2 });
+
+      await expect(
+        service.createAdminUser('actor-uuid', dtoFor()),
+      ).resolves.toMatchObject({ user_id: 'new-user-uuid' });
+    });
+
+    it('stops a union director from creating a Field director in another union', async () => {
+      actingAs('director-union', { unionId: 2 });
+
+      await expectRejected(
+        dtoFor({
+          role: 'director-lf',
+          country_id: 5,
+          union_id: 30,
+          local_field_id: 40,
+        }),
+        ErrorCode.ADMIN_USER_TERRITORY_OUT_OF_SCOPE,
+      );
+    });
+
+    it('stops a union director when only a foreign Field is sent', async () => {
+      actingAs('director-union', { unionId: 2 });
+
+      await expectRejected(
+        dtoFor({
+          country_id: undefined,
+          union_id: undefined,
+          local_field_id: 40,
+        }),
+        ErrorCode.ADMIN_USER_TERRITORY_OUT_OF_SCOPE,
+      );
+    });
+
+    it('stops a Field director from creating in another Field', async () => {
+      actingAs('director-lf', { unionId: 2, localFieldId: 10 });
+
+      await expectRejected(
+        dtoFor({ union_id: 12, local_field_id: 34 }),
+        ErrorCode.ADMIN_USER_TERRITORY_OUT_OF_SCOPE,
+      );
+    });
+
+    it('stops a Field director from placing the user at union level only', async () => {
+      actingAs('director-lf', { unionId: 2, localFieldId: 10 });
+
+      await expectRejected(
+        dtoFor({ role: 'coordinator', local_field_id: undefined }),
+        ErrorCode.ADMIN_USER_TERRITORY_OUT_OF_SCOPE,
+      );
+    });
+
+    it('stops a division role outside its division', async () => {
+      actingAs('director-dia', { divisionId: 1 });
+
+      await expectRejected(
+        dtoFor({ country_id: 5, union_id: 30, local_field_id: 40 }),
+        ErrorCode.ADMIN_USER_TERRITORY_OUT_OF_SCOPE,
+      );
+    });
+
+    it('stops an actor from creating a user with no territory at all', async () => {
+      actingAs('admin', { divisionId: 1 });
+
+      await expectRejected(
+        dtoFor({
+          role: 'user',
+          country_id: undefined,
+          union_id: undefined,
+          local_field_id: undefined,
+        }),
+        ErrorCode.ADMIN_USER_TERRITORY_OUT_OF_SCOPE,
+      );
+    });
+
+    it('lets a super-admin create anywhere', async () => {
+      actingAs('super-admin', {});
+
+      await expect(
+        service.createAdminUser(
+          'actor-uuid',
+          dtoFor({ country_id: 5, union_id: 30, local_field_id: 40 }),
+        ),
+      ).resolves.toMatchObject({ user_id: 'new-user-uuid' });
+    });
+
+    it('rejects a Field that is not in the given union', async () => {
+      actingAs('director-union', { unionId: 2 });
+
+      await expectRejected(
+        dtoFor({ union_id: 2, local_field_id: 34 }),
+        ErrorCode.USER_LOCAL_FIELD_UNION_MISMATCH,
+      );
+    });
+
+    it('rejects a union that is not in the given country', async () => {
+      actingAs('director-union', { unionId: 2 });
+
+      await expectRejected(
+        dtoFor({ country_id: 5 }),
+        ErrorCode.USER_UNION_COUNTRY_MISMATCH,
+      );
+    });
+
+    it('rejects an unknown Field', async () => {
+      actingAs('director-union', { unionId: 2 });
+
+      await expectRejected(
+        dtoFor({ local_field_id: 999 }),
+        ErrorCode.USER_LOCAL_FIELD_INVALID,
+      );
+    });
+  });
+
   describe('bulkCreateAdminUsers', () => {
     // Builds a minimal valid xlsx buffer with given data rows.
     // Row 1 is always the standard headers.
@@ -2766,6 +2961,9 @@ describe('AdminUsersService', () => {
     const adminActorRolesForBulk = [{ roles: { role_name: 'admin' } }];
 
     beforeEach(() => {
+      mockAuthorizationContextService.resolveUserAuthorization.mockResolvedValue(
+        buildResolvedAuthorization({ roles: ['admin'], divisionId: 1 }),
+      );
       // Default stubs that mirror createAdminUser happy-path
       mockPrismaService.users.findUnique
         .mockResolvedValue(null) // email not found (first call)
@@ -2884,9 +3082,9 @@ describe('AdminUsersService', () => {
       });
 
       const buffer = buildXlsxBuffer([
-        ['duplicate@x.com', 'Ana', 'Lopez', '', 'user', '', '', ''],
-        ['unique@x.com', 'Bob', 'Smith', '', 'user', '', '', ''],
-        ['duplicate@x.com', 'Ana', 'Lopez2', '', 'user', '', '', ''],
+        ['duplicate@x.com', 'Ana', 'Lopez', '', 'user', 1, 2, ''],
+        ['unique@x.com', 'Bob', 'Smith', '', 'user', 1, 2, ''],
+        ['duplicate@x.com', 'Ana', 'Lopez2', '', 'user', 1, 2, ''],
       ]);
 
       const result = await service.bulkCreateAdminUsers(
@@ -2902,6 +3100,33 @@ describe('AdminUsersService', () => {
       const errorRow = result.results.find((r) => r.status === 'error');
       expect(errorRow?.error_code).toBe('DUPLICATE_IN_FILE');
       expect(errorRow?.row).toBe(4); // row 4 in the file (1 header + 3 data → row index 2+2)
+    });
+
+    it('reports a row outside the actor territory and still creates the rest', async () => {
+      mockPrismaService.users.findUnique.mockReset();
+      mockPrismaService.users.findUnique.mockImplementation(
+        async ({ where }: { where: { email?: string } }) =>
+          where.email ? null : { users_roles: adminActorRolesForBulk },
+      );
+
+      const buffer = buildXlsxBuffer([
+        ['in@x.com', 'Ana', 'Lopez', '', 'user', 1, 2, 10],
+        ['out@x.com', 'Bob', 'Smith', '', 'user', 5, 30, 40],
+        ['mix@x.com', 'Eva', 'Ruiz', '', 'user', 1, 2, 34],
+      ]);
+
+      const result = await service.bulkCreateAdminUsers(
+        'actor-admin-uuid',
+        buffer,
+        XLSX_MIME,
+      );
+
+      expect(result.succeeded).toBe(1);
+      expect(result.results.map((r) => r.error_code ?? r.status)).toEqual([
+        'success',
+        'TERRITORY_OUT_OF_SCOPE',
+        'TERRITORY_INVALID',
+      ]);
     });
 
     it('should map AppConflictException(AUTH_EMAIL_ALREADY_IN_USE) to EMAIL_ALREADY_IN_USE error_code', async () => {
