@@ -638,14 +638,22 @@ describe('capabilities catalog', () => {
       expect(surface()).toBe(false);
       // pastor + union: not pastor-only, but the supervision persona gives the surface.
       expect(surface('pastor', 'director-union')).toBe(true);
-      // pastor + user is a pastor with the base role only: not pastor-only.
-      expect(surface('pastor', 'user')).toBe(false);
+      // pastor + user: `user` is the base role, so still pastor-only.
+      expect(surface('pastor', 'user')).toBe(true);
     });
 
-    it('admin_panel.pastor_only needs every global role to be pastor', () => {
-      expect(
-        computeCapabilities(resolvedFor({ globalRoles: ['pastor', 'user'] })),
-      ).not.toContain('admin_panel.pastor_only');
+    it('admin_panel.pastor_only ignores the base user role and nothing else', () => {
+      const caps = (...globalRoles: string[]) =>
+        computeCapabilities(resolvedFor({ globalRoles }));
+      expect(caps('pastor')).toContain('admin_panel.pastor_only');
+      expect(caps('pastor', 'user')).toContain('admin_panel.pastor_only');
+      expect(caps('user')).not.toContain('admin_panel.pastor_only');
+      expect(caps('pastor', 'coordinator')).not.toContain(
+        'admin_panel.pastor_only',
+      );
+      expect(caps('pastor', 'director-lf', 'user')).not.toContain(
+        'admin_panel.pastor_only',
+      );
     });
 
     it('certificates.review_imports needs the own local field for LF roles, not the territory', () => {
