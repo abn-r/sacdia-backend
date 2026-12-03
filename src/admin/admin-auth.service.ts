@@ -44,9 +44,10 @@ export interface AdminMfaStatusDto {
  * AdminAuthService — Admin-scoped session and MFA management.
  *
  * This service operates on OTHER users' sessions and MFA — not the caller's own.
- * Session list/revoke assert the target is in the actor territory
- * (`AdminUsersService.assertUserInActorScope`). MFA and password stay
- * admin-only at the controller.
+ * Session list/revoke and MFA status assert the target is in the actor
+ * territory (`AdminUsersService.assertUserInActorScope`). MFA reset and
+ * password set also need the actor to outrank the target
+ * (`AdminUsersService.assertCanManageUserAccount`).
  *
  * Session data is read/written directly from the Prisma `session` table.
  * MFA (TOTP) data lives in the `verification` table via BetterAuthService.
@@ -217,8 +218,14 @@ export class AdminAuthService {
    *
    * @param targetUserId - UUID of the user to check.
    */
-  async getUserMfaStatus(targetUserId: string): Promise<AdminMfaStatusDto> {
-    await this.assertUserExists(targetUserId);
+  async getUserMfaStatus(
+    actorUserId: string,
+    targetUserId: string,
+  ): Promise<AdminMfaStatusDto> {
+    await this.adminUsersService.assertUserInActorScope(
+      actorUserId,
+      targetUserId,
+    );
 
     const { enabled } =
       await this.betterAuthService.hasTotpEnabled(targetUserId);
@@ -236,10 +243,17 @@ export class AdminAuthService {
    * This is an admin override — no password confirmation needed.
    * It deletes the TOTP record from the verification table.
    *
+   * Target gate: AdminUsersService.assertCanManageUserAccount (territory +
+   * role tier), so an admin cannot strip another admin's or a super-admin's MFA.
+   *
+   * @param actorUserId  - UUID of the admin performing the reset.
    * @param targetUserId - UUID of the user whose MFA to reset.
    */
-  async resetUserMfa(targetUserId: string): Promise<void> {
-    await this.assertUserExists(targetUserId);
+  async resetUserMfa(actorUserId: string, targetUserId: string): Promise<void> {
+    await this.adminUsersService.assertCanManageUserAccount(
+      actorUserId,
+      targetUserId,
+    );
 
     const { enabled } =
       await this.betterAuthService.hasTotpEnabled(targetUserId);
@@ -267,34 +281,25 @@ export class AdminAuthService {
    * Delegates to BetterAuthService.updatePasswordById() which writes directly
    * to the `account` table using bcrypt — no BA admin plugin required.
    *
+   * Target gate: AdminUsersService.assertCanManageUserAccount (territory +
+   * role tier), so an admin cannot take over another admin or a super-admin.
+   *
+   * @param actorUserId  - UUID of the admin performing the change.
    * @param targetUserId - UUID of the user whose password to update.
    * @param newPassword  - The new plain-text password (hashed inside service).
    */
   async setUserPassword(
+    actorUserId: string,
     targetUserId: string,
     newPassword: string,
   ): Promise<void> {
-    await this.assertUserExists(targetUserId);
+    await this.adminUsersService.assertCanManageUserAccount(
+      actorUserId,
+      targetUserId,
+    );
 
     await this.betterAuthService.updatePasswordById(targetUserId, newPassword);
 
     this.logger.log(`Admin updated password for user ${targetUserId}`);
-  }
-
-  // ---------------------------------------------------------------------------
-  // Private helpers
-  // ---------------------------------------------------------------------------
-
-  private async assertUserExists(userId: string): Promise<void> {
-    const user = await this.prisma.users.findUnique({
-      where: { user_id: userId },
-      select: { user_id: true },
-    });
-
-    if (!user) {
-      throw new AppNotFoundException(ErrorCode.ADMIN_USER_NOT_FOUND, {
-        userId,
-      });
-    }
   }
 }
