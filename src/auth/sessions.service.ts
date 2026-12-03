@@ -6,6 +6,7 @@ import {
 } from '../common/errors/app.exception';
 import { ErrorCode } from '../common/errors/error-codes';
 import { PrismaService } from '../prisma/prisma.service';
+import { TokenBlacklistService } from '../common/services/token-blacklist.service';
 import { LinkedDeviceRevocation } from './device/linked-device-revocation';
 import type {
   DeviceType,
@@ -82,6 +83,9 @@ function parseDeviceName(userAgent: string | null): string | null {
  * IP masking policy: IPs are returned as-is (stored by BA at login time).
  * Full GeoIP enrichment is a TODO once a provider is selected.
  */
+/** Access JWT lifetime; a revoked sid stays blacklisted this long. */
+const SESSION_JWT_TTL_SECONDS = 28_800;
+
 @Injectable()
 export class SessionsService {
   private readonly logger = new Logger(SessionsService.name);
@@ -89,6 +93,7 @@ export class SessionsService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly deviceRevocation: LinkedDeviceRevocation,
+    private readonly tokenBlacklist: TokenBlacklistService,
   ) {}
 
   // ---------------------------------------------------------------------------
@@ -191,6 +196,7 @@ export class SessionsService {
     }
 
     await this.prisma.session.delete({ where: { id: sessionId } });
+    await this.blacklistSessions([sessionId], userId);
     // A paired phone whose session was deleted is unlinked, and says why.
     await this.deviceRevocation.markMissingSessionsRevoked(userId, userId);
 
@@ -226,7 +232,15 @@ export class SessionsService {
         ? { userId, id: { not: currentSid }, expiresAt: { gt: now } }
         : { userId, expiresAt: { gt: now } };
 
+    const doomed = await this.prisma.session.findMany({
+      where,
+      select: { id: true },
+    });
     const { count } = await this.prisma.session.deleteMany({ where });
+    await this.blacklistSessions(
+      doomed.map((row) => row.id),
+      userId,
+    );
     await this.deviceRevocation.markMissingSessionsRevoked(userId, userId);
 
     this.logger.log(
@@ -239,6 +253,33 @@ export class SessionsService {
     );
 
     return { revoked_count: count };
+  }
+
+  /**
+   * Cut the access JWTs of revoked sessions (they would otherwise live up to
+   * 8 h). Best effort: the session rows are already gone, so a cache outage
+   * must not fail the revoke (the db-session degraded mode covers that case).
+   */
+  private async blacklistSessions(
+    sessionIds: string[],
+    userId: string,
+  ): Promise<void> {
+    await Promise.all(
+      sessionIds.map((sid) =>
+        this.tokenBlacklist
+          .blacklistSession(sid, SESSION_JWT_TTL_SECONDS)
+          .catch((error: unknown) => {
+            this.logger.error(
+              JSON.stringify({
+                event: 'session_blacklist_failed',
+                userId,
+                sessionId: sid,
+                reason: error instanceof Error ? error.message : String(error),
+              }),
+            );
+          }),
+      ),
+    );
   }
 
   /** session id -> linked device id, for the sessions that belong to a device. */
