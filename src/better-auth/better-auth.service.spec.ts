@@ -2209,7 +2209,7 @@ describe('BetterAuthService', () => {
           'WrongPassword123!',
           'NewPassword123!',
         ),
-      ).rejects.toMatchObject({ code: ErrorCode.AUTH_INVALID_CREDENTIALS });
+      ).rejects.toMatchObject({ code: ErrorCode.AUTH_INVALID_PASSWORD });
       expect(mockAccountUpdate).not.toHaveBeenCalled();
     });
 

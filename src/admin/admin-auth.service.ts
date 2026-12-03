@@ -7,6 +7,7 @@ import { ErrorCode } from '../common/errors/error-codes';
 import { PrismaService } from '../prisma/prisma.service';
 import { BetterAuthService } from '../better-auth/better-auth.service';
 import { AdminUsersService } from './admin-users.service';
+import { TokenBlacklistService } from '../common/services/token-blacklist.service';
 import { LinkedDeviceRevocation } from '../auth/device/linked-device-revocation';
 
 // ---------------------------------------------------------------------------
@@ -70,6 +71,7 @@ export class AdminAuthService {
     private readonly betterAuthService: BetterAuthService,
     private readonly adminUsersService: AdminUsersService,
     private readonly deviceRevocation: LinkedDeviceRevocation,
+    private readonly tokenBlacklist: TokenBlacklistService,
   ) {}
 
   // ---------------------------------------------------------------------------
@@ -168,6 +170,13 @@ export class AdminAuthService {
     }
 
     await this.prisma.session.delete({ where: { id: sessionId } });
+    await this.tokenBlacklist
+      .blacklistSession(sessionId, 28_800)
+      .catch((error: unknown) =>
+        this.logger.error(
+          `Could not blacklist revoked session ${sessionId}: ${error instanceof Error ? error.message : String(error)}`,
+        ),
+      );
     // A paired phone whose session an admin deleted is unlinked, and says why.
     await this.deviceRevocation.markMissingSessionsRevoked(
       targetUserId,
@@ -197,6 +206,15 @@ export class AdminAuthService {
     const result = await this.prisma.session.deleteMany({
       where: { userId: targetUserId },
     });
+    await this.tokenBlacklist
+      .blacklistAllUserTokens(targetUserId, 28_800, {
+        includeCurrentSecond: true,
+      })
+      .catch((error: unknown) =>
+        this.logger.error(
+          `Could not blacklist JWTs of user ${targetUserId}: ${error instanceof Error ? error.message : String(error)}`,
+        ),
+      );
     await this.deviceRevocation.markMissingSessionsRevoked(
       targetUserId,
       actorUserId,

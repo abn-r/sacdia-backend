@@ -43,6 +43,7 @@ describe('JwtStrategy', () => {
   const mockTokenBlacklistService = {
     checkToken: jest.fn(),
     checkUserTokens: jest.fn(),
+    checkSession: jest.fn(),
   };
 
   const mockPrisma = {
@@ -94,6 +95,7 @@ describe('JwtStrategy', () => {
     jest.clearAllMocks();
     mockTokenBlacklistService.checkToken.mockResolvedValue('ok');
     mockTokenBlacklistService.checkUserTokens.mockResolvedValue('ok');
+    mockTokenBlacklistService.checkSession.mockResolvedValue('ok');
     mockActingResolver.resolve.mockReset();
     mockSupervisedResolver.resolveForRequest.mockReset();
     mockSupervisedResolver.resolveForRequest.mockResolvedValue({
@@ -197,6 +199,36 @@ describe('JwtStrategy', () => {
     await expect(
       strategy.validate(buildReq('revoked-token'), accessPayload()),
     ).rejects.toMatchObject({ code: ErrorCode.GUARD_JWT_UNAUTHORIZED });
+  });
+
+  it('rejects a token whose sid was blacklisted (session revoked)', async () => {
+    mockTokenBlacklistService.checkSession.mockResolvedValue('revoked');
+    const strategy = buildStrategy();
+
+    await expect(
+      strategy.validate(buildReq('t'), accessPayload({ sid: 'sid-revoked' })),
+    ).rejects.toMatchObject({ code: ErrorCode.GUARD_JWT_UNAUTHORIZED });
+    expect(mockTokenBlacklistService.checkSession).toHaveBeenCalledWith(
+      'sid-revoked',
+    );
+  });
+
+  it('accepts a token whose sid is not blacklisted', async () => {
+    const strategy = buildStrategy();
+
+    await expect(
+      strategy.validate(buildReq('t'), accessPayload({ sid: 'sid-live' })),
+    ).resolves.toMatchObject({ sid: 'sid-live' });
+    expect(mockTokenBlacklistService.checkSession).toHaveBeenCalledWith(
+      'sid-live',
+    );
+  });
+
+  it('skips the sid lookup for tokens without sid', async () => {
+    const strategy = buildStrategy();
+
+    await strategy.validate(buildReq('t'), accessPayload());
+    expect(mockTokenBlacklistService.checkSession).not.toHaveBeenCalled();
   });
 
   it('should throw UnauthorizedException when user was globally blacklisted', async () => {

@@ -274,6 +274,24 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
       revocationCheckUnavailable = userStatus === 'unavailable';
     }
 
+    // Sessions revoked server-side (revoke one / others / admin) blacklist
+    // their `sid`; tokens without `sid` keep the previous behaviour.
+    if (!revocationCheckUnavailable && payload.sid) {
+      const sidStatus = await this.tokenBlacklistService.checkSession(
+        payload.sid,
+      );
+      if (sidStatus === 'revoked') {
+        this.logger.warn(
+          JSON.stringify({
+            event: 'auth_jwt_session_blacklisted',
+            sub: payload.sub,
+          }),
+        );
+        throw new AppUnauthorizedException(ErrorCode.GUARD_JWT_UNAUTHORIZED);
+      }
+      revocationCheckUnavailable = sidStatus === 'unavailable';
+    }
+
     if (revocationCheckUnavailable) {
       await this.applyDegradedMode(payload);
     }
