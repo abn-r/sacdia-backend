@@ -111,3 +111,25 @@ export function resolveAllowedTargetRoles(
   }
   return [];
 }
+
+/**
+ * Target roles whose ACCOUNT an actor may manage (resend the invitation, set
+ * the password, reset MFA): the creation tiers above, with two additions.
+ *  - `assistant-admin` acts as `admin` (alias accepted everywhere on
+ *    2026-11-05, and assistant-admin manages users), so it reaches what admin
+ *    reaches. Peers stay out: admin and assistant-admin never manage each other.
+ *  - `super-admin` also manages `assistant-admin` accounts (no tier creates
+ *    that role, so nobody could recover one otherwise).
+ * No tier contains its own role, so nobody manages their own account here.
+ */
+export function accountManageableRoles(
+  actorRoles: Iterable<string>,
+): Set<string> {
+  const roles = new Set(actorRoles);
+  if (roles.has(GlobalRole.ASSISTANT_ADMIN)) roles.add(GlobalRole.ADMIN);
+  const manageable = new Set<string>(resolveAllowedTargetRoles(roles));
+  if (roles.has(GlobalRole.SUPER_ADMIN)) {
+    manageable.add(GlobalRole.ASSISTANT_ADMIN);
+  }
+  return manageable;
+}

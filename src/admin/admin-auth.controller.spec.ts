@@ -117,4 +117,37 @@ describe('AdminAuthController', () => {
       expect(result).toEqual({ status: 'success', data: expected });
     });
   });
+
+  describe('MFA and password', () => {
+    const req = { user: { sub: 'actor-1' } } as Request & {
+      user: { sub: string };
+    };
+
+    it('passes the actor id from the JWT to every MFA and password call', async () => {
+      mockAdminAuthService.getUserMfaStatus.mockResolvedValue({
+        userId: 'target-1',
+        mfaEnabled: false,
+      });
+
+      await controller.getUserMfaStatus(req, 'target-1');
+      await controller.resetUserMfa(req, 'target-1');
+      await controller.setUserPassword(req, 'target-1', {
+        newPassword: 'N3w-Password!',
+      });
+
+      expect(mockAdminAuthService.getUserMfaStatus).toHaveBeenCalledWith(
+        'actor-1',
+        'target-1',
+      );
+      expect(mockAdminAuthService.resetUserMfa).toHaveBeenCalledWith(
+        'actor-1',
+        'target-1',
+      );
+      expect(mockAdminAuthService.setUserPassword).toHaveBeenCalledWith(
+        'actor-1',
+        'target-1',
+        'N3w-Password!',
+      );
+    });
+  });
 });

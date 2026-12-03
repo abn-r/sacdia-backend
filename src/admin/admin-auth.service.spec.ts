@@ -1,6 +1,9 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { ErrorCode } from '../common/errors/error-codes';
-import { AppNotFoundException } from '../common/errors/app.exception';
+import {
+  AppForbiddenException,
+  AppNotFoundException,
+} from '../common/errors/app.exception';
 import { PrismaService } from '../prisma/prisma.service';
 import { BetterAuthService } from '../better-auth/better-auth.service';
 import { AdminAuthService } from './admin-auth.service';
@@ -39,6 +42,7 @@ describe('AdminAuthService', () => {
 
   const mockAdminUsersService = {
     assertUserInActorScope: jest.fn(),
+    assertCanManageUserAccount: jest.fn(),
   };
 
   beforeEach(async () => {
@@ -177,6 +181,80 @@ describe('AdminAuthService', () => {
       expect(
         mockDeviceRevocation.markMissingSessionsRevoked,
       ).toHaveBeenCalledWith('target-1', 'actor-lf');
+    });
+  });
+
+  describe('MFA and password (target gate)', () => {
+    const outranked = () =>
+      new AppForbiddenException(ErrorCode.GUARD_PERMISSION_DENIED);
+
+    it('reads MFA status only inside the actor territory', async () => {
+      mockAdminUsersService.assertUserInActorScope.mockResolvedValue(undefined);
+      mockBetterAuthService.hasTotpEnabled.mockResolvedValue({ enabled: true });
+
+      await expect(
+        service.getUserMfaStatus('actor-1', 'target-1'),
+      ).resolves.toEqual({ userId: 'target-1', mfaEnabled: true });
+      expect(mockAdminUsersService.assertUserInActorScope).toHaveBeenCalledWith(
+        'actor-1',
+        'target-1',
+      );
+    });
+
+    it('resets MFA after the actor passes the account gate', async () => {
+      mockAdminUsersService.assertCanManageUserAccount.mockResolvedValue({
+        email: 'x@y.z',
+        active: true,
+      });
+      mockBetterAuthService.hasTotpEnabled.mockResolvedValue({ enabled: true });
+      mockPrismaService.verification.deleteMany.mockResolvedValue({ count: 1 });
+
+      await service.resetUserMfa('actor-1', 'target-1');
+
+      expect(
+        mockAdminUsersService.assertCanManageUserAccount,
+      ).toHaveBeenCalledWith('actor-1', 'target-1');
+      expect(mockPrismaService.verification.deleteMany).toHaveBeenCalled();
+    });
+
+    it('never touches MFA of a target the actor does not outrank', async () => {
+      mockAdminUsersService.assertCanManageUserAccount.mockRejectedValue(
+        outranked(),
+      );
+
+      await expect(
+        service.resetUserMfa('admin-1', 'super-admin-1'),
+      ).rejects.toMatchObject({ code: ErrorCode.GUARD_PERMISSION_DENIED });
+      expect(mockBetterAuthService.hasTotpEnabled).not.toHaveBeenCalled();
+      expect(mockPrismaService.verification.deleteMany).not.toHaveBeenCalled();
+    });
+
+    it('sets the password after the actor passes the account gate', async () => {
+      mockAdminUsersService.assertCanManageUserAccount.mockResolvedValue({
+        email: 'x@y.z',
+        active: true,
+      });
+
+      await service.setUserPassword('actor-1', 'target-1', 'N3w-Password!');
+
+      expect(
+        mockAdminUsersService.assertCanManageUserAccount,
+      ).toHaveBeenCalledWith('actor-1', 'target-1');
+      expect(mockBetterAuthService.updatePasswordById).toHaveBeenCalledWith(
+        'target-1',
+        'N3w-Password!',
+      );
+    });
+
+    it('never sets the password of a target outside the gate', async () => {
+      mockAdminUsersService.assertCanManageUserAccount.mockRejectedValue(
+        new AppNotFoundException(ErrorCode.ADMIN_USER_NOT_FOUND),
+      );
+
+      await expect(
+        service.setUserPassword('actor-lf', 'outside-user', 'N3w-Password!'),
+      ).rejects.toMatchObject({ code: ErrorCode.ADMIN_USER_NOT_FOUND });
+      expect(mockBetterAuthService.updatePasswordById).not.toHaveBeenCalled();
     });
   });
 });

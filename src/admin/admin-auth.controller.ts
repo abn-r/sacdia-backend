@@ -194,9 +194,13 @@ export class AdminAuthController {
   })
   @ApiResponse({ status: 404, description: 'User not found' })
   async getUserMfaStatus(
+    @Request() request: ExpressRequest & { user: { sub: string } },
     @Param('userId', ParseUuidParamPipe) userId: string,
   ): Promise<{ status: string; data: AdminMfaStatusResponseDto }> {
-    const data = await this.adminAuthService.getUserMfaStatus(userId);
+    const data = await this.adminAuthService.getUserMfaStatus(
+      this.getActorId(request),
+      userId,
+    );
     return { status: 'success', data };
   }
 
@@ -213,11 +217,20 @@ export class AdminAuthController {
   @ApiParam({ name: 'userId', type: String, description: 'Target user UUID' })
   @ApiResponse({ status: 200, description: 'MFA disabled' })
   @ApiResponse({ status: 400, description: 'MFA is not enabled for this user' })
-  @ApiResponse({ status: 404, description: 'User not found' })
+  @ApiResponse({
+    status: 403,
+    description:
+      'GUARD_PERMISSION_DENIED: the actor cannot create one of the target global roles (peer or higher tier, or self)',
+  })
+  @ApiResponse({
+    status: 404,
+    description: 'User not found or outside the actor territory',
+  })
   async resetUserMfa(
+    @Request() request: ExpressRequest & { user: { sub: string } },
     @Param('userId', ParseUuidParamPipe) userId: string,
   ): Promise<{ status: string; message: string }> {
-    await this.adminAuthService.resetUserMfa(userId);
+    await this.adminAuthService.resetUserMfa(this.getActorId(request), userId);
     return { status: 'success', message: `MFA disabled for user ${userId}` };
   }
 
@@ -239,14 +252,25 @@ export class AdminAuthController {
   @ApiResponse({ status: 200, description: 'Password updated' })
   @ApiResponse({ status: 400, description: 'Validation error in request body' })
   @ApiResponse({
+    status: 403,
+    description:
+      'GUARD_PERMISSION_DENIED: the actor cannot create one of the target global roles (peer or higher tier, or self)',
+  })
+  @ApiResponse({
     status: 404,
-    description: 'User not found or has no credential account',
+    description:
+      'User not found, outside the actor territory, or has no credential account',
   })
   async setUserPassword(
+    @Request() request: ExpressRequest & { user: { sub: string } },
     @Param('userId', ParseUuidParamPipe) userId: string,
     @Body() dto: AdminSetPasswordDto,
   ): Promise<{ status: string; message: string }> {
-    await this.adminAuthService.setUserPassword(userId, dto.newPassword);
+    await this.adminAuthService.setUserPassword(
+      this.getActorId(request),
+      userId,
+      dto.newPassword,
+    );
     return {
       status: 'success',
       message: `Password updated for user ${userId}`,

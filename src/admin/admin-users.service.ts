@@ -40,7 +40,10 @@ import { PrismaService } from '../prisma/prisma.service';
 import { escapeLikeWildcards } from '../common/utils/escape-like';
 import { CoordinationService } from '../coordination/coordination.service';
 import { MemberTerritoryScopeService } from '../common/authorization/member-territory-scope.service';
-import { resolveAllowedTargetRoles } from '../common/authorization/user-role-tiers';
+import {
+  accountManageableRoles,
+  resolveAllowedTargetRoles,
+} from '../common/authorization/user-role-tiers';
 import { ROLES_REQUIRING_LOCAL_FIELD } from '../common/authorization/role-sets';
 import {
   memberInDivisionWhere,
@@ -834,39 +837,7 @@ export class AdminUsersService {
     actorId: string,
     userId: string,
   ): Promise<{ user_id: string; expires_at: Date }> {
-    await this.assertUserInActorScope(actorId, userId);
-
-    const globalRolesSelect = {
-      email: true,
-      active: true,
-      users_roles: {
-        where: {
-          active: true,
-          roles: { active: true, role_category: role_category.GLOBAL },
-        },
-        select: { roles: { select: { role_name: true } } },
-      },
-    } as const;
-    const [actorRecord, targetRecord] = await Promise.all([
-      this.prisma.users.findUnique({
-        where: { user_id: actorId },
-        select: globalRolesSelect,
-      }),
-      this.prisma.users.findUnique({
-        where: { user_id: userId },
-        select: globalRolesSelect,
-      }),
-    ]);
-    if (!targetRecord) {
-      throw new AppNotFoundException(ErrorCode.ADMIN_USER_NOT_FOUND);
-    }
-    const actorRoles = this.extractRoleNames(actorRecord?.users_roles ?? []);
-    const targetRoles = this.extractRoleNames(targetRecord.users_roles);
-    if (
-      !targetRoles.every((role) => this.actorCanCreateRole(actorRoles, role))
-    ) {
-      throw new AppForbiddenException(ErrorCode.GUARD_PERMISSION_DENIED);
-    }
+    const targetRecord = await this.assertCanManageUserAccount(actorId, userId);
 
     // Nothing to invite: no mailbox (minors/dependents) or a deactivated account.
     if (!targetRecord.email || targetRecord.active !== true) {
@@ -933,6 +904,56 @@ export class AdminUsersService {
     if (!user) {
       throw new AppNotFoundException(ErrorCode.ADMIN_USER_NOT_FOUND);
     }
+  }
+
+  /**
+   * Gate for actions on another user's account (resend invitation, set
+   * password, reset MFA): the target is in the actor's territory
+   * (assertUserInActorScope: 404 otherwise) AND the actor could create every
+   * active global role the target holds (accountManageableRoles, built on
+   * user-role-tiers: 403 GUARD_PERMISSION_DENIED otherwise). So an admin cannot take over another
+   * admin or a super-admin, a local-field director cannot touch a union
+   * director, and nobody acts on their own account through this path (no tier
+   * may create its own role). Returns the target's email and active flag.
+   */
+  async assertCanManageUserAccount(
+    actorId: string,
+    userId: string,
+  ): Promise<{ email: string | null; active: boolean | null }> {
+    await this.assertUserInActorScope(actorId, userId);
+
+    const globalRolesSelect = {
+      email: true,
+      active: true,
+      users_roles: {
+        where: {
+          active: true,
+          roles: { active: true, role_category: role_category.GLOBAL },
+        },
+        select: { roles: { select: { role_name: true } } },
+      },
+    } as const;
+    const [actorRecord, targetRecord] = await Promise.all([
+      this.prisma.users.findUnique({
+        where: { user_id: actorId },
+        select: globalRolesSelect,
+      }),
+      this.prisma.users.findUnique({
+        where: { user_id: userId },
+        select: globalRolesSelect,
+      }),
+    ]);
+    if (!targetRecord) {
+      throw new AppNotFoundException(ErrorCode.ADMIN_USER_NOT_FOUND);
+    }
+    const actorRoles = this.extractRoleNames(actorRecord?.users_roles ?? []);
+    const targetRoles = this.extractRoleNames(targetRecord.users_roles);
+    const manageable = accountManageableRoles(actorRoles);
+    if (!targetRoles.every((role) => manageable.has(role))) {
+      throw new AppForbiddenException(ErrorCode.GUARD_PERMISSION_DENIED);
+    }
+
+    return { email: targetRecord.email, active: targetRecord.active };
   }
 
   async updateUserApproval(userId: string, dto: UpdateUserApprovalDto) {
