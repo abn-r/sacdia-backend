@@ -551,10 +551,7 @@ describe('BetterAuthService', () => {
       mockAccountFindFirst.mockResolvedValue(await realAccount());
       mockSessionCreate.mockResolvedValue(mockDbSession);
 
-      await svc.signInWithIdentifier(
-        '  Test@Example.COM ',
-        'Password123!',
-      );
+      await svc.signInWithIdentifier('  Test@Example.COM ', 'Password123!');
 
       expect(mockUsersFindUnique).toHaveBeenCalledWith({
         where: { email: 'test@example.com' },

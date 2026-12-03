@@ -238,7 +238,8 @@ export class SupervisedLoginsService {
 
     // Hashing is slow: do it before taking the lock.
     const passwordHash = await bcrypt.hash(dto.password, BCRYPT_ROUNDS);
-    const email = dto.method === 'email' ? normalizeEmail(dto.email ?? '') : null;
+    const email =
+      dto.method === 'email' ? normalizeEmail(dto.email ?? '') : null;
 
     let result: { view: SupervisedLoginView; devicesRevoked: number } | null =
       null;
