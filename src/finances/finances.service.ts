@@ -585,9 +585,11 @@ export class FinancesService {
   }
 
   /**
-   * Closed-month guard for an existing movement. Unknown club (legacy movement
-   * without section, or a section without club) is treated as closed: admin
-   * only and note required.
+   * Closed-month guard for an existing movement. A movement whose club cannot
+   * be known (legacy movement without section, or a section without club) is
+   * refused: FinancePolicy already answers 403 GUARD_CLUB_SCOPE_REQUIRED for it
+   * on every route, and this keeps the service fail-closed if a new caller
+   * skips the policy.
    */
   private async guardExistingMovement(
     existing: { club_section_id: number | null; year: number; month: number },
@@ -597,7 +599,7 @@ export class FinancesService {
     if (!userId) return { closed: false, note: null };
     const clubId = await this.resolveMovementClubId(existing.club_section_id);
     if (clubId == null) {
-      return this.financePeriodService.validateUnscopedMovement(userId, note);
+      throw new AppForbiddenException(ErrorCode.GUARD_CLUB_SCOPE_REQUIRED);
     }
     return this.financePeriodService.validatePeriodOpen(
       clubId,
@@ -781,8 +783,8 @@ export class FinancesService {
       throw new AppNotFoundException(ErrorCode.FINANCE_TRANSACTION_NOT_FOUND);
     }
 
-    // Unknown club (legacy movement without section) counts as closed: changing
-    // it needs an admin and a note.
+    // Unknown club (legacy movement without section): FinancePolicy refuses it
+    // before this runs; reported as closed in case a caller skips the policy.
     const clubId = await this.resolveMovementClubId(finance.club_section_id);
     const periodClosed =
       clubId == null

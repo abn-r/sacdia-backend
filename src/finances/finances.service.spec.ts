@@ -51,7 +51,6 @@ describe('FinancesService', () => {
 
   const mockFinancePeriodService = {
     validatePeriodOpen: jest.fn(),
-    validateUnscopedMovement: jest.fn(),
     getClosedPeriodKeys: jest.fn(),
   };
 
@@ -795,40 +794,21 @@ describe('FinancesService', () => {
       expect(mockPrismaService.finances.update).not.toHaveBeenCalled();
     });
 
-    it('update: a legacy movement without section goes through the admin-only guard', async () => {
+    it('update: refuses a legacy movement without section (club unknown)', async () => {
       mockPrismaService.finances.findUnique.mockResolvedValue(
         movement({ club_section_id: null }),
-      );
-      mockFinancePeriodService.validateUnscopedMovement.mockResolvedValue({
-        closed: true,
-        note: 'Nota legado',
-      });
-
-      await service.update(
-        1,
-        { amount: 2000, post_closing_note: 'Nota legado' },
-        'admin-user',
-      );
-
-      expect(
-        mockFinancePeriodService.validateUnscopedMovement,
-      ).toHaveBeenCalledWith('admin-user', 'Nota legado');
-      expect(
-        mockFinancePeriodService.validatePeriodOpen,
-      ).not.toHaveBeenCalled();
-    });
-
-    it('update: a legacy movement is rejected for a non-admin', async () => {
-      mockPrismaService.finances.findUnique.mockResolvedValue(
-        movement({ club_section_id: null }),
-      );
-      mockFinancePeriodService.validateUnscopedMovement.mockRejectedValue(
-        new ForbiddenException('closed'),
       );
 
       await expect(
-        service.update(1, { amount: 2000 }, 'user-123'),
-      ).rejects.toThrow(ForbiddenException);
+        service.update(
+          1,
+          { amount: 2000, post_closing_note: 'Nota legado' },
+          'admin-user',
+        ),
+      ).rejects.toMatchObject({ code: ErrorCode.GUARD_CLUB_SCOPE_REQUIRED });
+      expect(
+        mockFinancePeriodService.validatePeriodOpen,
+      ).not.toHaveBeenCalled();
       expect(mockPrismaService.finances.update).not.toHaveBeenCalled();
     });
 
@@ -887,27 +867,15 @@ describe('FinancesService', () => {
       expect(mockPrismaService.finances.update).not.toHaveBeenCalled();
     });
 
-    it('remove: a legacy movement without section needs the admin guard', async () => {
+    it('remove: refuses a legacy movement without section (club unknown)', async () => {
       mockPrismaService.finances.findUnique.mockResolvedValue(
         movement({ club_section_id: null }),
       );
-      mockFinancePeriodService.validateUnscopedMovement.mockResolvedValue({
-        closed: true,
-        note: 'Duplicado legado',
-      });
 
-      await service.remove(1, 'admin-user', 'Duplicado legado');
-
-      expect(
-        mockFinancePeriodService.validateUnscopedMovement,
-      ).toHaveBeenCalledWith('admin-user', 'Duplicado legado');
-      expect(mockPrismaService.finances.update).toHaveBeenCalledWith(
-        expect.objectContaining({
-          data: expect.objectContaining({
-            post_closing_note: 'Duplicado legado',
-          }),
-        }),
-      );
+      await expect(
+        service.remove(1, 'admin-user', 'Duplicado legado'),
+      ).rejects.toMatchObject({ code: ErrorCode.GUARD_CLUB_SCOPE_REQUIRED });
+      expect(mockPrismaService.finances.update).not.toHaveBeenCalled();
     });
   });
 });

@@ -44,6 +44,17 @@ describe('FinancePolicy', () => {
     await expect(build(row, true).resolve(ctx())).resolves.toBe(true);
   });
 
+  it('denies a legacy movement without section, whoever asks', async () => {
+    await expect(
+      build({ club_section_id: null, club_sections: null }, true).resolve(
+        ctx(),
+      ),
+    ).rejects.toMatchObject({
+      status: 403,
+      code: ErrorCode.GUARD_CLUB_SCOPE_REQUIRED,
+    });
+  });
+
   it('denies with GUARD_CLUB_SCOPE_REQUIRED otherwise', async () => {
     await expect(build(row, false).resolve(ctx())).rejects.toMatchObject({
       status: 403,

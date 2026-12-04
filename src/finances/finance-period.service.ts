@@ -188,8 +188,10 @@ export class FinancePeriodService {
    * Guards a write (create / update / delete) against a closed month.
    *
    * - Open month: nothing to check, returns `{ closed: false }`.
-   * - Closed month: only a global admin / super-admin may write (403
-   *   FINANCE_PERIOD_CLOSED otherwise) and the write must carry a closing note
+   * - Closed month: only super-admin, admin or assistant-admin may write (403
+   *   FINANCE_PERIOD_CLOSED otherwise; assistant-admin acts as admin, decision
+   *   2026-11-05). The route's FinancePolicy already keeps them inside their
+   *   territory and the write must carry a closing note
    *   of 5 to 500 characters (400 FINANCE_CLOSED_PERIOD_NOTE_REQUIRED).
    *
    * Returns the trimmed note that the caller must store in `post_closing_note`.
@@ -207,19 +209,6 @@ export class FinancePeriodService {
 
     if (!closing) return { closed: false, note: null };
 
-    await this.assertGlobalAdmin(userId);
-    return { closed: true, note: this.requireClosingNote(note) };
-  }
-
-  /**
-   * Legacy movements without `club_section_id` cannot be tied to a club, so
-   * we cannot tell whether their month is closed. They are treated as closed:
-   * admin only and a closing note is required.
-   */
-  async validateUnscopedMovement(
-    userId: string,
-    note?: string | null,
-  ): Promise<{ closed: boolean; note: string | null }> {
     await this.assertGlobalAdmin(userId);
     return { closed: true, note: this.requireClosingNote(note) };
   }
@@ -249,6 +238,7 @@ export class FinancePeriodService {
   private async assertGlobalAdmin(userId: string): Promise<void> {
     const isAdmin = await this.authorizationContext.hasAnyGlobalRole(userId, [
       GlobalRole.ADMIN,
+      GlobalRole.ASSISTANT_ADMIN,
       GlobalRole.SUPER_ADMIN,
     ]);
 

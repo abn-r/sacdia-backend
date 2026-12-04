@@ -430,7 +430,11 @@ describe('FinancePeriodService', () => {
 
       expect(
         mockAuthorizationContextService.hasAnyGlobalRole,
-      ).toHaveBeenCalledWith('admin-user-456', ['admin', 'super-admin']);
+      ).toHaveBeenCalledWith('admin-user-456', [
+        'admin',
+        'assistant-admin',
+        'super-admin',
+      ]);
     });
 
     it.each([
@@ -469,29 +473,6 @@ describe('FinancePeriodService', () => {
       await expect(
         service.validatePeriodOpen(1, 2026, 2, 'a', 'x'.repeat(500)),
       ).resolves.toMatchObject({ closed: true });
-    });
-  });
-
-  describe('validateUnscopedMovement (legacy movement without section)', () => {
-    it('rejects a non-admin', async () => {
-      mockAuthorizationContextService.hasAnyGlobalRole.mockResolvedValue(false);
-
-      await expect(
-        service.validateUnscopedMovement('user-1', 'Nota válida'),
-      ).rejects.toMatchObject({ code: ErrorCode.FINANCE_PERIOD_CLOSED });
-    });
-
-    it('requires a note from an admin', async () => {
-      mockAuthorizationContextService.hasAnyGlobalRole.mockResolvedValue(true);
-
-      await expect(
-        service.validateUnscopedMovement('admin-1', ''),
-      ).rejects.toMatchObject({
-        code: ErrorCode.FINANCE_CLOSED_PERIOD_NOTE_REQUIRED,
-      });
-      await expect(
-        service.validateUnscopedMovement('admin-1', 'Nota válida'),
-      ).resolves.toEqual({ closed: true, note: 'Nota válida' });
     });
   });
 
