@@ -26,6 +26,7 @@
   "ANNUAL_FOLDER_EVIDENCE_ACCESS_DENIED": "Evidence does not belong to a club you have access to",
   "ANNUAL_FOLDER_FOLDER_ACCESS_DENIED": "Folder does not belong to a club you have access to",
   "ANNUAL_FOLDER_EVIDENCE_TERRITORY_DENIED": "Evidence is outside your review territory",
+  "ANNUAL_FOLDER_TEMPLATE_TERRITORY_DENIED": "The template is outside your territory",
   "ANNUAL_FOLDER_EVIDENCE_NOT_FOUND": "Evidence with ID {id} not found",
   "ANNUAL_FOLDER_STATUS_INVALID_FOR_MUTATION": "Cannot modify evidence in a folder with status \"{status}\". Folder must be \"open\"",
   "ANNUAL_FOLDER_SECTION_NO_EVIDENCE": "Cannot submit section \"{sectionName}\": at least one evidence file must be uploaded first",

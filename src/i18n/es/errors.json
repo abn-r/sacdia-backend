@@ -26,6 +26,7 @@
   "ANNUAL_FOLDER_EVIDENCE_ACCESS_DENIED": "La evidencia no pertenece a un club al que tienes acceso",
   "ANNUAL_FOLDER_FOLDER_ACCESS_DENIED": "La carpeta no pertenece a un club al que tienes acceso",
   "ANNUAL_FOLDER_EVIDENCE_TERRITORY_DENIED": "La evidencia está fuera de tu territorio de revisión",
+  "ANNUAL_FOLDER_TEMPLATE_TERRITORY_DENIED": "La plantilla está fuera de tu territorio",
   "ANNUAL_FOLDER_EVIDENCE_NOT_FOUND": "Evidencia con ID {id} no encontrada",
   "ANNUAL_FOLDER_STATUS_INVALID_FOR_MUTATION": "No se puede modificar la evidencia en una carpeta con estado \"{status}\". La carpeta debe estar en estado \"open\"",
   "ANNUAL_FOLDER_SECTION_NO_EVIDENCE": "No se puede enviar la sección \"{sectionName}\": se debe cargar al menos un archivo de evidencia primero",

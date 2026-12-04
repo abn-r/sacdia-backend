@@ -78,8 +78,11 @@ export class AnnualFolderTemplatesController {
     status: 409,
     description: 'Template already exists for this combination',
   })
-  async createTemplate(@Body() dto: CreateTemplateDto) {
-    const data = await this.service.createTemplate(dto);
+  async createTemplate(
+    @Body() dto: CreateTemplateDto,
+    @CurrentUser() user: CurrentUserPayload,
+  ) {
+    const data = await this.service.createTemplate(dto, user.sub);
     return { status: 'success', data };
   }
 
@@ -165,8 +168,9 @@ export class AnnualFolderTemplatesController {
   async updateTemplate(
     @Param('templateId', ParseUuidParamPipe) templateId: string,
     @Body() dto: UpdateTemplateDto,
+    @CurrentUser() user: CurrentUserPayload,
   ) {
-    const data = await this.service.updateTemplate(templateId, dto);
+    const data = await this.service.updateTemplate(templateId, dto, user.sub);
     return { status: 'success', data };
   }
 
@@ -179,8 +183,9 @@ export class AnnualFolderTemplatesController {
   async copyTemplate(
     @Param('templateId', ParseUuidParamPipe) templateId: string,
     @Body() dto: CopyTemplateDto,
+    @CurrentUser() user: CurrentUserPayload,
   ) {
-    const data = await this.service.copyTemplate(templateId, dto);
+    const data = await this.service.copyTemplate(templateId, dto, user.sub);
     return { status: 'success', data };
   }
 
@@ -193,8 +198,13 @@ export class AnnualFolderTemplatesController {
   async addSection(
     @Param('templateId', ParseUuidParamPipe) templateId: string,
     @Body() dto: CreateTemplateSectionDto,
+    @CurrentUser() user: CurrentUserPayload,
   ) {
-    const data = await this.service.addTemplateSection(templateId, dto);
+    const data = await this.service.addTemplateSection(
+      templateId,
+      dto,
+      user.sub,
+    );
     return { status: 'success', data };
   }
 
@@ -207,8 +217,13 @@ export class AnnualFolderTemplatesController {
   async updateSection(
     @Param('templateSectionId', ParseUuidParamPipe) sectionId: string,
     @Body() dto: UpdateTemplateSectionDto,
+    @CurrentUser() user: CurrentUserPayload,
   ) {
-    const data = await this.service.updateTemplateSection(sectionId, dto);
+    const data = await this.service.updateTemplateSection(
+      sectionId,
+      dto,
+      user.sub,
+    );
     return { status: 'success', data };
   }
 
@@ -221,8 +236,9 @@ export class AnnualFolderTemplatesController {
   @ApiResponse({ status: 409, description: 'Section has evidences' })
   async removeSection(
     @Param('templateSectionId', ParseUuidParamPipe) sectionId: string,
+    @CurrentUser() user: CurrentUserPayload,
   ) {
-    const data = await this.service.removeTemplateSection(sectionId);
+    const data = await this.service.removeTemplateSection(sectionId, user.sub);
     return { status: 'success', ...data };
   }
 
@@ -236,8 +252,9 @@ export class AnnualFolderTemplatesController {
   @ApiResponse({ status: 409, description: 'Template has generated folders' })
   async removeTemplate(
     @Param('templateId', ParseUuidParamPipe) templateId: string,
+    @CurrentUser() user: CurrentUserPayload,
   ) {
-    const data = await this.service.removeTemplate(templateId);
+    const data = await this.service.removeTemplate(templateId, user.sub);
     return { status: 'success', ...data };
   }
 }

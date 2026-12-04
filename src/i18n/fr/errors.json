@@ -24,6 +24,7 @@
   "ANNUAL_FOLDER_EVIDENCE_ACCESS_DENIED": "La pièce justificative n’appartient pas à un club auquel vous avez accès",
   "ANNUAL_FOLDER_FOLDER_ACCESS_DENIED": "Le dossier n’appartient pas à un club auquel vous avez accès",
   "ANNUAL_FOLDER_EVIDENCE_TERRITORY_DENIED": "La pièce justificative est en dehors de votre territoire de révision",
+  "ANNUAL_FOLDER_TEMPLATE_TERRITORY_DENIED": "Le modèle est en dehors de votre territoire",
   "ANNUAL_FOLDER_EVIDENCE_NOT_FOUND": "Pièce justificative avec l’ID {id} introuvable",
   "ANNUAL_FOLDER_STATUS_INVALID_FOR_MUTATION": "Impossible de modifier la pièce justificative dans un dossier avec le statut « {status} ». Le dossier doit être en statut « open »",
   "ANNUAL_FOLDER_SECTION_NO_EVIDENCE": "Impossible de soumettre la section « {sectionName} » : au moins un fichier justificatif doit être téléversé au préalable",
