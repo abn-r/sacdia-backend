@@ -66,6 +66,7 @@ import { isDeletedAccountSnapshot } from '../common/utils/deleted-account';
 import { REVOKED_DEVICE_HISTORY_MS } from '../guardianships/guardianships.constants';
 import { GlobalRole, ClubRole } from '../common/authorization/roles';
 import { roleHolderAssignmentWhere } from '../rbac/role-holder-assignment';
+import { activePastorDistrictIds } from '../investiture-requests/investiture-pastor-eligibility';
 
 // ── Bulk upload types ────────────────────────────────────────────────────────
 export type BulkUserRowResult = {
@@ -1769,10 +1770,12 @@ export class AdminUsersService {
     }
 
     if (this.hasAnyRole(roles, AdminUsersService.PASTOR_SCOPE_ROLES)) {
-      const localFieldId = globalScope.local_field?.id;
+      // A pastor's scope is the clubs of the districts they serve, not their
+      // home local field (same rule as club detail and investiture requests).
+      const clubSectionIds = await this.pastorDistrictSectionIds(actorUserId);
 
-      if (typeof localFieldId === 'number') {
-        return { type: 'LOCAL_FIELD', roles, localFieldId };
+      if (clubSectionIds.length > 0) {
+        return { type: 'SECTIONS', roles, clubSectionIds };
       }
 
       throw new AppForbiddenException(ErrorCode.ADMIN_USER_SCOPE_MISSING);
@@ -1785,6 +1788,18 @@ export class AdminUsersService {
     }
 
     throw new AppForbiddenException(ErrorCode.ADMIN_USER_SCOPE_MISSING);
+  }
+
+  private async pastorDistrictSectionIds(userId: string): Promise<number[]> {
+    const districtIds = await activePastorDistrictIds(this.prisma, userId);
+    if (districtIds.length === 0) {
+      return [];
+    }
+    const sections = await this.prisma.club_sections.findMany({
+      where: { clubs: { districlub_type_id: { in: districtIds } } },
+      select: { club_section_id: true },
+    });
+    return sections.map((section) => section.club_section_id);
   }
 
   private buildListOrderBy(
