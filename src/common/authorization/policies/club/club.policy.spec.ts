@@ -53,6 +53,51 @@ describe('ClubPolicy', () => {
     });
   });
 
+  describe('routes that name a section (idParam)', () => {
+    const sectionCtx = (
+      activeSectionId: number | undefined,
+      requestedSectionId: string,
+    ): PolicyContext => ({
+      userId: 'user-1',
+      request: { params: { clubId: '10', sectionId: requestedSectionId } },
+      resolved: {
+        authorization: {
+          effective: {
+            scope: {
+              club:
+                activeSectionId === undefined
+                  ? null
+                  : {
+                      club: { club_id: 10 },
+                      section: { club_section_id: activeSectionId },
+                    },
+            },
+          },
+        },
+      } as any,
+      requirement: { permissions: ['club_roles:read'], mode: 'all' },
+      resource: { type: 'club', clubIdParam: 'clubId', idParam: 'sectionId' },
+    });
+
+    it('admits a club role of that section', async () => {
+      await expect(build(false).resolve(sectionCtx(30, '30'))).resolves.toBe(
+        true,
+      );
+    });
+
+    it('refuses a club role of another section of the same club', async () => {
+      await expect(
+        build(false).resolve(sectionCtx(31, '30')),
+      ).rejects.toMatchObject({ code: ErrorCode.GUARD_CLUB_SCOPE_REQUIRED });
+    });
+
+    it('keeps the whole club for a territorial actor', async () => {
+      await expect(
+        build(true).resolve(sectionCtx(undefined, '30')),
+      ).resolves.toBe(true);
+    });
+  });
+
   describe('coordinatorSections opt-in', () => {
     const buildWithScopes = (opts: {
       canManage?: boolean;

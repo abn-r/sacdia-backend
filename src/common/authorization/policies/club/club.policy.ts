@@ -17,7 +17,9 @@ import type {
  * Club-wide scope check. Routes that opted in with `coordinatorSections`
  * (read-only club detail) also admit a coordinator whose canonical scope
  * covers at least one active section of the club. `idParam`, when set, names
- * the route's section param: the coordinator path then needs THAT section.
+ * the route's section param: the coordinator path then needs THAT section,
+ * and a club role gets in only through an active assignment in THAT section
+ * (territorial actors keep the whole club).
  *
  * When the request gets in only through the coordinator path, the request
  * carries `coordinatorSectionGrant = true` and `coordinatorSectionIds` (the
@@ -88,6 +90,12 @@ export class ClubPolicy implements ResourcePolicy<'club'> {
       requirement,
       resource,
     );
+    const sectionId = resource.idParam
+      ? getRequiredNumericValue(
+          getRequestValue(request, 'param', resource.idParam),
+          'Club section ID not found in request',
+        )
+      : undefined;
 
     if (!coordinator) {
       await assertClubAccess(
@@ -95,6 +103,7 @@ export class ClubPolicy implements ResourcePolicy<'club'> {
         userId,
         resolved,
         clubId,
+        sectionId,
       );
       return true;
     }
@@ -108,6 +117,7 @@ export class ClubPolicy implements ResourcePolicy<'club'> {
           userId,
           resolved,
           clubId,
+          sectionId,
         );
         return true;
       } catch (error) {
@@ -127,12 +137,7 @@ export class ClubPolicy implements ResourcePolicy<'club'> {
       resolved,
       coordinator,
       clubId,
-      resource.idParam
-        ? getRequiredNumericValue(
-            getRequestValue(request, 'param', resource.idParam),
-            'Club section ID not found in request',
-          )
-        : undefined,
+      sectionId,
     );
     if (sectionIds.length === 0) {
       throw new AppForbiddenException(ErrorCode.GUARD_CLUB_SCOPE_REQUIRED);

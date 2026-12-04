@@ -463,7 +463,11 @@ export class ClubsController {
 
   @Get(':clubId/sections/:sectionId/members/:userId/assignable-roles')
   @RequirePermissions('club_roles:read')
-  @AuthorizationResource({ type: 'club', clubIdParam: 'clubId' })
+  @AuthorizationResource({
+    type: 'club',
+    clubIdParam: 'clubId',
+    idParam: 'sectionId',
+  })
   @ApiOperation({
     summary: 'Roles asignables a un usuario en la sección',
     description:
