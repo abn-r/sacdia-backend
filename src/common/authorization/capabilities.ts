@@ -278,6 +278,10 @@ export const CAPABILITY_DEFINITIONS: Record<
     territorialSupervisor,
     globalRoleIn(COORDINATOR_ROLES),
   ),
+  // Recognition tiers and component weights are national: one set for every
+  // union, so only platform admins change them (the backend routes use the
+  // same roles). Union roles configure their own annual budgets instead.
+  'annual_progress.configure_national': globalRoleIn(ADMIN_SCOPE_ROLES),
   'annual_progress.view_territory': territorialSupervisor,
   'audit.read_system': globalRoleIn(SUPER_ADMIN_ONLY),
   'camporee_orders.configure_offering': levelIn('all', 'local_field', 'union'),

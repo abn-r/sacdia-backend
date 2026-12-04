@@ -140,6 +140,7 @@ const ACTORS: Array<{
     capabilities: [
       'admin_panel.access',
       'analytics.operations_dashboard',
+      'annual_progress.configure_national',
       'annual_progress.view_territory',
       'app.clubless_surface',
       'audit.read_system',
@@ -193,6 +194,7 @@ const ACTORS: Array<{
     assignable: sorted([...T5, ...LF, ...UNION, ...DIA]),
     capabilities: [
       'admin_panel.access',
+      'annual_progress.configure_national',
       'app.clubless_surface',
       'catalogs.edit',
       'certificates.review_imports',
@@ -233,6 +235,7 @@ const ACTORS: Array<{
     assignable: [],
     capabilities: [
       'admin_panel.access',
+      'annual_progress.configure_national',
       'app.clubless_surface',
       'camporee_orders.configure_offering',
       'catalogs.edit',
@@ -509,7 +512,7 @@ describe('capabilities catalog', () => {
       ...CAPABILITY_KEYS,
     ]);
     expect([...CAPABILITY_KEYS]).toEqual(sorted([...CAPABILITY_KEYS]));
-    expect(CAPABILITY_KEYS).toHaveLength(60);
+    expect(CAPABILITY_KEYS).toHaveLength(61);
   });
 
   describe.each(ACTORS)(

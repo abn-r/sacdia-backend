@@ -29,6 +29,8 @@ import { CAPABILITY_KEYS } from './generated/capability-keys';
 const BASELINE_KEYS = [
   'admin_panel.access',
   'admin_panel.pastor_only',
+  // Added after B8 (national ranking settings), not part of this change.
+  'annual_progress.configure_national',
   'app.clubless_surface',
   'audit.read_system',
   'camporee_orders.configure_offering',

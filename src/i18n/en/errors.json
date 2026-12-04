@@ -772,6 +772,7 @@
   "ANNUAL_RANKING_COMPONENT_UNKNOWN": "Annual ranking component {componentKey} is not supported",
   "ANNUAL_RANKING_COMPONENT_DUPLICATE": "Annual ranking component {componentKey} is duplicated in the configuration",
   "ANNUAL_RANKING_SCOPE_INVALID": "Annual ranking configuration must belong to exactly one Union or Local Field",
+  "ANNUAL_RANKING_CONFIG_TERRITORY_DENIED": "The annual ranking configuration is outside your territory",
   "ANNUAL_RANKING_UNION_SCOPE_CONFLICT": "A Union-level annual ranking configuration already exists for this year and club type; the Local Field cannot create a divergent configuration",
   "ANNUAL_RANKING_ANNUAL_FOLDER_COMPONENT_REQUIRED": "The annual ranking configuration must include the Annual Evidence Folder to define its maximum points.",
   "ANNUAL_RANKING_CONFIG_HAS_FOLDERS": "Annual Evidence Folder points cannot be changed because folders already exist for this configuration",

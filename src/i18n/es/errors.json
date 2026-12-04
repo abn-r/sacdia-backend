@@ -772,6 +772,7 @@
   "ANNUAL_RANKING_COMPONENT_UNKNOWN": "El componente de ranking anual {componentKey} no está soportado",
   "ANNUAL_RANKING_COMPONENT_DUPLICATE": "El componente de ranking anual {componentKey} está duplicado en la configuración",
   "ANNUAL_RANKING_SCOPE_INVALID": "La configuración anual debe pertenecer exactamente a una Unión o a un Campo Local",
+  "ANNUAL_RANKING_CONFIG_TERRITORY_DENIED": "La configuración anual está fuera de tu territorio",
   "ANNUAL_RANKING_UNION_SCOPE_CONFLICT": "Ya existe una configuración anual de Unión para este año y tipo de club; el Campo Local no puede crear una configuración divergente",
   "ANNUAL_RANKING_ANNUAL_FOLDER_COMPONENT_REQUIRED": "La configuración anual debe incluir la Carpeta Anual de Evidencias para definir su puntaje máximo.",
   "ANNUAL_RANKING_CONFIG_HAS_FOLDERS": "No se puede cambiar el valor de Carpeta Anual porque ya existen carpetas creadas con esta configuración",

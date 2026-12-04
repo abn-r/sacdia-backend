@@ -978,6 +978,7 @@
   "RANKING_WEIGHTS_SUM_INVALID": "Os pesos devem somar 100; recebido {sum}.",
   "RANKING_WEIGHTS_CLUB_TYPE_CONFLICT": "Já existe um override para o club_type_id {clubTypeId}.",
   "ANNUAL_RANKING_SCOPE_INVALID": "A configuração anual deve pertencer a exatamente uma União ou a um Campo Local.",
+  "ANNUAL_RANKING_CONFIG_TERRITORY_DENIED": "A configuração anual está fora do seu território",
   "ANNUAL_RANKING_UNION_SCOPE_CONFLICT": "Já existe uma configuração anual de União para este ano e tipo de clube; o Campo Local não pode criar uma configuração divergente.",
   "ANNUAL_RANKING_ANNUAL_FOLDER_COMPONENT_REQUIRED": "A configuração anual deve incluir a Pasta Anual de Evidências para definir sua pontuação máxima.",
   "ANNUAL_RANKING_CONFIG_HAS_FOLDERS": "O valor da Pasta Anual não pode ser alterado porque já existem pastas criadas com esta configuração.",

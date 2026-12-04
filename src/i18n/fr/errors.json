@@ -978,6 +978,7 @@
   "RANKING_WEIGHTS_SUM_INVALID": "Les pondérations doivent totaliser 100 ; {sum} reçu.",
   "RANKING_WEIGHTS_CLUB_TYPE_CONFLICT": "Une surcharge existe déjà pour le club_type_id {clubTypeId}.",
   "ANNUAL_RANKING_SCOPE_INVALID": "La configuration annuelle doit appartenir à exactement une Union ou un Champ local.",
+  "ANNUAL_RANKING_CONFIG_TERRITORY_DENIED": "La configuration annuelle est en dehors de votre territoire",
   "ANNUAL_RANKING_UNION_SCOPE_CONFLICT": "Une configuration annuelle au niveau de l'Union existe déjà pour cette année et ce type de club ; le Champ local ne peut pas créer de configuration divergente.",
   "ANNUAL_RANKING_ANNUAL_FOLDER_COMPONENT_REQUIRED": "La configuration annuelle doit inclure le Dossier annuel des preuves pour définir son maximum de points.",
   "ANNUAL_RANKING_CONFIG_HAS_FOLDERS": "La valeur du Dossier annuel ne peut pas être modifiée car des dossiers ont déjà été créés avec cette configuration.",

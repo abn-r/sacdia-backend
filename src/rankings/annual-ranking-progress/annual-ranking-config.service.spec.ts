@@ -1,6 +1,7 @@
 import { Test } from '@nestjs/testing';
 import { AnnualRankingConfigService } from './annual-ranking-config.service';
 import { PrismaService } from '../../prisma/prisma.service';
+import { AuthorizationContextService } from '../../common/services/authorization-context.service';
 import {
   AppConflictException,
   AppNotFoundException,
@@ -127,6 +128,10 @@ const createdConfigWithAxes = {
 describe('AnnualRankingConfigService', () => {
   let service: AnnualRankingConfigService;
   let prisma: any;
+  let authorizationContext: {
+    resolveUserAuthorization: jest.Mock;
+    canAccessHierarchyScope: jest.Mock;
+  };
 
   beforeEach(async () => {
     prisma = {
@@ -159,8 +164,13 @@ describe('AnnualRankingConfigService', () => {
     prisma.local_fields.findUnique.mockResolvedValue({
       local_field_id: 4,
       union_id: 2,
+      unions: { division_id: 1 },
     });
-    prisma.unions.findUnique.mockResolvedValue({ union_id: 2 });
+    prisma.unions.findUnique.mockResolvedValue({ union_id: 2, division_id: 1 });
+    authorizationContext = {
+      resolveUserAuthorization: jest.fn().mockResolvedValue({}),
+      canAccessHierarchyScope: jest.fn().mockReturnValue(true),
+    };
     prisma.annual_folders.count.mockResolvedValue(0);
     prisma.annual_ranking_configs.updateMany.mockResolvedValue({ count: 0 });
 
@@ -168,6 +178,10 @@ describe('AnnualRankingConfigService', () => {
       providers: [
         AnnualRankingConfigService,
         { provide: PrismaService, useValue: prisma },
+        {
+          provide: AuthorizationContextService,
+          useValue: authorizationContext,
+        },
       ],
     }).compile();
 
@@ -715,5 +729,118 @@ describe('AnnualRankingConfigService', () => {
     });
 
     expect(prisma.annual_ranking_configs.update).not.toHaveBeenCalled();
+  });
+
+  describe('write territory', () => {
+    const minimalUpdateDto = {
+      max_points: axisDto.max_points,
+      axes: axisDto.axes,
+    };
+
+    it('checks a local-field config against its field, union and division', async () => {
+      authorizationContext.canAccessHierarchyScope.mockReturnValueOnce(false);
+
+      await expect(service.create(axisDto, USER_ID)).rejects.toMatchObject({
+        code: ErrorCode.ANNUAL_RANKING_CONFIG_TERRITORY_DENIED,
+      });
+
+      expect(
+        authorizationContext.resolveUserAuthorization,
+      ).toHaveBeenCalledWith(USER_ID);
+      expect(authorizationContext.canAccessHierarchyScope).toHaveBeenCalledWith(
+        {},
+        { division_id: 1, union_id: 2, local_field_id: 4 },
+        'current-write',
+      );
+      expect(prisma.annual_ranking_configs.create).not.toHaveBeenCalled();
+    });
+
+    it('checks a union config against the union and its division only', async () => {
+      authorizationContext.canAccessHierarchyScope.mockReturnValueOnce(false);
+
+      await expect(
+        service.create(
+          { ...axisDto, local_field_id: undefined, union_id: 2 },
+          USER_ID,
+        ),
+      ).rejects.toMatchObject({
+        code: ErrorCode.ANNUAL_RANKING_CONFIG_TERRITORY_DENIED,
+      });
+
+      expect(authorizationContext.canAccessHierarchyScope).toHaveBeenCalledWith(
+        {},
+        { division_id: 1, union_id: 2, local_field_id: null },
+        'current-write',
+      );
+      expect(prisma.annual_ranking_configs.create).not.toHaveBeenCalled();
+    });
+
+    it('denies writes without an authenticated actor', async () => {
+      await expect(service.create(axisDto)).rejects.toMatchObject({
+        code: ErrorCode.ANNUAL_RANKING_CONFIG_TERRITORY_DENIED,
+      });
+
+      expect(
+        authorizationContext.resolveUserAuthorization,
+      ).not.toHaveBeenCalled();
+      expect(prisma.annual_ranking_configs.create).not.toHaveBeenCalled();
+    });
+
+    it('checks the stored scope before replacing an existing budget', async () => {
+      prisma.annual_ranking_configs.findFirst.mockResolvedValueOnce(configRow);
+      authorizationContext.canAccessHierarchyScope.mockReturnValueOnce(false);
+
+      await expect(
+        service.update(CONFIG_ID, minimalUpdateDto, USER_ID),
+      ).rejects.toMatchObject({
+        code: ErrorCode.ANNUAL_RANKING_CONFIG_TERRITORY_DENIED,
+      });
+
+      expect(prisma.local_fields.findUnique).toHaveBeenCalledWith(
+        expect.objectContaining({ where: { local_field_id: 4 } }),
+      );
+      expect(
+        prisma.annual_ranking_component_configs.deleteMany,
+      ).not.toHaveBeenCalled();
+      expect(prisma.annual_ranking_configs.update).not.toHaveBeenCalled();
+    });
+
+    it('checks the stored scope before deactivating', async () => {
+      prisma.annual_ranking_configs.findFirst.mockResolvedValueOnce({
+        ...configRow,
+        union_id: 2,
+        local_field_id: null,
+      });
+      authorizationContext.canAccessHierarchyScope.mockReturnValueOnce(false);
+
+      await expect(
+        service.deactivate(CONFIG_ID, USER_ID),
+      ).rejects.toMatchObject({
+        code: ErrorCode.ANNUAL_RANKING_CONFIG_TERRITORY_DENIED,
+      });
+
+      expect(authorizationContext.canAccessHierarchyScope).toHaveBeenCalledWith(
+        {},
+        { division_id: 1, union_id: 2, local_field_id: null },
+        'current-write',
+      );
+      expect(prisma.annual_ranking_configs.update).not.toHaveBeenCalled();
+    });
+
+    it('deactivates when the stored scope is inside the territory', async () => {
+      prisma.annual_ranking_configs.findFirst.mockResolvedValueOnce(configRow);
+      prisma.annual_ranking_configs.update.mockResolvedValueOnce({
+        ...configRow,
+        active: false,
+      });
+
+      await expect(
+        service.deactivate(CONFIG_ID, USER_ID),
+      ).resolves.toMatchObject({ active: false });
+      expect(prisma.annual_ranking_configs.update).toHaveBeenCalledWith({
+        where: { annual_ranking_config_id: CONFIG_ID },
+        data: { active: false, updated_by: USER_ID },
+      });
+    });
   });
 });
