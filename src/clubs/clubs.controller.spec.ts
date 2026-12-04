@@ -3,6 +3,10 @@ import { plainToInstance } from 'class-transformer';
 import { validate } from 'class-validator';
 import { AUTHORIZATION_RESOURCE_KEY } from '../common/decorators/authorization-resource.decorator';
 import { CLUB_ROLES_KEY } from '../common/guards/club-roles.guard';
+import {
+  SECTION_ACCESS_KEY,
+  SectionAccessGuard,
+} from '../common/guards/section-access.guard';
 import { ClubsController } from './clubs.controller';
 import { UpdateClubDto } from './dto/club.dto';
 
@@ -57,5 +61,50 @@ describe('UpdateClubDto', () => {
     });
 
     expect(errors.some((error) => error.property === 'active')).toBe(true);
+  });
+});
+
+describe('ClubsController club detail access matrix', () => {
+  it('lets a pastor read section members (keeping coordinators) and history', () => {
+    expect(
+      Reflect.getMetadata(
+        AUTHORIZATION_RESOURCE_KEY,
+        ClubsController.prototype.getMembers,
+      ),
+    ).toEqual({
+      type: 'club',
+      clubIdParam: 'clubId',
+      idParam: 'sectionId',
+      coordinatorSections: true,
+      pastorDistrict: true,
+    });
+    expect(
+      Reflect.getMetadata(
+        AUTHORIZATION_RESOURCE_KEY,
+        ClubsController.prototype.getHistory,
+      ),
+    ).toEqual({ type: 'club', clubIdParam: 'clubId', pastorDistrict: true });
+  });
+
+  it('keeps pastors off the write and role-candidate routes', () => {
+    for (const handler of [
+      ClubsController.prototype.updateSection,
+      ClubsController.prototype.listRoleCandidates,
+    ]) {
+      expect(
+        Reflect.getMetadata(AUTHORIZATION_RESOURCE_KEY, handler)
+          ?.pastorDistrict,
+      ).toBeUndefined();
+    }
+  });
+
+  it('PATCH section refuses union and division through SectionAccessGuard', () => {
+    const handler = ClubsController.prototype.updateSection;
+    expect(Reflect.getMetadata(SECTION_ACCESS_KEY, handler)).toBe(
+      'club_sections.manage',
+    );
+    expect(Reflect.getMetadata('__guards__', handler)).toContain(
+      SectionAccessGuard,
+    );
   });
 });

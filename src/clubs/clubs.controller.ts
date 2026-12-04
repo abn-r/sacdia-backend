@@ -58,6 +58,8 @@ import {
 import {
   JwtAuthGuard,
   ClubRolesGuard,
+  RequireSectionAccess,
+  SectionAccessGuard,
   PermissionsGuard,
 } from '../common/guards';
 import { PaginationDto } from '../common/dto/pagination.dto';
@@ -323,7 +325,8 @@ export class ClubsController {
   }
 
   @Patch(':clubId/sections/:sectionId')
-  @UseGuards(ClubRolesGuard)
+  @UseGuards(ClubRolesGuard, SectionAccessGuard)
+  @RequireSectionAccess('club_sections.manage')
   @ClubRoles(
     ClubRole.DIRECTOR,
     ClubRole.DEPUTY_DIRECTOR,
@@ -339,7 +342,8 @@ export class ClubsController {
   @ApiOperation({
     summary: 'Actualizar sección (dirección o secretaría de la sección activa)',
     description:
-      'Aventureros y Conquistadores pueden apagarse con active=false. Guías Mayores no: 400 CLUB_SECTION_MASTER_GUIDES_REQUIRED. active=true en una GM inactiva (legado) está permitido. fee, souls_target y meeting no se bloquean.',
+      'Aventureros y Conquistadores pueden apagarse con active=false. Guías Mayores no: 400 CLUB_SECTION_MASTER_GUIDES_REQUIRED. active=true en una GM inactiva (legado) está permitido. fee, souls_target y meeting no se bloquean. ' +
+      'Unión y división no pueden editar, activar ni desactivar secciones: 403 CLUB_SECTION_MANAGE_FORBIDDEN.',
   })
   @ApiParam({ name: 'clubId', type: Number })
   @ApiParam({ name: 'sectionId', type: Number })
@@ -415,13 +419,18 @@ export class ClubsController {
 
   @Get(':clubId/history')
   @RequirePermissions('clubs:read')
-  @AuthorizationResource({ type: 'club', clubIdParam: 'clubId' })
+  @AuthorizationResource({
+    type: 'club',
+    clubIdParam: 'clubId',
+    pastorDistrict: true,
+  })
   @ApiOperation({
     summary: 'Historial de auditoría del club',
     description:
       'Devuelve los eventos de auditoría del club (creación, actualización, eliminación de clubs, ' +
       'secciones y asignaciones de roles de liderazgo). Paginación por cursor descendente (más reciente primero). ' +
-      'Pasa next_cursor como query param cursor= para obtener la siguiente página.',
+      'Pasa next_cursor como query param cursor= para obtener la siguiente página. ' +
+      'Un pastor lo lee en modo solo lectura para los clubes de los distritos que atiende.',
   })
   @ApiParam({ name: 'clubId', type: Number })
   @ApiQuery({
@@ -461,11 +470,13 @@ export class ClubsController {
     clubIdParam: 'clubId',
     idParam: 'sectionId',
     coordinatorSections: true,
+    pastorDistrict: true,
   })
   @ApiOperation({
     summary: 'Listar miembros de la sección',
     description:
-      'Retorna todos los miembros asignados a la sección con sus roles',
+      'Retorna todos los miembros asignados a la sección con sus roles. ' +
+      'Un pastor la lee en modo solo lectura para los clubes de los distritos que atiende.',
   })
   @ApiParam({ name: 'clubId', type: Number })
   @ApiParam({ name: 'sectionId', type: Number })

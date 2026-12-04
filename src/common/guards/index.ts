@@ -6,3 +6,4 @@ export * from './global-roles.guard';
 export * from './mfa.guard';
 export * from './owner-or-admin.guard';
 export * from './permissions.guard';
+export * from './section-access.guard';

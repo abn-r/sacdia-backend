@@ -2,6 +2,10 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { PERMISSIONS_KEY } from '../common/decorators/permissions.decorator';
 import { AUTHORIZATION_RESOURCE_KEY } from '../common/decorators/authorization-resource.decorator';
 import { JwtAuthGuard, PermissionsGuard } from '../common/guards';
+import {
+  SECTION_ACCESS_KEY,
+  SectionAccessGuard,
+} from '../common/guards/section-access.guard';
 import { AnnualContinuationsController } from './annual-continuations.controller';
 import { AnnualEnrollController } from './annual-enroll.controller';
 import { AnnualMembershipService } from './annual-membership.service';
@@ -26,12 +30,23 @@ describe('AnnualContinuationsController', () => {
       .useValue({ canActivate: jest.fn().mockReturnValue(true) })
       .overrideGuard(PermissionsGuard)
       .useValue({ canActivate: jest.fn().mockReturnValue(true) })
+      .overrideGuard(SectionAccessGuard)
+      .useValue({ canActivate: jest.fn().mockReturnValue(true) })
       .compile();
 
     controller = module.get(AnnualContinuationsController);
   });
 
   afterEach(() => jest.clearAllMocks());
+
+  it('GET and POST refuse union and division through SectionAccessGuard', () => {
+    expect(
+      Reflect.getMetadata(SECTION_ACCESS_KEY, AnnualContinuationsController),
+    ).toBe('club_members.annual_continuations');
+    expect(
+      Reflect.getMetadata('__guards__', AnnualContinuationsController),
+    ).toContain(SectionAccessGuard);
+  });
 
   it('GET and POST require club_members:approve on the destination club_section', () => {
     expect(
@@ -125,6 +140,8 @@ describe('AnnualEnrollController', () => {
       .overrideGuard(JwtAuthGuard)
       .useValue({ canActivate: jest.fn().mockReturnValue(true) })
       .overrideGuard(PermissionsGuard)
+      .useValue({ canActivate: jest.fn().mockReturnValue(true) })
+      .overrideGuard(SectionAccessGuard)
       .useValue({ canActivate: jest.fn().mockReturnValue(true) })
       .compile();
 

@@ -153,9 +153,11 @@ const ACTORS: Array<{
       'catalogs.manage_protected',
       'certificates.review_imports',
       'club_enrollments.validate',
+      'club_members.annual_continuations',
       'club_roles.assign_section',
       'club_roles.designate_director',
       'club_roles.succeed_director',
+      'club_sections.manage',
       'clubs.deactivate',
       'clubs.view_territory',
       'coordination.hub_view',
@@ -201,9 +203,11 @@ const ACTORS: Array<{
       'catalogs.edit',
       'certificates.review_imports',
       'club_enrollments.validate',
+      'club_members.annual_continuations',
       'club_roles.assign_section',
       'club_roles.designate_director',
       'club_roles.succeed_director',
+      'club_sections.manage',
       'coordination.hub_view',
       'coordination.manage',
       'honors.review_instructor_proposals',
@@ -241,6 +245,8 @@ const ACTORS: Array<{
       'catalogs.edit',
       'certificates.review_imports',
       'club_enrollments.validate',
+      'club_members.annual_continuations',
+      'club_sections.manage',
       'coordination.hub_view',
       'coordination.manage',
       'folders.evaluate',
@@ -280,9 +286,11 @@ const ACTORS: Array<{
       'camporee_supplies.review_payment',
       'certificates.review_imports',
       'club_enrollments.validate',
+      'club_members.annual_continuations',
       'club_roles.assign_section',
       'club_roles.designate_director',
       'club_roles.succeed_director',
+      'club_sections.manage',
       'clubs.deactivate',
       'clubs.view_territory',
       'coordination.hub_view',
@@ -430,8 +438,10 @@ const ACTORS: Array<{
       'club.administrative_staff',
       'club.operational_staff',
       'club.staff_mode',
+      'club_members.annual_continuations',
       'club_roles.assign_section',
       'club_sections.create_active',
+      'club_sections.manage',
       'clubs.manage_active',
       'investiture.board',
       'scoring_categories.manage',
@@ -458,6 +468,8 @@ const ACTORS: Array<{
       'club.administrative_staff',
       'club.operational_staff',
       'club.staff_mode',
+      'club_members.annual_continuations',
+      'club_sections.manage',
       'clubs.manage_active',
       'investiture.board',
       'scoring_categories.manage',
@@ -513,7 +525,7 @@ describe('capabilities catalog', () => {
       ...CAPABILITY_KEYS,
     ]);
     expect([...CAPABILITY_KEYS]).toEqual(sorted([...CAPABILITY_KEYS]));
-    expect(CAPABILITY_KEYS).toHaveLength(61);
+    expect(CAPABILITY_KEYS).toHaveLength(63);
   });
 
   describe.each(ACTORS)(

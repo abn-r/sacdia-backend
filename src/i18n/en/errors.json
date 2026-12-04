@@ -537,6 +537,8 @@
   "CLUB_ROLE_MEMBER_REQUIRES_GUIDE_MAJOR_SECTION": "A Senior Guide can only be a member of a Senior Guides section",
   "CLUB_ROLE_NOT_FOUND": "Role not found in CLUB category",
   "CLUB_ROLE_MUTATION_FORBIDDEN": "You are not allowed to assign, change or revoke this club role",
+  "CLUB_SECTION_MANAGE_FORBIDDEN": "You are not allowed to edit, enable or disable this section",
+  "ANNUAL_CONTINUATION_FORBIDDEN": "You are not allowed to enroll members for the year in this section",
   "CLUB_DIRECTOR_DESIGNATION_YEAR_INVALID": "This ecclesiastical year is not valid for this operation. Immediate succession uses the current year; preselection is only for a future year (one whose start date is after the current year ends).",
   "CLUB_DIRECTOR_DESIGNATION_EXISTS": "A director is already designated for this section and year; use replace to update",
   "CLUB_DIRECTOR_ALREADY_OPERATIONAL": "This section already has an operational director for the requested year",
