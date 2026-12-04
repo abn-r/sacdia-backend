@@ -214,19 +214,6 @@ export class FinancePeriodService {
   }
 
   /**
-   * Legacy movements without `club_section_id` cannot be tied to a club, so
-   * we cannot tell whether their month is closed. They are treated as closed:
-   * admin only and a closing note is required.
-   */
-  async validateUnscopedMovement(
-    userId: string,
-    note?: string | null,
-  ): Promise<{ closed: boolean; note: string | null }> {
-    await this.assertGlobalAdmin(userId);
-    return { closed: true, note: this.requireClosingNote(note) };
-  }
-
-  /**
    * Which of the given months are closed for the club. Keys are `year-month`
    * (see {@link closedPeriodKey}).
    */
