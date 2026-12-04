@@ -1,5 +1,8 @@
 import { Test, TestingModule } from '@nestjs/testing';
-import { CamporeeVenuesService } from './camporee-venues.service';
+import {
+  CamporeeVenuesService,
+  venueVisibilityWhere,
+} from './camporee-venues.service';
 import { PrismaService } from '../prisma/prisma.service';
 import {
   AppNotFoundException,
@@ -29,6 +32,30 @@ const makePrismaMock = () => ({
 // ─── Fixtures ─────────────────────────────────────────────────────────────
 
 const ACTOR_ID = 'actor-uuid';
+
+function authFor(
+  roles: string[],
+  global: { division?: number; union?: number; local_field?: number } = {},
+): any {
+  return {
+    grants: {
+      global_roles: roles.map((role_name) => ({
+        role_name,
+        permissions: ['camporee_events:read'],
+      })),
+      club_assignments: [],
+    },
+    active_assignment: { assignment_id: null },
+    effective: {
+      permissions: ['camporee_events:read'],
+      scope: {
+        global: Object.fromEntries(
+          Object.entries(global).map(([key, id]) => [key, { id }]),
+        ),
+      },
+    },
+  };
+}
 
 const baseUnionVenue = {
   camporee_venue_id: 1,
@@ -173,13 +200,92 @@ describe('CamporeeVenuesService', () => {
       prisma.camporee_venues.findMany.mockResolvedValue([]);
       prisma.camporee_venues.count.mockResolvedValue(0);
 
-      await service.listVenues({ q: 'sala%_1' });
+      await service.listVenues({ q: 'sala%_1' }, authFor(['super-admin']));
 
       const { where } = prisma.camporee_venues.findMany.mock.calls[0][0];
       expect(where.name).toEqual({
         contains: 'sala\\%\\_1',
         mode: 'insensitive',
       });
+    });
+  });
+
+  describe('venue visibility by territory', () => {
+    it('lets super-admin read every venue', () => {
+      expect(venueVisibilityWhere(authFor(['super-admin']))).toBeNull();
+    });
+
+    it('keeps a union director to the venues of their union and its fields', () => {
+      expect(
+        venueVisibilityWhere(authFor(['director-union'], { union: 5 })),
+      ).toEqual({
+        OR: [{ union_id: 5 }, { local_field: { union_id: 5 } }],
+      });
+    });
+
+    it('keeps an admin anchored to a field to that field and its union', () => {
+      expect(
+        venueVisibilityWhere(authFor(['admin'], { local_field: 4 })),
+      ).toEqual({
+        OR: [
+          { scope: 'local_field', local_field_id: 4 },
+          {
+            scope: 'union',
+            union: { local_fields: { some: { local_field_id: 4 } } },
+          },
+        ],
+      });
+    });
+
+    it('gives an admin without territory no venue', () => {
+      expect(venueVisibilityWhere(authFor(['admin']))).toEqual({
+        camporee_venue_id: -1,
+      });
+    });
+
+    it('keeps a club director to the field of their active club', () => {
+      const auth = authFor(['user']);
+      auth.active_assignment = { assignment_id: 'a1' };
+      auth.grants.club_assignments = [
+        { assignment_id: 'a1', scope: { local_field: { id: 9 } } },
+      ];
+      expect(venueVisibilityWhere(auth)).toEqual(
+        expect.objectContaining({
+          OR: expect.arrayContaining([
+            { scope: 'local_field', local_field_id: 9 },
+          ]),
+        }),
+      );
+    });
+
+    it('intersects the query filters with the visibility on the list', async () => {
+      prisma.camporee_venues.findMany.mockResolvedValue([]);
+      prisma.camporee_venues.count.mockResolvedValue(0);
+
+      await service.listVenues(
+        { local_field_id: 77 },
+        authFor(['director-lf'], { local_field: 4 }),
+      );
+
+      const { where } = prisma.camporee_venues.findMany.mock.calls[0][0];
+      expect(where.AND[1]).toEqual({ local_field_id: 77 });
+      expect(where.AND[0].OR[0]).toEqual({
+        scope: 'local_field',
+        local_field_id: 4,
+      });
+    });
+
+    it('answers not found for a venue outside the territory', async () => {
+      prisma.camporee_venues.findFirst.mockResolvedValue(null);
+
+      await expect(
+        service.getVenueById(1, authFor(['director-lf'], { local_field: 4 })),
+      ).rejects.toBeInstanceOf(AppNotFoundException);
+      expect(prisma.camporee_venues.findFirst).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({ camporee_venue_id: 1 }),
+        }),
+      );
     });
   });
 

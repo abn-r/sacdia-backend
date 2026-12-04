@@ -1,4 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
+import type { Prisma } from '@prisma/client';
+import { ActorScope } from '../common/authorization/actor-scope';
+import type { ResolvedAuthorizationProfile } from '../common/services/authorization-context.service';
 import {
   AppBadRequestException,
   AppNotFoundException,
@@ -13,6 +16,67 @@ import {
 } from './dto';
 
 type CamporeeScope = 'local' | 'union';
+
+/** Matches no venue (ids are positive). */
+const NO_VENUES: Prisma.camporee_venuesWhereInput = { camporee_venue_id: -1 };
+
+/** Venues a local field sees: its own and those of its union. */
+function localFieldVenuesWhere(
+  localFieldId: number,
+): Prisma.camporee_venuesWhereInput {
+  return {
+    OR: [
+      { scope: 'local_field', local_field_id: localFieldId },
+      {
+        scope: 'union',
+        union: { local_fields: { some: { local_field_id: localFieldId } } },
+      },
+    ],
+  };
+}
+
+/**
+ * Venues the caller may read, by territory: super-admin all; division, union
+ * and local field tiers (admin by its anchor) their territory; club roles and
+ * other actors the local field of their active club, or of their home scope.
+ * `null` = no restriction.
+ */
+export function venueVisibilityWhere(
+  authorization: ResolvedAuthorizationProfile['authorization'],
+): Prisma.camporee_venuesWhereInput | null {
+  const actor = ActorScope.from({
+    authorization,
+  } as ResolvedAuthorizationProfile);
+  const tier = actor.territorialTier();
+  switch (tier.level) {
+    case 'all':
+      return null;
+    case 'division':
+      return {
+        OR: [
+          { union: { division_id: tier.divisionId } },
+          { local_field: { unions: { division_id: tier.divisionId } } },
+        ],
+      };
+    case 'union':
+      return {
+        OR: [
+          { union_id: tier.unionId },
+          { local_field: { union_id: tier.unionId } },
+        ],
+      };
+    case 'local_field':
+      return localFieldVenuesWhere(tier.localFieldId);
+    case 'unconfigured':
+      return NO_VENUES;
+    case 'open': {
+      const localFieldId = actor.activeLocalFieldId ?? actor.localFieldId;
+      return localFieldId === undefined
+        ? NO_VENUES
+        : localFieldVenuesWhere(localFieldId);
+    }
+  }
+}
 
 @Injectable()
 export class CamporeeVenuesService {
@@ -84,8 +148,11 @@ export class CamporeeVenuesService {
 
   // ─── List all venues with filters ────────────────────────────────────────
 
-  async listVenues(filters: ListCamporeeVenuesFilterDto) {
-    const where: any = {
+  async listVenues(
+    filters: ListCamporeeVenuesFilterDto,
+    authorization?: ResolvedAuthorizationProfile['authorization'],
+  ) {
+    const filterWhere: Prisma.camporee_venuesWhereInput = {
       ...(filters.scope !== undefined ? { scope: filters.scope } : {}),
       ...(filters.union_id !== undefined ? { union_id: filters.union_id } : {}),
       ...(filters.local_field_id !== undefined
@@ -101,6 +168,13 @@ export class CamporeeVenuesService {
           }
         : {}),
     };
+    // The query filters only narrow the caller's visibility, never widen it.
+    const visibility = authorization
+      ? venueVisibilityWhere(authorization)
+      : NO_VENUES;
+    const where: Prisma.camporee_venuesWhereInput = visibility
+      ? { AND: [visibility, filterWhere] }
+      : filterWhere;
 
     const [data, total] = await this.prisma.$transaction([
       this.prisma.camporee_venues.findMany({
@@ -121,9 +195,19 @@ export class CamporeeVenuesService {
 
   // ─── Get single venue ─────────────────────────────────────────────────────
 
-  async getVenueById(venueId: number) {
-    const venue = await this.prisma.camporee_venues.findUnique({
-      where: { camporee_venue_id: venueId },
+  async getVenueById(
+    venueId: number,
+    authorization?: ResolvedAuthorizationProfile['authorization'],
+  ) {
+    // A venue outside the caller's territory answers as not found.
+    const visibility = authorization
+      ? venueVisibilityWhere(authorization)
+      : NO_VENUES;
+    const venue = await this.prisma.camporee_venues.findFirst({
+      where: {
+        camporee_venue_id: venueId,
+        ...(visibility ? { AND: [visibility] } : {}),
+      },
       include: {
         union: { select: { union_id: true, name: true } },
         local_field: { select: { local_field_id: true, name: true } },
