@@ -91,6 +91,14 @@ export type AuthorizationResourceMetadata = {
    * drafting/submission...): coordinators review, they do not run clubs.
    */
   coordinatorSections?: boolean;
+  /**
+   * Opt-in, per route; honored for `club` resources only (read-only club
+   * detail). When the generic and coordinator checks refuse, a GLOBAL pastor
+   * passes if the club belongs to a district they serve
+   * (`district_investiture_pastors`) while they can authorize. Never set it on
+   * routes that write or that return members, health or contact data.
+   */
+  pastorDistrict?: boolean;
   bind?: AuthorizationTenantBinding[];
 };
 

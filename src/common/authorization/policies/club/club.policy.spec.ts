@@ -217,4 +217,165 @@ describe('ClubPolicy', () => {
       ).rejects.toMatchObject({ code: ErrorCode.GUARD_CLUB_SCOPE_REQUIRED });
     });
   });
+
+  describe('pastorDistrict opt-in', () => {
+    const PASTOR_ID = 'pastor-1';
+
+    const buildForPastor = (opts: {
+      districts?: number[];
+      clubDistrict?: number;
+      eligible?: boolean;
+      canManage?: boolean;
+    }) => {
+      const authorizationContext = {
+        canManageClub: jest.fn().mockResolvedValue(opts.canManage ?? false),
+      } as any;
+      const prisma = {
+        district_investiture_pastors: {
+          findMany: jest
+            .fn()
+            .mockResolvedValue(
+              (opts.districts ?? []).map((id) => ({ districlub_type_id: id })),
+            ),
+        },
+        users: {
+          findMany: jest.fn().mockResolvedValue([
+            {
+              user_id: PASTOR_ID,
+              active: opts.eligible ?? true,
+              users_roles: [{ user_role_id: 'r-1' }],
+            },
+          ]),
+        },
+        clubs: {
+          findFirst: jest
+            .fn()
+            .mockImplementation(({ where }: any) =>
+              Promise.resolve(
+                opts.clubDistrict !== undefined &&
+                  where.districlub_type_id.in.includes(opts.clubDistrict)
+                  ? { club_id: where.club_id }
+                  : null,
+              ),
+            ),
+        },
+        club_sections: { findMany: jest.fn().mockResolvedValue([]) },
+      } as any;
+      const scopes = {
+        coordinatorRoleCarries: jest.fn().mockReturnValue(false),
+        coordinatorSectionsCheck: jest.fn().mockReturnValue({
+          requirement: { permissions: ['clubs:read'], mode: 'all' },
+          clubAuthority: true,
+        }),
+        coordinatorCoversSection: jest.fn().mockResolvedValue(false),
+      } as any;
+      return {
+        policy: new ClubPolicy(authorizationContext, prisma, scopes),
+        prisma,
+      };
+    };
+
+    const pastorCtx = (
+      roles: string[] = ['pastor'],
+      pastorDistrict = true,
+    ): PolicyContext => ({
+      userId: PASTOR_ID,
+      request: { params: { clubId: '10' } },
+      resolved: {
+        authorization: {
+          grants: {
+            global_roles: roles.map((role_name) => ({ role_name })),
+            club_assignments: [],
+          },
+          effective: { scope: { club: null } },
+        },
+      } as any,
+      requirement: { permissions: ['clubs:read'], mode: 'all' },
+      resource: {
+        type: 'club',
+        coordinatorSections: true,
+        ...(pastorDistrict ? { pastorDistrict: true } : {}),
+      },
+    });
+
+    it('admits a pastor whose district holds the club, read-only and unnarrowed', async () => {
+      const { policy, prisma } = buildForPastor({
+        districts: [7],
+        clubDistrict: 7,
+      });
+      const context = pastorCtx();
+
+      await expect(policy.resolve(context)).resolves.toBe(true);
+      expect(context.request.pastorDistrictGrant).toBe(true);
+      expect(context.request.coordinatorSectionGrant).toBeUndefined();
+      expect(prisma.clubs.findFirst).toHaveBeenCalledWith({
+        where: { club_id: 10, districlub_type_id: { in: [7] } },
+        select: { club_id: true },
+      });
+    });
+
+    it('denies a club outside the districts the pastor serves', async () => {
+      const { policy } = buildForPastor({ districts: [7], clubDistrict: 8 });
+
+      await expect(policy.resolve(pastorCtx())).rejects.toMatchObject({
+        code: ErrorCode.GUARD_CLUB_SCOPE_REQUIRED,
+      });
+    });
+
+    it('denies a pastor who can no longer authorize (inactive account)', async () => {
+      const { policy, prisma } = buildForPastor({
+        districts: [7],
+        clubDistrict: 7,
+        eligible: false,
+      });
+
+      await expect(policy.resolve(pastorCtx())).rejects.toMatchObject({
+        code: ErrorCode.GUARD_CLUB_SCOPE_REQUIRED,
+      });
+      expect(prisma.clubs.findFirst).not.toHaveBeenCalled();
+    });
+
+    it('denies an actor without the pastor role, even with district rows', async () => {
+      const { policy, prisma } = buildForPastor({
+        districts: [7],
+        clubDistrict: 7,
+      });
+
+      await expect(
+        policy.resolve(pastorCtx(['coordinator'])),
+      ).rejects.toMatchObject({ code: ErrorCode.GUARD_CLUB_SCOPE_REQUIRED });
+      expect(
+        prisma.district_investiture_pastors.findMany,
+      ).not.toHaveBeenCalled();
+    });
+
+    it('keeps the generic rule on routes that did not opt in', async () => {
+      const { policy, prisma } = buildForPastor({
+        districts: [7],
+        clubDistrict: 7,
+      });
+
+      await expect(
+        policy.resolve(pastorCtx(['pastor'], false)),
+      ).rejects.toMatchObject({ code: ErrorCode.GUARD_CLUB_SCOPE_REQUIRED });
+      expect(
+        prisma.district_investiture_pastors.findMany,
+      ).not.toHaveBeenCalled();
+    });
+
+    it('does not mark the pastor grant when club authority already lets the actor in', async () => {
+      const { policy, prisma } = buildForPastor({
+        districts: [7],
+        clubDistrict: 7,
+        canManage: true,
+      });
+      const context = pastorCtx();
+
+      await expect(policy.resolve(context)).resolves.toBe(true);
+      expect(context.request.pastorDistrictGrant).toBeUndefined();
+      expect(
+        prisma.district_investiture_pastors.findMany,
+      ).not.toHaveBeenCalled();
+    });
+  });
 });

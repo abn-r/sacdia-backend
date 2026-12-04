@@ -107,3 +107,24 @@ export async function eligiblePastorUserIds(
     ),
   );
 }
+
+/**
+ * Distritos que la persona atiende como pastor (`district_investiture_pastors`
+ * activas) mientras puede autorizar. Sin rol o con la cuenta inactiva no
+ * atiende ninguno. Mismo criterio que el canal de pastor de
+ * `ReviewerScopeService` (lista de clubes del revisor); lo usa el detalle de
+ * club en solo lectura (`ClubPolicy`, opción `pastorDistrict`).
+ */
+export async function activePastorDistrictIds(
+  db: Pick<Prisma.TransactionClient, 'users' | 'district_investiture_pastors'>,
+  userId: string,
+): Promise<number[]> {
+  const rows = await db.district_investiture_pastors.findMany({
+    where: { user_id: userId, active: true },
+    select: { districlub_type_id: true },
+  });
+  if (rows.length === 0 || !(await pastorCanAuthorize(db, userId))) {
+    return [];
+  }
+  return rows.map((row) => row.districlub_type_id);
+}

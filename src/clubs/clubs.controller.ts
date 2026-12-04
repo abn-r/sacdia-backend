@@ -168,11 +168,12 @@ export class ClubsController {
     type: 'club',
     clubIdParam: 'clubId',
     coordinatorSections: true,
+    pastorDistrict: true,
   })
   @ApiOperation({
     summary: 'Obtener club por ID',
     description:
-      'Un coordinador entra solo si su alcance cubre alguna sección del club; entonces `club_sections` trae únicamente esas secciones y `sections_scope` vale `covered` (`all` en cualquier otro caso).',
+      'Un coordinador entra solo si su alcance cubre alguna sección del club; entonces `club_sections` trae únicamente esas secciones y `sections_scope` vale `covered` (`all` en cualquier otro caso). Un pastor entra en solo lectura si el club es de un distrito que atiende.',
   })
   @ApiParam({ name: 'clubId', type: Number })
   @ApiResponse({ status: 200, description: 'Club encontrado' })
@@ -347,6 +348,7 @@ export class ClubsController {
     type: 'club',
     clubIdParam: 'clubId',
     coordinatorSections: true,
+    pastorDistrict: true,
   })
   @ApiOperation({
     summary: 'Liderazgo del club',
@@ -354,7 +356,7 @@ export class ClubsController {
       'Devuelve los roles de liderazgo activos (director, deputy-directors, secretaries y otros) ' +
       'agregados a través de todas las secciones del club. ' +
       'Filtra club_role_assignments donde club_sections.main_club_id = clubId y active = true. ' +
-      'Para un coordinador, solo las secciones que cubre su alcance.',
+      'Para un coordinador, solo las secciones que cubre su alcance. Un pastor lo lee si el club es de un distrito que atiende.',
   })
   @ApiParam({ name: 'clubId', type: Number })
   @ApiResponse({
