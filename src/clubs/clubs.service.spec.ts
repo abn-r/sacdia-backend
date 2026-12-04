@@ -2718,6 +2718,43 @@ describe('ClubsService', () => {
 
       expect(mockAuditLogsService.recordEvent).not.toHaveBeenCalled();
     });
+
+    it('reactivate — sets active and records the change', async () => {
+      const existingClub = { club_id: 4, name: 'Club Orión', active: false };
+      mockPrismaService.clubs.findUnique.mockResolvedValue(existingClub);
+      mockPrismaService.clubs.update.mockResolvedValue({
+        ...existingClub,
+        active: true,
+      });
+
+      await service.reactivate(4);
+      await Promise.resolve();
+
+      expect(mockPrismaService.clubs.update).toHaveBeenCalledWith({
+        where: { club_id: 4 },
+        data: expect.objectContaining({ active: true }),
+      });
+      expect(mockAuditLogsService.recordEvent).toHaveBeenCalledWith(
+        expect.objectContaining({
+          entity_type: 'club',
+          entity_id: '4',
+          action: 'UPDATED',
+          summary: 'Club reactivado',
+          changes: { active: { from: false, to: true } },
+        }),
+      );
+    });
+
+    it('reactivate — an active club records nothing', async () => {
+      const existingClub = { club_id: 4, name: 'Club Orión', active: true };
+      mockPrismaService.clubs.findUnique.mockResolvedValue(existingClub);
+      mockPrismaService.clubs.update.mockResolvedValue(existingClub);
+
+      await service.reactivate(4);
+      await Promise.resolve();
+
+      expect(mockAuditLogsService.recordEvent).not.toHaveBeenCalled();
+    });
   });
 
   // ========================================

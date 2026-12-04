@@ -92,8 +92,15 @@ const enrollmentChannels = (
 
 describe('ReviewerScopeService channels', () => {
   const actors: Record<string, Actor> = {
+    superAdmin: { roles: ['super-admin'] },
     admin: { roles: ['admin'] },
     assistant: { roles: ['assistant-admin'] },
+    adminUnion: { roles: ['admin'], global: { union: { id: 2 } } },
+    adminLf: { roles: ['admin'], global: { local_field: { id: 1 } } },
+    assistantDivision: {
+      roles: ['assistant-admin'],
+      global: { division: { id: 3 } },
+    },
     lf: { roles: ['director-lf'], global: { local_field: { id: 1 } } },
     lfNoField: { roles: ['assistant-lf'] },
     union: { roles: ['director-union'], global: { union: { id: 2 } } },
@@ -114,14 +121,47 @@ describe('ReviewerScopeService channels', () => {
     },
   };
 
-  it('admin and assistant-admin reach everything with the matched role', async () => {
+  it('super-admin reaches everything with the matched role', async () => {
     const { scope } = setup(actors);
-    expect(await enrollmentChannels(scope, 'admin')).toEqual([
-      { role: 'admin', scope: { all: true } },
+    expect(await enrollmentChannels(scope, 'superAdmin')).toEqual([
+      { role: 'super-admin', scope: { all: true } },
     ]);
-    expect(await enrollmentChannels(scope, 'assistant')).toEqual([
-      { role: 'assistant-admin', scope: { all: true } },
+  });
+
+  it('admin and assistant-admin reach only the clubs of their anchor, union first', async () => {
+    const { scope } = setup(actors);
+    expect(await enrollmentChannels(scope, 'adminUnion')).toEqual([
+      {
+        role: 'admin',
+        scope: {
+          all: false,
+          sectionIds: [],
+          clubs: { local_fields: { union_id: 2 } },
+        },
+      },
     ]);
+    expect(await enrollmentChannels(scope, 'adminLf')).toEqual([
+      {
+        role: 'admin',
+        scope: { all: false, sectionIds: [], clubs: { local_field_id: 1 } },
+      },
+    ]);
+    expect(await enrollmentChannels(scope, 'assistantDivision')).toEqual([
+      {
+        role: 'assistant-admin',
+        scope: {
+          all: false,
+          sectionIds: [],
+          clubs: { local_fields: { unions: { division_id: 3 } } },
+        },
+      },
+    ]);
+  });
+
+  it('admin and assistant-admin without a territory reach nothing', async () => {
+    const { scope } = setup(actors);
+    expect(await enrollmentChannels(scope, 'admin')).toEqual([]);
+    expect(await enrollmentChannels(scope, 'assistant')).toEqual([]);
   });
 
   it('Local Field reaches the clubs of its local field', async () => {
@@ -220,15 +260,15 @@ describe('ReviewerScopeService channels', () => {
     });
     expect(scope.combinedScope([])).toBeNull();
     expect(
-      scope.combinedScope(await enrollmentChannels(scope, 'admin')),
+      scope.combinedScope(await enrollmentChannels(scope, 'superAdmin')),
     ).toEqual({ all: true });
   });
 
-  it('sectionsWhere matches nothing without channels and everything for admins', async () => {
+  it('sectionsWhere matches nothing without channels and everything for super-admin', async () => {
     const { scope } = setup(actors);
     expect(scope.sectionsWhere([])).toEqual({ club_section_id: { in: [] } });
     expect(
-      scope.sectionsWhere(await enrollmentChannels(scope, 'admin')),
+      scope.sectionsWhere(await enrollmentChannels(scope, 'superAdmin')),
     ).toEqual({});
   });
 
@@ -247,10 +287,10 @@ describe('ReviewerScopeService channels', () => {
     ).resolves.toBeNull();
     await expect(
       scope.findReviewerRoleForSection(
-        await enrollmentChannels(scope, 'admin'),
+        await enrollmentChannels(scope, 'superAdmin'),
         44,
       ),
-    ).resolves.toBe('admin');
+    ).resolves.toBe('super-admin');
   });
 
   it('holdsClubRoleInSection looks for an active role other than member in that section and year', async () => {

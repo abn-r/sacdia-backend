@@ -45,8 +45,11 @@ export class CamporeeVenuesController {
   @RequirePermissions('camporee_events:read')
   @AuthorizationResource({ type: 'active_assignment' })
   @ApiOperation({ summary: 'List all venues with optional filters' })
-  async listVenues(@Query() filters: ListCamporeeVenuesFilterDto) {
-    const result = await this.service.listVenues(filters);
+  async listVenues(
+    @Query() filters: ListCamporeeVenuesFilterDto,
+    @Request() req: any,
+  ) {
+    const result = await this.service.listVenues(filters, req.authorization);
     return { status: 'success', ...result };
   }
 
@@ -55,8 +58,11 @@ export class CamporeeVenuesController {
   @AuthorizationResource({ type: 'active_assignment' })
   @ApiOperation({ summary: 'Get a single venue by ID' })
   @ApiParam({ name: 'venueId', type: Number })
-  async getVenue(@Param('venueId', ParseIntPipe) venueId: number) {
-    const data = await this.service.getVenueById(venueId);
+  async getVenue(
+    @Param('venueId', ParseIntPipe) venueId: number,
+    @Request() req: any,
+  ) {
+    const data = await this.service.getVenueById(venueId, req.authorization);
     return { status: 'success', data };
   }
 

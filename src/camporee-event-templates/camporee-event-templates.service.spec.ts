@@ -28,6 +28,9 @@ const makePrismaMock = () => {
     local_fields: {
       findUnique: jest.fn(),
     },
+    unions: {
+      findUnique: jest.fn(),
+    },
     $transaction: jest.fn((callback: any) => callback(mock)),
   };
   return mock;
@@ -51,6 +54,21 @@ const makeSuperAdminAuth = (): AuthorizationSnapshot => ({
       'camporee_events:delete',
     ],
     scope: { global: {}, club: null },
+  },
+});
+
+const makeAdminAuth = (
+  role: string,
+  global: Record<string, unknown>,
+): AuthorizationSnapshot => ({
+  grants: {
+    global_roles: [{ role_name: role } as any],
+    club_assignments: [],
+  },
+  active_assignment: { assignment_id: null },
+  effective: {
+    permissions: ['camporee_events:read', 'camporee_events:create'],
+    scope: { global: global, club: null },
   },
 });
 
@@ -158,6 +176,70 @@ describe('CamporeeEventTemplatesService', () => {
       const call = prisma.camporee_event_templates.findMany.mock.calls[0][0];
       expect(call.where).toHaveProperty('OR');
       expect(result).toHaveLength(1);
+    });
+  });
+
+  describe('admin territory', () => {
+    it('admin anchored to a union sees only that union and its local fields', async () => {
+      prisma.camporee_event_templates.findMany.mockResolvedValue([]);
+      await service.listTemplates(
+        makeAdminAuth('admin', { union: { id: 10 } }),
+        {},
+      );
+      const where =
+        prisma.camporee_event_templates.findMany.mock.calls[0][0].where;
+      expect(where.OR).toEqual([
+        { scope: 'union', union_id: 10 },
+        { scope: 'local_field', local_field: { union_id: 10 } },
+      ]);
+    });
+
+    it('admin without territory sees nothing', async () => {
+      prisma.camporee_event_templates.findMany.mockResolvedValue([]);
+      await service.listTemplates(makeAdminAuth('assistant-admin', {}), {});
+      const where =
+        prisma.camporee_event_templates.findMany.mock.calls[0][0].where;
+      expect(where.event_template_id).toBe(-1);
+    });
+
+    it('admin cannot create a template for another union', async () => {
+      await expect(
+        service.createTemplate(
+          {
+            scope: 'union',
+            union_id: 99,
+            event_type_id: 1,
+            title: 'X',
+            max_points: 100,
+            participants_mode: 'count',
+            participants_count: 1,
+          },
+          makeAdminAuth('admin', { union: { id: 10 } }),
+          ACTOR_ID,
+        ),
+      ).rejects.toBeInstanceOf(ForbiddenException);
+    });
+
+    it('admin cannot read a template outside the anchor union', async () => {
+      prisma.camporee_event_templates.findUnique.mockResolvedValue({
+        ...baseTemplate,
+        scope: 'union',
+        union_id: 99,
+      });
+      await expect(
+        service.getTemplate(1, makeAdminAuth('admin', { union: { id: 10 } })),
+      ).rejects.toBeInstanceOf(ForbiddenException);
+    });
+
+    it('super-admin keeps national reach', async () => {
+      prisma.camporee_event_templates.findUnique.mockResolvedValue({
+        ...baseTemplate,
+        scope: 'union',
+        union_id: 99,
+      });
+      await expect(
+        service.getTemplate(1, makeSuperAdminAuth()),
+      ).resolves.toBeDefined();
     });
   });
 

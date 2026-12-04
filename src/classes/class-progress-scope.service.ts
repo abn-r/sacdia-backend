@@ -12,7 +12,7 @@ import {
   ClassRequirementEligibilityService,
   type RequirementStatusCounts,
 } from './class-requirement-eligibility.service';
-import { ClubRole } from '../common/authorization/roles';
+import { ClubRole, GlobalRole } from '../common/authorization/roles';
 import {
   ADMIN_SCOPE_ROLES,
   COORDINATOR_ROLES,
@@ -149,9 +149,9 @@ export class ClassProgressScopeService {
     );
     const section = await this.resolveSection(params.clubId, params.sectionId);
 
-    const hasGlobalAccess = await this.authorizationContext.hasAnyGlobalRole(
+    const hasGlobalAccess = await this.hasTerritorialGlobalAccess(
       params.actorUserId,
-      [...ADMIN_SCOPE_ROLES],
+      params.clubId,
     );
     const hasCoordinatorSectionAccess =
       (await this.authorizationContext.hasAnyGlobalRole(params.actorUserId, [
@@ -574,6 +574,29 @@ export class ClassProgressScopeService {
     }
 
     return section;
+  }
+
+  /**
+   * Super-admin reaches every club; admin / assistant-admin only the clubs
+   * inside their anchor territory (none when it is not configured).
+   */
+  private async hasTerritorialGlobalAccess(
+    actorUserId: string,
+    clubId: number,
+  ): Promise<boolean> {
+    const isAdminFamily = await this.authorizationContext.hasAnyGlobalRole(
+      actorUserId,
+      [...ADMIN_SCOPE_ROLES],
+    );
+    if (!isAdminFamily) return false;
+
+    const isSuperAdmin = await this.authorizationContext.hasAnyGlobalRole(
+      actorUserId,
+      [GlobalRole.SUPER_ADMIN],
+    );
+    if (isSuperAdmin) return true;
+
+    return this.authorizationContext.canManageClub(actorUserId, clubId);
   }
 
   private async hasSectionWideAccess(params: {

@@ -249,8 +249,8 @@ export class InsurancePurchasesController {
       profile.authorization.effective.scope.global.local_field?.id ??
       sectionGrant?.scope.local_field?.id;
     const globalAccess =
-      (roles.has(GlobalRole.ADMIN) || roles.has(GlobalRole.SUPER_ADMIN)) &&
-      typeof localFieldId !== 'number';
+      // Only super-admin is national; admin acts inside its anchored local field.
+      roles.has(GlobalRole.SUPER_ADMIN) && typeof localFieldId !== 'number';
     const canReview =
       review &&
       (roles.has(GlobalRole.DIRECTOR_LF) ||

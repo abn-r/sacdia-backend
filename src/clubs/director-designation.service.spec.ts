@@ -410,8 +410,8 @@ describe('DirectorDesignationService', () => {
         );
       });
 
-      it('accepts an admin', async () => {
-        setActor({ globalRoles: ['admin'] });
+      it('accepts an admin of the club local field', async () => {
+        setActor({ globalRoles: ['admin'], localFieldId: LOCAL_FIELD_ID });
         mockPrismaService.director_succession_plans.create.mockResolvedValue(
           SCHEDULED_PLAN,
         );

@@ -5,6 +5,7 @@ import { ActorScope } from '../common/authorization/actor-scope';
 import type { ResolvedAuthorizationProfile } from '../common/services/authorization-context.service';
 import {
   activeGrantSectionId,
+  ADMIN_REPORTS_ROLES,
   COORDINATOR_REPORT_ROLES,
   DIVISION_REPORTS_ROLES,
   LOCAL_FIELD_REPORTS_ROLES,
@@ -55,6 +56,7 @@ export function needsCoordinatorReportSections(
   const actor = ActorScope.from(resolved);
   if (
     actor.hasAnyRole(PLATFORM_REPORTS_ROLES) ||
+    actor.hasAnyRole(ADMIN_REPORTS_ROLES) ||
     actor.hasAnyRole(DIVISION_REPORTS_ROLES) ||
     actor.hasAnyRole(UNION_REPORTS_ROLES) ||
     actor.hasAnyRole(LOCAL_FIELD_REPORTS_ROLES)
@@ -112,6 +114,39 @@ export function resolveReportVisibilityScope(
         localFieldId: filters.localFieldId,
       }),
     };
+  }
+
+  if (
+    actor.hasAnyRole(ADMIN_REPORTS_ROLES) &&
+    !actor.hasAnyRole(DIVISION_REPORTS_ROLES) &&
+    !actor.hasAnyRole(UNION_REPORTS_ROLES) &&
+    !actor.hasAnyRole(LOCAL_FIELD_REPORTS_ROLES)
+  ) {
+    // Territorial like the director of their anchor level; no anchor, no reach.
+    const tier = actor.territorialTier();
+    if (tier.level === 'division') {
+      return {
+        access: 'division',
+        divisionId: tier.divisionId,
+        ...(filters.unionId !== undefined && { unionId: filters.unionId }),
+        ...(filters.localFieldId !== undefined && {
+          localFieldId: filters.localFieldId,
+        }),
+      };
+    }
+    if (tier.level === 'union') {
+      return {
+        access: 'union',
+        unionId: tier.unionId,
+        ...(filters.localFieldId !== undefined && {
+          localFieldId: filters.localFieldId,
+        }),
+      };
+    }
+    if (tier.level === 'local_field') {
+      return { access: 'local_field', localFieldId: tier.localFieldId };
+    }
+    throw new AppForbiddenException(ErrorCode.ADMIN_USER_SCOPE_MISSING);
   }
 
   if (actor.hasAnyRole(DIVISION_REPORTS_ROLES)) {

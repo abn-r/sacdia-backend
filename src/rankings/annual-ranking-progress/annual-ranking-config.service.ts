@@ -10,8 +10,10 @@ import { UpdateAnnualRankingConfigDto } from './dto/update-annual-ranking-config
 import {
   AppBadRequestException,
   AppConflictException,
+  AppForbiddenException,
   AppNotFoundException,
 } from '../../common/errors/app.exception';
+import { AuthorizationContextService } from '../../common/services/authorization-context.service';
 import { ErrorCode } from '../../common/errors/error-codes';
 import {
   RANKING_AXES,
@@ -63,6 +65,12 @@ interface AnnualRankingConfigWriteScope {
   localFieldId: number | null;
 }
 
+interface AnnualRankingConfigHierarchy {
+  division_id: number | null;
+  union_id: number | null;
+  local_field_id: number | null;
+}
+
 interface CreatedAxisRow {
   annual_ranking_axis_config_id: string;
   axis_key: string;
@@ -75,7 +83,10 @@ interface CreatedConfigWithAxes {
 
 @Injectable()
 export class AnnualRankingConfigService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly authorizationContext: AuthorizationContextService,
+  ) {}
 
   list(filters: AnnualRankingConfigListFilters = {}) {
     return this.prisma.annual_ranking_configs.findMany({
@@ -107,7 +118,8 @@ export class AnnualRankingConfigService {
     const scope = this.resolveWriteScope(dto);
 
     return this.prisma.$transaction(async (tx) => {
-      await this.assertScopeExists(tx, scope);
+      const hierarchy = await this.assertScopeExists(tx, scope);
+      await this.assertWriteTerritory(userId, hierarchy);
       await this.assertLocalFieldNotOverriddenByUnion(tx, scope, {
         ecclesiasticalYearId: dto.ecclesiastical_year_id,
         clubTypeId: dto.club_type_id,
@@ -217,6 +229,14 @@ export class AnnualRankingConfigService {
         );
       }
 
+      await this.assertWriteTerritory(
+        userId,
+        await this.assertScopeExists(tx, {
+          unionId: current.union_id,
+          localFieldId: current.local_field_id,
+        }),
+      );
+
       await this.assertAnnualFolderComponentCanChange(
         tx,
         current,
@@ -276,6 +296,14 @@ export class AnnualRankingConfigService {
         },
       );
     }
+
+    await this.assertWriteTerritory(
+      userId,
+      await this.assertScopeExists(this.prisma, {
+        unionId: current.union_id,
+        localFieldId: current.local_field_id,
+      }),
+    );
 
     return this.prisma.annual_ranking_configs.update({
       where: { annual_ranking_config_id: id },
@@ -376,14 +404,18 @@ export class AnnualRankingConfigService {
     return { unionId, localFieldId };
   }
 
+  /**
+   * Confirms the config's union or local field exists and returns its place
+   * in the hierarchy, so the territory check can compare it with the actor.
+   */
   private async assertScopeExists(
-    tx: Prisma.TransactionClient,
+    db: Pick<Prisma.TransactionClient, 'unions' | 'local_fields'>,
     scope: AnnualRankingConfigWriteScope,
-  ): Promise<void> {
+  ): Promise<AnnualRankingConfigHierarchy> {
     if (scope.unionId != null) {
-      const union = await tx.unions.findUnique({
+      const union = await db.unions.findUnique({
         where: { union_id: scope.unionId },
-        select: { union_id: true },
+        select: { union_id: true, division_id: true },
       });
       if (!union) {
         throw new AppNotFoundException(
@@ -391,21 +423,63 @@ export class AnnualRankingConfigService {
           { unionId: String(scope.unionId) },
         );
       }
-      return;
+      return {
+        division_id: union.division_id,
+        union_id: union.union_id,
+        local_field_id: null,
+      };
     }
 
-    if (scope.localFieldId != null) {
-      const localField = await tx.local_fields.findUnique({
-        where: { local_field_id: scope.localFieldId },
-        select: { local_field_id: true },
-      });
-      if (!localField) {
-        throw new AppNotFoundException(
-          ErrorCode.ANNUAL_RANKING_CONFIG_NOT_FOUND,
-          { localFieldId: String(scope.localFieldId) },
-        );
+    const localField =
+      scope.localFieldId != null
+        ? await db.local_fields.findUnique({
+            where: { local_field_id: scope.localFieldId },
+            select: {
+              local_field_id: true,
+              union_id: true,
+              unions: { select: { division_id: true } },
+            },
+          })
+        : null;
+    if (!localField) {
+      throw new AppNotFoundException(
+        ErrorCode.ANNUAL_RANKING_CONFIG_NOT_FOUND,
+        { localFieldId: String(scope.localFieldId ?? '') },
+      );
+    }
+    return {
+      division_id: localField.unions.division_id,
+      union_id: localField.union_id,
+      local_field_id: localField.local_field_id,
+    };
+  }
+
+  /**
+   * A union config can be written by its union's roles (or the division
+   * above it); a local-field config also by that field's own roles. The same
+   * tier rules that scope the admin lists apply here.
+   */
+  private async assertWriteTerritory(
+    userId: string | undefined,
+    hierarchy: AnnualRankingConfigHierarchy,
+  ): Promise<void> {
+    if (userId) {
+      const resolved =
+        await this.authorizationContext.resolveUserAuthorization(userId);
+      if (
+        this.authorizationContext.canAccessHierarchyScope(
+          resolved,
+          hierarchy,
+          'current-write',
+        )
+      ) {
+        return;
       }
     }
+
+    throw new AppForbiddenException(
+      ErrorCode.ANNUAL_RANKING_CONFIG_TERRITORY_DENIED,
+    );
   }
 
   private async assertLocalFieldNotOverriddenByUnion(

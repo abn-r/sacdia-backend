@@ -546,12 +546,6 @@ export class CertificateBulkImportApplicationService {
       ),
     );
     if (roles.has(GlobalRole.SUPER_ADMIN)) return;
-    if (
-      (roles.has(GlobalRole.ADMIN) || roles.has(GlobalRole.ASSISTANT_ADMIN)) &&
-      reviewer?.local_field_id == null
-    ) {
-      return;
-    }
     const fieldId = reviewer?.local_field_id ?? null;
     const fieldRole =
       roles.has(GlobalRole.DIRECTOR_LF) ||

@@ -103,7 +103,34 @@ describe('CertificationReviewController', () => {
       );
     });
 
-    it('grants globalAccess to admin/super-admin without a local_field scope', async () => {
+    it('grants globalAccess to super-admin without a local_field scope', async () => {
+      service.getTray.mockResolvedValue([]);
+
+      const adminRequest = buildRequest({
+        authorizationProfile: {
+          authorization: {
+            grants: {
+              global_roles: [
+                { role_name: 'super-admin', permissions: [], scope: {} },
+              ],
+            },
+            effective: {
+              permissions: ['certifications:review'],
+              scope: { global: {}, club: null },
+            },
+          },
+        },
+      });
+
+      await controller.getTray(adminRequest as any);
+
+      expect(service.getTray).toHaveBeenCalledWith(
+        { userId: REVIEWER_ID, localFieldId: undefined, globalAccess: true },
+        { status: undefined },
+      );
+    });
+
+    it('gives admin without a local_field scope no global access', async () => {
       service.getTray.mockResolvedValue([]);
 
       const adminRequest = buildRequest({
@@ -125,7 +152,7 @@ describe('CertificationReviewController', () => {
       await controller.getTray(adminRequest as any);
 
       expect(service.getTray).toHaveBeenCalledWith(
-        { userId: REVIEWER_ID, localFieldId: undefined, globalAccess: true },
+        { userId: REVIEWER_ID, localFieldId: undefined, globalAccess: false },
         { status: undefined },
       );
     });

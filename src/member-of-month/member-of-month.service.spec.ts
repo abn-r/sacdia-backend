@@ -22,9 +22,11 @@ describe('MemberOfMonthService listForAdmin authorization', () => {
   const resolvedAuth = ({
     roles,
     localFieldId,
+    unionId,
   }: {
     roles: string[];
     localFieldId?: number;
+    unionId?: number;
   }) => ({
     authorization: {
       grants: {
@@ -42,6 +44,9 @@ describe('MemberOfMonthService listForAdmin authorization', () => {
             ...(localFieldId === undefined
               ? {}
               : { local_field: { id: localFieldId, name: 'Campo Local' } }),
+            ...(unionId === undefined
+              ? {}
+              : { union: { id: unionId, name: 'Union' } }),
           },
         },
       },
@@ -136,12 +141,12 @@ describe('MemberOfMonthService listForAdmin authorization', () => {
     });
   });
 
-  it('allows admin to request an arbitrary local_field_id filter', async () => {
+  it('allows super-admin to request an arbitrary local_field_id filter', async () => {
     mockAuthorizationContext.resolveUserAuthorization.mockResolvedValue(
-      resolvedAuth({ roles: ['admin'] }),
+      resolvedAuth({ roles: ['super-admin'] }),
     );
 
-    await service.listForAdmin('admin-user', { localFieldId: 99 });
+    await service.listForAdmin('super-admin-user', { localFieldId: 99 });
 
     expect(
       mockCoordinationService.getEffectiveCoordinatorSectionIds,
@@ -155,7 +160,37 @@ describe('MemberOfMonthService listForAdmin authorization', () => {
     });
   });
 
-  it('forces non-admin territorial actors to their local_field_id', async () => {
+  it('limits an admin to the clubs of its anchor union', async () => {
+    mockAuthorizationContext.resolveUserAuthorization.mockResolvedValue(
+      resolvedAuth({ roles: ['admin'], unionId: 5 }),
+    );
+
+    await service.listForAdmin('admin-user', { localFieldId: 99 });
+
+    expect(mockPrisma.member_of_month.count).toHaveBeenCalledWith({
+      where: {
+        club_section: {
+          clubs: {
+            local_field_id: 99,
+            AND: [{ local_fields: { union_id: 5 } }],
+          },
+        },
+      },
+    });
+  });
+
+  it('gives an assistant-admin without territory no reach', async () => {
+    mockAuthorizationContext.resolveUserAuthorization.mockResolvedValue(
+      resolvedAuth({ roles: ['assistant-admin'] }),
+    );
+
+    await expect(
+      service.listForAdmin('assistant-admin-user', {}),
+    ).rejects.toMatchObject({ code: ErrorCode.ADMIN_USER_SCOPE_MISSING });
+    expect(mockPrisma.member_of_month.count).not.toHaveBeenCalled();
+  });
+
+  it('keeps a local field director inside their field: another field only narrows to nothing', async () => {
     mockAuthorizationContext.resolveUserAuthorization.mockResolvedValue(
       resolvedAuth({ roles: ['director-lf'], localFieldId: 7 }),
     );
@@ -168,10 +203,37 @@ describe('MemberOfMonthService listForAdmin authorization', () => {
     expect(mockPrisma.member_of_month.count).toHaveBeenCalledWith({
       where: {
         club_section: {
-          clubs: { local_field_id: 7 },
+          clubs: { local_field_id: 99, AND: [{ local_field_id: 7 }] },
         },
       },
     });
+  });
+
+  it('scopes a union director with no home field to their union', async () => {
+    mockAuthorizationContext.resolveUserAuthorization.mockResolvedValue(
+      resolvedAuth({ roles: ['director-union'], unionId: 5 }),
+    );
+
+    await service.listForAdmin('director-union-user', {});
+
+    expect(mockPrisma.member_of_month.count).toHaveBeenCalledWith({
+      where: {
+        club_section: {
+          clubs: { AND: [{ local_fields: { union_id: 5 } }] },
+        },
+      },
+    });
+  });
+
+  it('gives a union director without a union no reach', async () => {
+    mockAuthorizationContext.resolveUserAuthorization.mockResolvedValue(
+      resolvedAuth({ roles: ['director-union'] }),
+    );
+
+    await expect(
+      service.listForAdmin('director-union-user', {}),
+    ).rejects.toMatchObject({ code: ErrorCode.ADMIN_USER_SCOPE_MISSING });
+    expect(mockPrisma.member_of_month.count).not.toHaveBeenCalled();
   });
 });
 

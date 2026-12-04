@@ -40,6 +40,7 @@ describe('ClassProgressScopeService', () => {
 
   const mockAuthorizationContext = {
     hasAnyGlobalRole: jest.fn(),
+    canManageClub: jest.fn(),
   };
   const mockCoordinationService = {
     getEffectiveCoordinatorSectionIds: jest.fn(),
@@ -60,6 +61,7 @@ describe('ClassProgressScopeService', () => {
       year_id: 2026,
     });
     mockAuthorizationContext.hasAnyGlobalRole.mockResolvedValue(false);
+    mockAuthorizationContext.canManageClub.mockResolvedValue(true);
     mockCoordinationService.getEffectiveCoordinatorSectionIds.mockResolvedValue(
       [],
     );
@@ -743,6 +745,46 @@ describe('ClassProgressScopeService', () => {
         ).not.toHaveBeenCalled();
       },
     );
+
+    it('limits admin / assistant-admin to clubs inside their territory', async () => {
+      mockAuthorizationContext.hasAnyGlobalRole.mockImplementation(
+        (_userId: string, roles: string[]) =>
+          Promise.resolve(roles.includes('admin')),
+      );
+      mockAuthorizationContext.canManageClub.mockResolvedValue(false);
+      mockPrisma.club_role_assignments.findFirst.mockResolvedValue(null);
+      mockPrisma.class_counselor_assignments.findMany.mockResolvedValue([]);
+
+      await expect(
+        service.getProgressScope({
+          actorUserId: 'a',
+          clubId: 99,
+          sectionId: 10,
+        }),
+      ).resolves.toMatchObject({ access_level: 'assigned', classes: [] });
+      expect(mockAuthorizationContext.canManageClub).toHaveBeenCalledWith(
+        'a',
+        99,
+      );
+    });
+
+    it('keeps super-admin national without a territory check', async () => {
+      mockAuthorizationContext.hasAnyGlobalRole.mockImplementation(
+        (_userId: string, roles: string[]) =>
+          Promise.resolve(roles.includes('super-admin')),
+      );
+      mockAuthorizationContext.canManageClub.mockResolvedValue(false);
+      mockPrisma.classes.findMany.mockResolvedValue([]);
+
+      await expect(
+        service.getProgressScope({
+          actorUserId: 'a',
+          clubId: 99,
+          sectionId: 10,
+        }),
+      ).resolves.toMatchObject({ access_level: 'section' });
+      expect(mockAuthorizationContext.canManageClub).not.toHaveBeenCalled();
+    });
 
     it('asks for the three coordinator roles', async () => {
       mockPrisma.club_role_assignments.findFirst.mockResolvedValue(null);

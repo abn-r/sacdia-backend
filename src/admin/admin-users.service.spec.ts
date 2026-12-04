@@ -18,6 +18,14 @@ import { PrismaService } from '../prisma/prisma.service';
 import { AdminListUsersQueryDto, CreateAdminUserDto } from './dto';
 import { AdminUsersService } from './admin-users.service';
 import { roleHolderAssignmentWhere } from '../rbac/role-holder-assignment';
+import { activePastorDistrictIds } from '../investiture-requests/investiture-pastor-eligibility';
+
+jest.mock('../investiture-requests/investiture-pastor-eligibility', () => ({
+  ...jest.requireActual(
+    '../investiture-requests/investiture-pastor-eligibility',
+  ),
+  activePastorDistrictIds: jest.fn(),
+}));
 
 describe('AdminUsersService', () => {
   let service: AdminUsersService;
@@ -79,6 +87,9 @@ describe('AdminUsersService', () => {
       findUnique: jest.fn(),
     },
     linked_devices: {
+      findMany: jest.fn(),
+    },
+    club_sections: {
       findMany: jest.fn(),
     },
     $transaction: jest.fn(),
@@ -785,6 +796,45 @@ describe('AdminUsersService', () => {
           },
         }),
       );
+    });
+
+    it('scopes a pastor to the sections of the clubs of their districts, not their local field', async () => {
+      mockAuthorizationContextService.resolveUserAuthorization.mockResolvedValue(
+        buildResolvedAuthorization({ roles: ['pastor'], localFieldId: 11 }),
+      );
+      jest.mocked(activePastorDistrictIds).mockResolvedValueOnce([9]);
+      mockPrismaService.club_sections.findMany.mockResolvedValueOnce([
+        { club_section_id: 30 },
+        { club_section_id: 31 },
+      ]);
+      mockPrismaService.users.findMany.mockResolvedValue([]);
+      mockPrismaService.users.count.mockResolvedValue(0);
+
+      const result = await service.listUsers('actor-pastor', buildListQuery());
+
+      expect(mockPrismaService.club_sections.findMany).toHaveBeenCalledWith({
+        where: { clubs: { districlub_type_id: { in: [9] } } },
+        select: { club_section_id: true },
+      });
+      expect(result.meta.scope).toEqual(
+        expect.objectContaining({
+          type: 'SECTIONS',
+          local_field_id: null,
+          club_section_ids: [30, 31],
+        }),
+      );
+    });
+
+    it('rejects a pastor who serves no district even with a local field', async () => {
+      mockAuthorizationContextService.resolveUserAuthorization.mockResolvedValue(
+        buildResolvedAuthorization({ roles: ['pastor'], localFieldId: 11 }),
+      );
+      jest.mocked(activePastorDistrictIds).mockResolvedValueOnce([]);
+
+      await expect(
+        service.listUsers('actor-pastor', buildListQuery()),
+      ).rejects.toMatchObject({ code: ErrorCode.ADMIN_USER_SCOPE_MISSING });
+      expect(mockPrismaService.club_sections.findMany).not.toHaveBeenCalled();
     });
 
     it('should reject coordinator without assignments even if local_field_id exists', async () => {

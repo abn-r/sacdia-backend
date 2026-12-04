@@ -1,4 +1,6 @@
 import { Test, TestingModule } from '@nestjs/testing';
+import { EXACT_GLOBAL_ROLES_KEY } from '../../common/decorators/global-roles.decorator';
+import { GlobalRole } from '../../common/authorization/roles';
 import { RankingWeightsController } from '../ranking-weights.controller';
 import { RankingWeightsService } from '../ranking-weights.service';
 
@@ -26,6 +28,8 @@ describe('RankingWeightsController', () => {
       .overrideGuard(require('../../common/guards').JwtAuthGuard)
       .useValue({ canActivate: () => true })
       .overrideGuard(require('../../common/guards').PermissionsGuard)
+      .useValue({ canActivate: () => true })
+      .overrideGuard(require('../../common/guards').GlobalRolesGuard)
       .useValue({ canActivate: () => true })
       .compile();
 
@@ -89,5 +93,26 @@ describe('RankingWeightsController', () => {
 
     await expect(controller.delete('uuid-2')).resolves.toBe(deleted);
     expect(serviceMock.delete).toHaveBeenCalledWith('uuid-2');
+  });
+
+  // ── role gate ────────────────────────────────────────────────────────────────
+
+  it('limits national weight writes to platform admins', () => {
+    for (const method of ['create', 'update', 'delete'] as const) {
+      expect(
+        Reflect.getMetadata(
+          EXACT_GLOBAL_ROLES_KEY,
+          RankingWeightsController.prototype[method],
+        ),
+      ).toEqual([GlobalRole.ADMIN, GlobalRole.ASSISTANT_ADMIN]);
+    }
+    for (const method of ['list', 'getById'] as const) {
+      expect(
+        Reflect.getMetadata(
+          EXACT_GLOBAL_ROLES_KEY,
+          RankingWeightsController.prototype[method],
+        ),
+      ).toBeUndefined();
+    }
   });
 });

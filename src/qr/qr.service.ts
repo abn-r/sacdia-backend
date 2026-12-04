@@ -493,7 +493,10 @@ export class QrService {
         },
         activity_instances: {
           where: { active: true },
-          select: { club_section_id: true },
+          select: {
+            club_section_id: true,
+            club_sections: { select: { main_club_id: true } },
+          },
         },
       },
     });
@@ -568,8 +571,14 @@ export class QrService {
     activity: {
       is_joint: boolean;
       club_section_id: number | null;
-      club_sections: { club_section_id: number } | null;
-      activity_instances: { club_section_id: number | null }[];
+      club_sections: {
+        club_section_id: number;
+        main_club_id?: number | null;
+      } | null;
+      activity_instances: {
+        club_section_id: number | null;
+        club_sections?: { main_club_id: number | null } | null;
+      }[];
     },
   ): Promise<void> {
     if (
@@ -577,7 +586,30 @@ export class QrService {
         ...ADMIN_SCOPE_ROLES,
       ])
     ) {
-      return;
+      // Super-admin is national. Admin / assistant-admin are territorial: they
+      // manage the activity only when one of its clubs sits inside their
+      // anchor; otherwise they fall through to the coordinator / club checks.
+      if (
+        await this.authorizationContext.hasAnyGlobalRole(callerUserId, [
+          GlobalRole.SUPER_ADMIN,
+        ])
+      ) {
+        return;
+      }
+      const clubIds = new Set<number>();
+      const ownClubId = activity.club_sections?.main_club_id;
+      if (typeof ownClubId === 'number') clubIds.add(ownClubId);
+      for (const inst of activity.activity_instances) {
+        const clubId = inst.club_sections?.main_club_id;
+        if (typeof clubId === 'number') clubIds.add(clubId);
+      }
+      for (const clubId of clubIds) {
+        if (
+          await this.authorizationContext.canManageClub(callerUserId, clubId)
+        ) {
+          return;
+        }
+      }
     }
 
     const allowedSections = new Set<number>();

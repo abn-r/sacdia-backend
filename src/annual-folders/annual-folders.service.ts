@@ -120,7 +120,7 @@ export class AnnualFoldersService {
    * Ownership (union or local_field) must be provided. The combination of
    * club_type_id + ecclesiastical_year_id + owner must be unique per owner tier.
    */
-  async createTemplate(dto: CreateTemplateDto) {
+  async createTemplate(dto: CreateTemplateDto, actorUserId?: string) {
     // NOTE: uniqueness is now enforced per-owner-tier via partial unique indexes
     // (see migration 20260415100000_folder_templates_polymorphic_owner).
     // Duplicate violations are raised by the DB constraint.
@@ -131,6 +131,10 @@ export class AnnualFoldersService {
     if (hasUnionOwner === hasLocalFieldOwner) {
       throw new AppBadRequestException(ErrorCode.ANNUAL_FOLDER_OWNER_REQUIRED);
     }
+    await this.assertTemplateOwnerInTerritory(actorUserId, {
+      unionId: dto.owner_union_id,
+      localFieldId: dto.owner_local_field_id,
+    });
 
     // Validate that club_type and ecclesiastical_year exist
     const [clubType, year] = await Promise.all([
@@ -217,7 +221,11 @@ export class AnnualFoldersService {
   /**
    * Update template metadata without touching section definitions.
    */
-  async updateTemplate(templateId: string, dto: UpdateTemplateDto) {
+  async updateTemplate(
+    templateId: string,
+    dto: UpdateTemplateDto,
+    actorUserId?: string,
+  ) {
     const template = await this.prisma.folder_templates.findUnique({
       where: { folder_template_id: templateId },
     });
@@ -259,6 +267,20 @@ export class AnnualFoldersService {
 
     if ((nextOwnerUnionId != null) === (nextOwnerLocalFieldId != null)) {
       throw new AppBadRequestException(ErrorCode.ANNUAL_FOLDER_OWNER_REQUIRED);
+    }
+    // The current owner must be the actor's, and so must a new one.
+    await this.assertTemplateOwnerInTerritory(actorUserId, {
+      unionId: template.owner_union_id,
+      localFieldId: template.owner_local_field_id,
+    });
+    if (
+      nextOwnerUnionId !== template.owner_union_id ||
+      nextOwnerLocalFieldId !== template.owner_local_field_id
+    ) {
+      await this.assertTemplateOwnerInTerritory(actorUserId, {
+        unionId: nextOwnerUnionId,
+        localFieldId: nextOwnerLocalFieldId,
+      });
     }
 
     if (dto.club_type_id !== undefined) {
@@ -362,7 +384,11 @@ export class AnnualFoldersService {
    * published/archived template for a later ecclesiastical year without editing
    * history.
    */
-  async copyTemplate(templateId: string, dto: CopyTemplateDto) {
+  async copyTemplate(
+    templateId: string,
+    dto: CopyTemplateDto,
+    actorUserId?: string,
+  ) {
     const source = await this.prisma.folder_templates.findUnique({
       where: { folder_template_id: templateId },
       include: {
@@ -389,6 +415,11 @@ export class AnnualFoldersService {
     if ((targetOwnerUnionId != null) === (targetOwnerLocalFieldId != null)) {
       throw new AppBadRequestException(ErrorCode.ANNUAL_FOLDER_OWNER_REQUIRED);
     }
+    // Any template may be copied; the new draft must belong to the actor.
+    await this.assertTemplateOwnerInTerritory(actorUserId, {
+      unionId: targetOwnerUnionId,
+      localFieldId: targetOwnerLocalFieldId,
+    });
 
     const targetClubTypeId = dto.club_type_id ?? source.club_type_id;
     const targetYearId =
@@ -448,7 +479,7 @@ export class AnnualFoldersService {
    * Delete a template only while it is still a draft and has not generated
    * annual folders.
    */
-  async removeTemplate(templateId: string) {
+  async removeTemplate(templateId: string, actorUserId?: string) {
     const template = await this.prisma.folder_templates.findUnique({
       where: { folder_template_id: templateId },
       include: {
@@ -463,6 +494,10 @@ export class AnnualFoldersService {
       );
     }
 
+    await this.assertTemplateOwnerInTerritory(actorUserId, {
+      unionId: template.owner_union_id,
+      localFieldId: template.owner_local_field_id,
+    });
     this.assertTemplateDraft(template);
 
     if (template._count.annual_folders > 0) {
@@ -481,7 +516,11 @@ export class AnnualFoldersService {
   /**
    * Add a section to an existing template.
    */
-  async addTemplateSection(templateId: string, dto: CreateTemplateSectionDto) {
+  async addTemplateSection(
+    templateId: string,
+    dto: CreateTemplateSectionDto,
+    actorUserId?: string,
+  ) {
     const template = await this.prisma.folder_templates.findUnique({
       where: { folder_template_id: templateId },
     });
@@ -493,6 +532,10 @@ export class AnnualFoldersService {
       );
     }
 
+    await this.assertTemplateOwnerInTerritory(actorUserId, {
+      unionId: template.owner_union_id,
+      localFieldId: template.owner_local_field_id,
+    });
     this.assertTemplateDraft(template);
 
     return this.prisma.$transaction(async (tx) => {
@@ -522,6 +565,7 @@ export class AnnualFoldersService {
   async updateTemplateSection(
     sectionId: string,
     dto: UpdateTemplateSectionDto,
+    actorUserId?: string,
   ) {
     const section = await this.prisma.folder_template_sections.findUnique({
       where: { section_id: sectionId },
@@ -535,6 +579,10 @@ export class AnnualFoldersService {
       );
     }
 
+    await this.assertTemplateOwnerInTerritory(actorUserId, {
+      unionId: section.folder_template.owner_union_id,
+      localFieldId: section.folder_template.owner_local_field_id,
+    });
     this.assertTemplateDraft(section.folder_template);
 
     return this.prisma.$transaction(async (tx) => {
@@ -568,7 +616,7 @@ export class AnnualFoldersService {
   /**
    * Remove a template section.
    */
-  async removeTemplateSection(sectionId: string) {
+  async removeTemplateSection(sectionId: string, actorUserId?: string) {
     const section = await this.prisma.folder_template_sections.findUnique({
       where: { section_id: sectionId },
       include: {
@@ -584,6 +632,10 @@ export class AnnualFoldersService {
       );
     }
 
+    await this.assertTemplateOwnerInTerritory(actorUserId, {
+      unionId: section.folder_template.owner_union_id,
+      localFieldId: section.folder_template.owner_local_field_id,
+    });
     this.assertTemplateDraft(section.folder_template);
 
     if (section._count.evidences > 0) {
@@ -1543,6 +1595,75 @@ export class AnnualFoldersService {
     });
 
     return Boolean(globalGrant);
+  }
+
+  /**
+   * A template is written only inside the actor's territory: a union-owned
+   * template by its union's roles (or the division above), a field-owned one
+   * also by that field's roles. Same tier rules as the admin lists; an owner
+   * that does not exist resolves to an empty hierarchy and is refused.
+   */
+  private async assertTemplateOwnerInTerritory(
+    actorUserId: string | undefined,
+    owner: { unionId?: number | null; localFieldId?: number | null },
+  ): Promise<void> {
+    if (actorUserId) {
+      const scope = await this.resolveTemplateOwnerHierarchy(owner);
+      const resolved =
+        await this.authorizationContext.resolveUserAuthorization(actorUserId);
+      if (
+        this.authorizationContext.canAccessHierarchyScope(
+          resolved,
+          scope,
+          'current-write',
+        )
+      ) {
+        return;
+      }
+    }
+
+    throw new AppForbiddenException(
+      ErrorCode.ANNUAL_FOLDER_TEMPLATE_TERRITORY_DENIED,
+    );
+  }
+
+  private async resolveTemplateOwnerHierarchy(owner: {
+    unionId?: number | null;
+    localFieldId?: number | null;
+  }): Promise<{
+    division_id: number | null;
+    union_id: number | null;
+    local_field_id: number | null;
+  }> {
+    if (owner.localFieldId != null) {
+      const localField = await this.prisma.local_fields.findUnique({
+        where: { local_field_id: owner.localFieldId },
+        select: {
+          local_field_id: true,
+          union_id: true,
+          unions: { select: { division_id: true } },
+        },
+      });
+      return {
+        division_id: localField?.unions.division_id ?? null,
+        union_id: localField?.union_id ?? null,
+        local_field_id: localField?.local_field_id ?? null,
+      };
+    }
+
+    if (owner.unionId != null) {
+      const union = await this.prisma.unions.findUnique({
+        where: { union_id: owner.unionId },
+        select: { union_id: true, division_id: true },
+      });
+      return {
+        division_id: union?.division_id ?? null,
+        union_id: union?.union_id ?? null,
+        local_field_id: null,
+      };
+    }
+
+    return { division_id: null, union_id: null, local_field_id: null };
   }
 
   private async userMatchesFolderTerritory(

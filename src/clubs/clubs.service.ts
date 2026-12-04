@@ -424,10 +424,8 @@ export class ClubsService {
       },
     });
 
-    // Build diff of changed fields (skip active=false — that's covered by remove)
     const changes: Record<string, { from: unknown; to: unknown }> = {};
     for (const key of Object.keys(dto) as (keyof UpdateClubDto)[]) {
-      if (key === 'active' && dto[key] === false) continue;
       const prev = (current as Record<string, unknown>)[key];
       const next = dto[key] as unknown;
       if (prev !== next) {
@@ -471,6 +469,32 @@ export class ClubsService {
       .catch((err: unknown) =>
         this.logger.warn(`[AuditLogs] remove hook error: ${String(err)}`),
       );
+
+    return result;
+  }
+
+  async reactivate(clubId: number) {
+    const current = await this.findOne(clubId);
+
+    const result = await this.prisma.clubs.update({
+      where: { club_id: clubId },
+      data: { active: true, modified_at: new Date() },
+    });
+
+    if (current.active !== true) {
+      void this.auditLogs
+        .recordEvent({
+          entity_type: 'club',
+          entity_id: String(clubId),
+          action: 'UPDATED',
+          club_id: clubId,
+          summary: 'Club reactivado',
+          changes: { active: { from: current.active, to: true } },
+        })
+        .catch((err: unknown) =>
+          this.logger.warn(`[AuditLogs] reactivate hook error: ${String(err)}`),
+        );
+    }
 
     return result;
   }

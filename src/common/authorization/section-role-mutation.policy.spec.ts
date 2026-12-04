@@ -5,10 +5,14 @@ const ACTOR = '11111111-1111-4111-8111-111111111111';
 const TARGET = '22222222-2222-4222-8222-222222222222';
 const SECTION = 7;
 const CLUB_LOCAL_FIELD = 5;
+const CLUB_UNION = 3;
+const CLUB_DIVISION = 2;
 
 type ActorSetup = {
   globalRoles?: string[];
   localFieldId?: number;
+  unionId?: number;
+  divisionId?: number;
   club?: Array<{
     role_name: string;
     section: number;
@@ -35,18 +39,31 @@ function setup(actor: ActorSetup) {
       },
       effective: {
         scope: {
-          global:
-            actor.localFieldId === undefined
+          global: {
+            ...(actor.localFieldId === undefined
               ? {}
-              : { local_field: { id: actor.localFieldId } },
+              : { local_field: { id: actor.localFieldId } }),
+            ...(actor.unionId === undefined
+              ? {}
+              : { union: { id: actor.unionId } }),
+            ...(actor.divisionId === undefined
+              ? {}
+              : { division: { id: actor.divisionId } }),
+          },
           club: null,
         },
       },
     },
   });
-  const findUnique = jest
-    .fn()
-    .mockResolvedValue({ clubs: { local_field_id: CLUB_LOCAL_FIELD } });
+  const findUnique = jest.fn().mockResolvedValue({
+    clubs: {
+      local_field_id: CLUB_LOCAL_FIELD,
+      local_fields: {
+        union_id: CLUB_UNION,
+        unions: { division_id: CLUB_DIVISION },
+      },
+    },
+  });
   const policy = new SectionRoleMutationPolicy(
     { resolveUserAuthorization } as never,
     { club_sections: { findUnique } } as never,
@@ -70,7 +87,18 @@ const input = (
 describe('SectionRoleMutationPolicy', () => {
   const allowed: Array<[string, ActorSetup]> = [
     ['super-admin', { globalRoles: ['super-admin'] }],
-    ['admin', { globalRoles: ['admin'] }],
+    [
+      'admin of the club union',
+      { globalRoles: ['admin'], unionId: CLUB_UNION },
+    ],
+    [
+      'admin of the club local field',
+      { globalRoles: ['admin'], localFieldId: CLUB_LOCAL_FIELD },
+    ],
+    [
+      'admin of the club division',
+      { globalRoles: ['admin'], divisionId: CLUB_DIVISION },
+    ],
     [
       'director-lf of the same local field',
       { globalRoles: ['director-lf'], localFieldId: CLUB_LOCAL_FIELD },
@@ -92,6 +120,13 @@ describe('SectionRoleMutationPolicy', () => {
 
   const denied: Array<[string, ActorSetup]> = [
     ['assistant-admin', { globalRoles: ['assistant-admin'] }],
+    ['admin without a territory', { globalRoles: ['admin'] }],
+    ['admin of another union', { globalRoles: ['admin'], unionId: 99 }],
+    [
+      'admin of another local field',
+      { globalRoles: ['admin'], localFieldId: 99 },
+    ],
+    ['admin of another division', { globalRoles: ['admin'], divisionId: 99 }],
     [
       'director-lf of another local field',
       { globalRoles: ['director-lf'], localFieldId: 99 },
@@ -184,8 +219,8 @@ describe('SectionRoleMutationPolicy', () => {
     },
   );
 
-  it('does not read the club when a global admin acts', async () => {
-    const { policy, findUnique } = setup({ globalRoles: ['admin'] });
+  it('does not read the club when a super-admin acts', async () => {
+    const { policy, findUnique } = setup({ globalRoles: ['super-admin'] });
     await policy.assertCanMutate(input());
     expect(findUnique).not.toHaveBeenCalled();
   });

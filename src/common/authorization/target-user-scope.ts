@@ -11,6 +11,7 @@ import {
   coordinatorScopeIncludesSection,
 } from './coordinator-section-scope';
 import { ActorScope } from './actor-scope';
+import { activePastorDistrictIds } from '../../investiture-requests/investiture-pastor-eligibility';
 import type { MemberTerritoryScopeService } from './member-territory-scope.service';
 import { GlobalRole } from './roles';
 
@@ -27,6 +28,7 @@ type TargetUserScopePrisma = Pick<
   | 'coordinator_assignments'
   | 'club_sections'
   | 'coordination_zone_districts'
+  | 'district_investiture_pastors'
 >;
 
 /**
@@ -38,7 +40,8 @@ type TargetUserScopePrisma = Pick<
  * - super-admin: anyone.
  * - admin / lf / union / dia: members of their territory (own user row or an
  *   effective club role there), via `usersWhereForActor`.
- * - pastor: the local field of their global scope.
+ * - pastor: members of the clubs of the districts they serve, while they can
+ *   authorize (the same rule as club detail and investiture requests).
  * - coordinators: members of the sections their assignments cover.
  * Anything else, or a territorial role without territory: no.
  */
@@ -82,6 +85,13 @@ export async function isTargetUserInActorScope(
     }
   }
 
+  if (
+    ActorScope.from(resolved).hasRole(GlobalRole.PASTOR) &&
+    (await isMemberOfPastorDistricts(deps.prisma, actorUserId, targetUserId))
+  ) {
+    return true;
+  }
+
   const isCoordinator =
     coordinatorRolePermissions(resolved.authorization.grants.global_roles)
       .size > 0;
@@ -111,23 +121,36 @@ export async function isTargetUserInActorScope(
 }
 
 /**
- * The actor's territory for a target check. Pastors carry no territorial
- * role, so their global local field stands in (AdminUsersService does the
- * same). `null` = no territory path.
+ * Whether the target holds an active club assignment in a club of the
+ * districts the pastor serves. Pastors carry no territorial role and their
+ * scope is their districts, not their home local field.
  */
+async function isMemberOfPastorDistricts(
+  prisma: TargetUserScopePrisma,
+  actorUserId: string,
+  targetUserId: string,
+): Promise<boolean> {
+  const districtIds = await activePastorDistrictIds(prisma, actorUserId);
+  if (districtIds.length === 0) {
+    return false;
+  }
+  const inDistricts = await prisma.club_role_assignments.count({
+    where: {
+      user_id: targetUserId,
+      ...ACTIVE_ASSIGNMENT,
+      club_sections: { clubs: { districlub_type_id: { in: districtIds } } },
+    },
+  });
+  return inDistricts > 0;
+}
+
+/** The actor's territorial tier for a target check. `null` = none. */
 function territoryForTarget(
   resolved: ResolvedAuthorizationProfile,
 ): ActorTerritoryScope | null {
   const scope = resolveActorTerritoryScope(resolved);
   if (scope.level !== 'open' && scope.level !== 'unconfigured') {
     return scope;
-  }
-
-  const actor = ActorScope.from(resolved);
-  const isPastor = actor.hasRole(GlobalRole.PASTOR);
-  const { localFieldId } = actor.territory;
-  if (isPastor && localFieldId) {
-    return { level: 'local_field', localFieldId };
   }
   return null;
 }

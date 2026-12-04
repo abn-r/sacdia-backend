@@ -8,8 +8,12 @@ import {
 } from '../common/errors/app.exception';
 import { ErrorCode } from '../common/errors/error-codes';
 import {
+  clubsWhereForActor,
+  hasTerritorialRecorte,
   LOCAL_FIELD_ROLES,
+  resolveActorTerritoryScope,
   toTerritoryId,
+  type ActorTerritoryScope,
 } from '../common/authorization/actor-territory-scope';
 import {
   activeCoordinatorAssignmentWhere,
@@ -467,8 +471,22 @@ export class CoordinationService {
     return sections.map((section) => section.club_section_id);
   }
 
+  async getSectionIdsForTerritory(
+    territory: ActorTerritoryScope,
+  ): Promise<number[]> {
+    const sections = await this.prisma.club_sections.findMany({
+      where: {
+        active: true,
+        clubs: { is: { active: true, ...clubsWhereForActor(territory) } },
+      },
+      select: { club_section_id: true },
+    });
+    return sections.map((section) => section.club_section_id);
+  }
+
   /**
-   * Admin → no filter (undefined). Local-field directors → sections of their
+   * Super-admin → no filter (undefined). Admin / assistant-admin → sections
+   * of their anchor territory (403 without one). Local-field directors → sections of their
    * campo. Coordinators → assigned sections. Anyone else → 403.
    */
   async resolveCoordinatorLikeSectionScope(
@@ -482,12 +500,21 @@ export class CoordinationService {
       ),
     );
 
+    if (roleNames.has(GlobalRole.SUPER_ADMIN)) {
+      return undefined;
+    }
+
+    // Admin / assistant-admin are territorial: sections of the clubs inside
+    // their anchor (union, local field or division). No anchor, no reach.
     if (
       roleNames.has(GlobalRole.ADMIN) ||
-      roleNames.has(GlobalRole.ASSISTANT_ADMIN) ||
-      roleNames.has(GlobalRole.SUPER_ADMIN)
+      roleNames.has(GlobalRole.ASSISTANT_ADMIN)
     ) {
-      return undefined;
+      const territory = resolveActorTerritoryScope(resolved);
+      if (!hasTerritorialRecorte(territory)) {
+        throw new AppForbiddenException(ErrorCode.ADMIN_USER_SCOPE_MISSING);
+      }
+      return this.getSectionIdsForTerritory(territory);
     }
 
     if ([...LOCAL_FIELD_ROLES].some((role) => roleNames.has(role))) {

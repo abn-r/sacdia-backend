@@ -242,12 +242,12 @@ describe('AdminCertificateBulkImportsService', () => {
 
   it('does not reject an institutional class from the general inbox', async () => {
     prisma.users.findUnique.mockResolvedValue({
-      local_field_id: null,
+      local_field_id: 7,
       users_roles: [{ roles: { role_name: 'admin' } }],
     });
     prisma.certificate_bulk_import_batches.findFirst.mockResolvedValue({
       batch_id: 'batch-1',
-      local_field_id: null,
+      local_field_id: 7,
     });
     prisma.certificate_bulk_import_items.findFirst.mockResolvedValue({
       item_id: 'item-gm',

@@ -2731,7 +2731,6 @@ describe('AuthService', () => {
           'club.staff_mode',
           'club_roles.assign_section',
           'club_sections.create_active',
-          'clubs.deactivate_active',
           'clubs.manage_active',
           'investiture.board',
           'scoring_categories.manage',

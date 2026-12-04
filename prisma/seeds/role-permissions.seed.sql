@@ -509,9 +509,6 @@ WHERE r.role_name = 'secretary'
     'club_instances:update',
     -- Camporees (view only; enrollment belongs to territorial organizers)
     'camporees:read',
-    -- Camporees management (Sprint D)
-    'camporees:create',
-    'camporees:update',
     -- Inventory management (CRUD for club inventory items)
     'inventory:read',
     'inventory:create',
@@ -648,9 +645,6 @@ WHERE r.role_name = 'treasurer'
     'insurance:update',
     -- Camporees (view only; enrollment belongs to territorial organizers)
     'camporees:read',
-    -- Camporees management (Sprint D)
-    'camporees:create',
-    'camporees:update',
 
     -- Requests (own domain)
     'requests:read',
@@ -778,9 +772,6 @@ WHERE r.role_name = 'secretary-treasurer'
     'club_instances:update',
     -- Camporees
     'camporees:read',
-    -- Camporees management (Sprint D)
-    'camporees:create',
-    'camporees:update',
     -- Inventory management
     'inventory:read',
     'inventory:create',
@@ -922,9 +913,6 @@ WHERE r.role_name = 'deputy-director'
     'reports:write',
     'club_instances:read',
     'camporees:read',
-    -- Camporees management (Sprint D)
-    'camporees:create',
-    'camporees:update',
     -- Investiture validation (accept/reject from counselors)
     -- Activity management
     'activities:create',
@@ -1066,10 +1054,6 @@ WHERE r.role_name = 'director'
     -- Camporees
     'camporees:read',
     'camporees:register_active_section',
-    -- Camporees management (Sprint D)
-    'camporees:create',
-    'camporees:update',
-    'camporees:delete',
     -- Inventory management
     'inventory:read',
     'inventory:create',
@@ -1588,13 +1572,11 @@ WHERE r.role_name = 'pastor'
     'user_honors:read',
     'evidence_folders:read',
 
-    -- Reports (read + download)
+    -- Reports (read + download). Never reports:submit or reports:write:
+    -- every monthly report mutation needs a club scope the pastor does not
+    -- hold, so those grants only ever answered 403.
     'reports:read',
     'reports:download',
-    -- Draft, edit, generate and submit monthly reports (split from reports:read)
-    'reports:submit',
-    -- Re-render the stored monthly PDF from its frozen snapshot
-    'reports:write',
 
     -- Catalogs (read only)
     'catalogs:read',
@@ -1853,6 +1835,23 @@ WHERE r.role_name IN ('secretary', 'secretary-treasurer', 'deputy-director', 'di
   AND r.active = true
   AND p.active = true
   AND p.permission_name = 'clubs:update'
+ON CONFLICT (role_id, permission_id) DO NOTHING;
+
+-- ============================
+-- clubs:delete — desactivar y reactivar clubes del campo local
+-- ============================
+-- DELETE /clubs/:clubId y POST /clubs/:clubId/reactivate. Va aquí, después de
+-- las copias de assistant-lf, para que unión y división no lo hereden.
+-- super-admin ya lo tiene; admin y assistant-admin no reciben ningún *:delete.
+INSERT INTO role_permissions (role_permission_id, role_id, permission_id)
+SELECT gen_random_uuid(), r.role_id, p.permission_id
+FROM roles r
+CROSS JOIN permissions p
+WHERE r.role_name IN ('director-lf', 'assistant-lf')
+  AND r.role_category = 'GLOBAL'
+  AND r.active = true
+  AND p.active = true
+  AND p.permission_name = 'clubs:delete'
 ON CONFLICT (role_id, permission_id) DO NOTHING;
 
 -- ============================

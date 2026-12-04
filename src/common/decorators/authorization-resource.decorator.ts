@@ -52,7 +52,7 @@ export type AuthorizationTenantBindingKind =
  *
  * `union_camporee_participant` (union camporee id): same predicate as the
  * `union_camporee` resource policy (`validateUnionCamporeeScope`): owner union
- * hierarchy, legacy country fallback, participating local field with an
+ * hierarchy, participating local field with an
  * active `union_camporee_local_fields` row, or a club actor whose active local
  * field participates. The `union_camporee` bind kind stays owner-only.
  *
@@ -91,6 +91,14 @@ export type AuthorizationResourceMetadata = {
    * drafting/submission...): coordinators review, they do not run clubs.
    */
   coordinatorSections?: boolean;
+  /**
+   * Opt-in, per route; honored for `club` resources only (read-only club
+   * detail). When the generic and coordinator checks refuse, a GLOBAL pastor
+   * passes if the club belongs to a district they serve
+   * (`district_investiture_pastors`) while they can authorize. Never set it on
+   * routes that write or that return members, health or contact data.
+   */
+  pastorDistrict?: boolean;
   bind?: AuthorizationTenantBinding[];
 };
 

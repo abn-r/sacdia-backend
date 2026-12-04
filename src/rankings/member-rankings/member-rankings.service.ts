@@ -30,6 +30,7 @@ import {
   RANKING_CLUB_TERRITORY_SELECT,
   type RankingClubTerritory,
   clubInRankingTerritory,
+  hasNationalRankingRead,
   rankingTerritoryClubWhere,
   resolveRankingTerritory,
 } from '../ranking-territory-scope';
@@ -395,7 +396,7 @@ export class MemberRankingsService {
     };
 
     // Global access — no restriction on who/where
-    if (perms.includes('member_rankings:read_global')) {
+    if (hasNationalRankingRead(profile, 'member_rankings:read_global')) {
       return {
         ...yearFilter,
         ...(clubId !== undefined ? { club_id: clubId } : {}),
@@ -517,7 +518,7 @@ export class MemberRankingsService {
   ): void {
     const perms = profile.authorization.effective.permissions;
 
-    if (perms.includes('member_rankings:read_global')) return;
+    if (hasNationalRankingRead(profile, 'member_rankings:read_global')) return;
 
     const territory = resolveRankingTerritory(
       profile,

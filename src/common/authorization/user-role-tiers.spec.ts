@@ -1,5 +1,8 @@
 import { GlobalRole } from './roles';
-import { accountManageableRoles } from './user-role-tiers';
+import {
+  accountManageableRoles,
+  resolveAllowedTargetRoles,
+} from './user-role-tiers';
 
 describe('accountManageableRoles', () => {
   it('lets admin manage everything below admin, never admin peers or super-admin', () => {
@@ -31,5 +34,16 @@ describe('accountManageableRoles', () => {
     expect(lf.has(GlobalRole.ASSISTANT_LF)).toBe(false);
     expect(lf.has(GlobalRole.DIRECTOR_UNION)).toBe(false);
     expect(accountManageableRoles([GlobalRole.COORDINATOR]).size).toBe(0);
+  });
+});
+
+describe('resolveAllowedTargetRoles', () => {
+  it('lets assistant-admin create what admin creates (decision 2026-11-05), never admin', () => {
+    const fromAssistant = resolveAllowedTargetRoles(['assistant-admin']);
+
+    expect(fromAssistant).toEqual(resolveAllowedTargetRoles(['admin']));
+    expect(fromAssistant).toContain('director-dia');
+    expect(fromAssistant).not.toContain('admin');
+    expect(fromAssistant).not.toContain('assistant-admin');
   });
 });

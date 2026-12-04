@@ -17,9 +17,15 @@ import {
   ApiResponse,
   ApiTags,
 } from '@nestjs/swagger';
-import { JwtAuthGuard, PermissionsGuard } from '../common/guards';
+import {
+  GlobalRolesGuard,
+  JwtAuthGuard,
+  PermissionsGuard,
+} from '../common/guards';
+import { GlobalRole } from '../common/authorization/roles';
 import {
   AuthorizationResource,
+  ExactGlobalRoles,
   RequirePermissions,
 } from '../common/decorators';
 import { RankingWeightsService } from './ranking-weights.service';
@@ -28,7 +34,7 @@ import { UpdateRankingWeightsDto } from './dto/update-ranking-weights.dto';
 
 @ApiTags('Ranking Weights')
 @ApiBearerAuth()
-@UseGuards(JwtAuthGuard, PermissionsGuard)
+@UseGuards(JwtAuthGuard, PermissionsGuard, GlobalRolesGuard)
 @AuthorizationResource({ type: 'global' })
 @Controller('ranking-weights')
 export class RankingWeightsController {
@@ -70,6 +76,7 @@ export class RankingWeightsController {
 
   @Post()
   @RequirePermissions('ranking_weights:write')
+  @ExactGlobalRoles(GlobalRole.ADMIN, GlobalRole.ASSISTANT_ADMIN)
   @ApiOperation({
     summary: 'Create a club-type ranking weight override',
     description:
@@ -95,6 +102,7 @@ export class RankingWeightsController {
 
   @Patch(':id')
   @RequirePermissions('ranking_weights:write')
+  @ExactGlobalRoles(GlobalRole.ADMIN, GlobalRole.ASSISTANT_ADMIN)
   @ApiOperation({
     summary: 'Partially update a ranking weight config',
     description:
@@ -118,6 +126,7 @@ export class RankingWeightsController {
 
   @Delete(':id')
   @RequirePermissions('ranking_weights:write')
+  @ExactGlobalRoles(GlobalRole.ADMIN, GlobalRole.ASSISTANT_ADMIN)
   @ApiOperation({
     summary: 'Delete a ranking weight override',
     description:

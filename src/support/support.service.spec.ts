@@ -1,4 +1,7 @@
-import { memberInLocalFieldWhere } from '../common/authorization/actor-territory-scope';
+import {
+  memberInLocalFieldWhere,
+  memberInUnionWhere,
+} from '../common/authorization/actor-territory-scope';
 import { effectiveAssignmentAt } from '../common/testing/effective-assignment.testing';
 import { SupportService } from './support.service';
 
@@ -12,7 +15,7 @@ describe('SupportService.listReports search escaping', () => {
   const authorizationContext = {
     resolveUserAuthorization: jest.fn().mockResolvedValue({
       authorization: {
-        grants: { global_roles: [{ role_name: 'admin' }] },
+        grants: { global_roles: [{ role_name: 'super-admin' }] },
         effective: { scope: { global: {} } },
       },
     }),
@@ -86,5 +89,49 @@ describe('SupportService.listReports local field scope', () => {
     expect(JSON.stringify(findMany.mock.calls[0][0].where)).toContain(
       JSON.stringify({ user: memberInLocalFieldWhere(7, EFFECTIVE) }),
     );
+  });
+});
+
+describe('SupportService.listReports admin territory', () => {
+  const EFFECTIVE = effectiveAssignmentAt(new Date('2026-10-28T12:00:00.000Z'));
+  const build = (role: string, global: Record<string, unknown>) => {
+    const findMany = jest.fn().mockResolvedValue([]);
+    const prisma = {
+      support_reports: { findMany, count: jest.fn().mockResolvedValue(0) },
+      $transaction: jest.fn((ops: Promise<unknown>[]) => Promise.all(ops)),
+    };
+    const authorizationContext = {
+      resolveUserAuthorization: jest.fn().mockResolvedValue({
+        authorization: {
+          grants: { global_roles: [{ role_name: role }] },
+          effective: { scope: { global } },
+        },
+      }),
+    };
+    const memberScope = {
+      effectiveAssignmentForScope: jest.fn(async () => EFFECTIVE),
+    };
+    const service = new SupportService(
+      prisma as never,
+      authorizationContext as never,
+      {} as never,
+      memberScope as never,
+    );
+    return { service, findMany };
+  };
+
+  it('limits an admin anchored to a union to reporters of that union', async () => {
+    const { service, findMany } = build('admin', { union: { id: 4 } });
+    await service.listReports('actor', {});
+    expect(JSON.stringify(findMany.mock.calls[0][0].where)).toContain(
+      JSON.stringify({ user: memberInUnionWhere(4, EFFECTIVE) }),
+    );
+  });
+
+  it('gives an admin without territory no reach', async () => {
+    const { service } = build('admin', {});
+    await expect(service.listReports('actor', {})).rejects.toMatchObject({
+      code: 'ADMIN_USER_SCOPE_MISSING',
+    });
   });
 });

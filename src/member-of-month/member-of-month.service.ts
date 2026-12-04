@@ -14,6 +14,10 @@ import { AchievementsService } from '../achievements/achievements.service';
 import { getScoringWeekRangeForMonth } from '../common/clock/scoring-week';
 import { ACHIEVEMENT_EVENTS } from '../achievements/events/achievement-events';
 import { GlobalRole, ClubRole } from '../common/authorization/roles';
+import {
+  clubsWhereForActor,
+  resolveActorTerritoryScope,
+} from '../common/authorization/actor-territory-scope';
 
 const COORDINATOR_ROLES = new Set([
   GlobalRole.COORDINATOR,
@@ -196,9 +200,22 @@ export class MemberOfMonthService {
     );
     const isAdmin =
       globalRoles.has(GlobalRole.ADMIN) ||
+      globalRoles.has(GlobalRole.ASSISTANT_ADMIN) ||
       globalRoles.has(GlobalRole.SUPER_ADMIN);
     const isCoordinator =
       !isAdmin && [...COORDINATOR_ROLES].some((role) => globalRoles.has(role));
+
+    // Everyone but super-admin and coordinators lists inside their territory:
+    // admin / assistant-admin their anchor; local field, union and division
+    // roles their tier. A `local_field_id` / `club_id` filter only narrows it.
+    let territoryClubsWhere: Prisma.clubsWhereInput | undefined;
+    if (!globalRoles.has(GlobalRole.SUPER_ADMIN) && !isCoordinator) {
+      const territory = resolveActorTerritoryScope(resolved);
+      if (territory.level === 'open') {
+        throw new AppForbiddenException(ErrorCode.ADMIN_USER_SCOPE_MISSING);
+      }
+      territoryClubsWhere = clubsWhereForActor(territory);
+    }
 
     let coordinatorSectionIds: number[] | undefined;
     if (isCoordinator) {
@@ -211,14 +228,9 @@ export class MemberOfMonthService {
       }
     }
 
-    const userLocalFieldId = resolved.authorization.effective.scope.global
-      .local_field?.id as number | undefined;
-
     const scopedLocalFieldId: number | undefined = isCoordinator
       ? undefined
-      : isAdmin
-        ? filters.localFieldId
-        : userLocalFieldId;
+      : filters.localFieldId;
 
     const page = Math.max(1, filters.page ?? 1);
     const limit = Math.min(Math.max(1, filters.limit ?? 20), 100);
@@ -268,6 +280,7 @@ export class MemberOfMonthService {
           ...(scopedLocalFieldId !== undefined && {
             local_field_id: scopedLocalFieldId,
           }),
+          ...(territoryClubsWhere && { AND: [territoryClubsWhere] }),
         },
       },
     };

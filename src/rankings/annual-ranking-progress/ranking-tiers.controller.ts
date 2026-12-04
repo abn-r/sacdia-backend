@@ -8,15 +8,21 @@ import {
 } from '@nestjs/swagger';
 import {
   AuthorizationResource,
+  ExactGlobalRoles,
   RequirePermissions,
 } from '../../common/decorators';
-import { JwtAuthGuard, PermissionsGuard } from '../../common/guards';
+import {
+  GlobalRolesGuard,
+  JwtAuthGuard,
+  PermissionsGuard,
+} from '../../common/guards';
+import { GlobalRole } from '../../common/authorization/roles';
 import { RankingTiersService } from './ranking-tiers.service';
 import { UpdateRankingTierDto } from './dto/update-ranking-tier.dto';
 
 @ApiTags('Ranking Tiers')
 @ApiBearerAuth()
-@UseGuards(JwtAuthGuard, PermissionsGuard)
+@UseGuards(JwtAuthGuard, PermissionsGuard, GlobalRolesGuard)
 @AuthorizationResource({ type: 'global' })
 @Controller('ranking-tiers')
 export class RankingTiersController {
@@ -33,6 +39,7 @@ export class RankingTiersController {
 
   @Patch(':id')
   @RequirePermissions('ranking_weights:write')
+  @ExactGlobalRoles(GlobalRole.ADMIN, GlobalRole.ASSISTANT_ADMIN)
   @ApiOperation({ summary: 'Update a ranking recognition tier' })
   @ApiResponse({ status: 200, description: 'Ranking tier updated' })
   async update(

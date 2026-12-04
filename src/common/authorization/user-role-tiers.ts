@@ -9,8 +9,9 @@ import { GlobalRole } from './roles';
  *
  * Hierarchy rule:
  *   - super-admin → can create any role, including admin
- *   - admin → can create everything BELOW admin (NOT admin itself; only
- *     super-admin assigns admin); admin assigns director-dia
+ *   - admin / assistant-admin → can create everything BELOW admin (NOT admin
+ *     itself; only super-admin assigns admin); they assign director-dia.
+ *     assistant-admin manages users like admin (decision 2026-11-05)
  *   - director-dia / assistant-dia → assigns UNION roles + below (NOT DIA roles)
  *   - director-union / assistant-union → assigns LF roles + below (NOT UNION roles)
  *   - director-lf / assistant-lf → assigns base roles only (NOT LF roles).
@@ -64,8 +65,8 @@ export const ROLE_HIERARCHY: readonly RoleTier[] = [
     ],
   },
   {
-    // admin assigns down to director-dia, but NOT admin itself
-    actorRoles: [GlobalRole.ADMIN],
+    // admin and assistant-admin assign down to director-dia, but NOT admin
+    actorRoles: [GlobalRole.ADMIN, GlobalRole.ASSISTANT_ADMIN],
     allowedTargetRoles: [
       ...BASE_T5_ROLES,
       ...LF_TIER_ROLES,
@@ -114,19 +115,16 @@ export function resolveAllowedTargetRoles(
 
 /**
  * Target roles whose ACCOUNT an actor may manage (resend the invitation, set
- * the password, reset MFA): the creation tiers above, with two additions.
- *  - `assistant-admin` acts as `admin` (alias accepted everywhere on
- *    2026-11-05, and assistant-admin manages users), so it reaches what admin
- *    reaches. Peers stay out: admin and assistant-admin never manage each other.
- *  - `super-admin` also manages `assistant-admin` accounts (no tier creates
- *    that role, so nobody could recover one otherwise).
+ * the password, reset MFA): the creation tiers above (where `assistant-admin`
+ * sits with `admin`; peers stay out: admin and assistant-admin never manage
+ * each other), plus `super-admin` managing `assistant-admin` accounts (no
+ * tier creates that role, so nobody could recover one otherwise).
  * No tier contains its own role, so nobody manages their own account here.
  */
 export function accountManageableRoles(
   actorRoles: Iterable<string>,
 ): Set<string> {
   const roles = new Set(actorRoles);
-  if (roles.has(GlobalRole.ASSISTANT_ADMIN)) roles.add(GlobalRole.ADMIN);
   const manageable = new Set<string>(resolveAllowedTargetRoles(roles));
   if (roles.has(GlobalRole.SUPER_ADMIN)) {
     manageable.add(GlobalRole.ASSISTANT_ADMIN);

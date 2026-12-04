@@ -1,4 +1,6 @@
 import { Test } from '@nestjs/testing';
+import { EXACT_GLOBAL_ROLES_KEY } from '../../common/decorators/global-roles.decorator';
+import { GlobalRole } from '../../common/authorization/roles';
 import { RankingTiersController } from './ranking-tiers.controller';
 import { RankingTiersService } from './ranking-tiers.service';
 
@@ -31,6 +33,8 @@ describe('RankingTiersController', () => {
       .useValue({ canActivate: () => true })
       .overrideGuard(require('../../common/guards').PermissionsGuard)
       .useValue({ canActivate: () => true })
+      .overrideGuard(require('../../common/guards').GlobalRolesGuard)
+      .useValue({ canActivate: () => true })
       .compile();
 
     controller = module.get(RankingTiersController);
@@ -60,5 +64,20 @@ describe('RankingTiersController', () => {
       band_percentage: 7,
       active: true,
     });
+  });
+
+  it('limits tier edits to platform admins and keeps the list open', () => {
+    expect(
+      Reflect.getMetadata(
+        EXACT_GLOBAL_ROLES_KEY,
+        RankingTiersController.prototype.update,
+      ),
+    ).toEqual([GlobalRole.ADMIN, GlobalRole.ASSISTANT_ADMIN]);
+    expect(
+      Reflect.getMetadata(
+        EXACT_GLOBAL_ROLES_KEY,
+        RankingTiersController.prototype.list,
+      ),
+    ).toBeUndefined();
   });
 });

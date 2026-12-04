@@ -2,7 +2,6 @@ import {
   IsString,
   IsOptional,
   IsInt,
-  IsBoolean,
   IsObject,
   IsArray,
 } from 'class-validator';
@@ -80,8 +79,7 @@ export class UpdateClubDto {
   @IsObject()
   coordinates?: { lat: number; lng: number };
 
-  @ApiPropertyOptional()
-  @IsOptional()
-  @IsBoolean()
-  active?: boolean;
+  // No `active`: deactivating and reactivating a club are DELETE
+  // /clubs/:clubId and POST /clubs/:clubId/reactivate (clubs:delete), never
+  // the club board's edit.
 }

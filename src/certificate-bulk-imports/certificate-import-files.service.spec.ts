@@ -971,6 +971,38 @@ describe('CertificateImportFilesService', () => {
     ).resolves.toMatchObject({ file_id: 'file-1' });
   });
 
+  it('lets an admin download only inside their own local field', async () => {
+    prisma.certificate_bulk_import_files.findFirst.mockResolvedValue({
+      file_id: 'file-1',
+      upload_status: 'CONFIRMED',
+      object_key: 'sealed-key',
+      jurisdiction: 'CAMPO_LOCAL',
+      batch: { user_id: 'owner-1', local_field_id: 7, status: 'SUBMITTED' },
+    });
+
+    for (const [localFieldId, role] of [
+      [null, 'admin'],
+      [null, 'assistant-admin'],
+      [9, 'admin'],
+    ] as const) {
+      prisma.users.findUnique.mockResolvedValue({
+        local_field_id: localFieldId,
+        users_roles: [{ roles: { role_name: role } }],
+      });
+      await expect(
+        service.download('admin-1', 'batch-1', 'file-1'),
+      ).rejects.toThrow('CERTIFICATE_IMPORT_FILE_FORBIDDEN');
+    }
+
+    prisma.users.findUnique.mockResolvedValue({
+      local_field_id: 7,
+      users_roles: [{ roles: { role_name: 'admin' } }],
+    });
+    await expect(
+      service.download('admin-1', 'batch-1', 'file-1'),
+    ).resolves.toMatchObject({ file_id: 'file-1' });
+  });
+
   it('reserves institutional files for the owner and the super administrator', async () => {
     prisma.certificate_bulk_import_files.findFirst.mockResolvedValue({
       file_id: 'file-1',

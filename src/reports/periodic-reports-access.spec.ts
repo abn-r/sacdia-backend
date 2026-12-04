@@ -96,7 +96,7 @@ describe('periodic report visibility (coordinators are out)', () => {
   });
 
   it.each([
-    ['admin', 'all'],
+    ['super-admin', 'all'],
     ['director-union', 'union'],
     ['director-lf', 'local_field'],
   ])('%s keeps the %s scope', (role, access) => {

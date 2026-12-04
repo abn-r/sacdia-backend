@@ -36,7 +36,9 @@ const adminProfile = () =>
   ({
     authorization: {
       grants: {
-        global_roles: [{ role_name: 'admin', permissions: ['reports:read'] }],
+        global_roles: [
+          { role_name: 'super-admin', permissions: ['reports:read'] },
+        ],
         club_assignments: [],
       },
       active_assignment: { assignment_id: null },
@@ -384,7 +386,7 @@ describe('ReportsComplianceService', () => {
     ).toEqual({ OR: [{ year: 2026, month: 2 }] });
   });
 
-  it('an admin sees every club (no section filter) and may narrow by territory', async () => {
+  it('a super-admin sees every club (no section filter) and may narrow by territory', async () => {
     const { service, prisma, coordination } = setup({
       profile: adminProfile(),
     });

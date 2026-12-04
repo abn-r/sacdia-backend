@@ -1,4 +1,14 @@
 import { isTargetUserInActorScope } from './target-user-scope';
+import * as eligibility from '../../investiture-requests/investiture-pastor-eligibility';
+
+jest.mock('../../investiture-requests/investiture-pastor-eligibility', () => ({
+  ...jest.requireActual(
+    '../../investiture-requests/investiture-pastor-eligibility',
+  ),
+  activePastorDistrictIds: jest.fn(),
+}));
+
+const pastorEligibility = eligibility as jest.Mocked<typeof eligibility>;
 
 const TARGET = '11111111-1111-4111-8111-111111111123';
 
@@ -24,7 +34,7 @@ const resolvedFor = (
 describe('isTargetUserInActorScope', () => {
   const prisma = {
     users: { count: jest.fn() },
-    club_role_assignments: { findMany: jest.fn() },
+    club_role_assignments: { findMany: jest.fn(), count: jest.fn() },
     coordinator_assignments: { findFirst: jest.fn(), findMany: jest.fn() },
     club_sections: { findFirst: jest.fn(), findMany: jest.fn() },
     coordination_zone_districts: { findMany: jest.fn() },
@@ -74,14 +84,43 @@ describe('isTargetUserInActorScope', () => {
     expect(prisma.users.count).not.toHaveBeenCalled();
   });
 
-  it('keeps a pastor to the local field of their global scope', async () => {
-    prisma.users.count.mockResolvedValue(1);
-    await expect(
-      check(resolvedFor(['pastor'], { local_field: { id: 4 } })),
-    ).resolves.toBe(true);
-    expect(memberScope.effectiveAssignmentForScope).toHaveBeenCalledWith({
-      level: 'local_field',
-      localFieldId: 4,
+  describe('pastor', () => {
+    beforeEach(() => {
+      pastorEligibility.activePastorDistrictIds.mockResolvedValue([9]);
+    });
+
+    it('reaches a member of a club in a district they serve', async () => {
+      prisma.club_role_assignments.count.mockResolvedValue(1);
+
+      await expect(
+        check(resolvedFor(['pastor'], { local_field: { id: 4 } })),
+      ).resolves.toBe(true);
+      expect(prisma.club_role_assignments.count).toHaveBeenCalledWith({
+        where: expect.objectContaining({
+          user_id: TARGET,
+          active: true,
+          status: 'active',
+          club_sections: { clubs: { districlub_type_id: { in: [9] } } },
+        }),
+      });
+    });
+
+    it('does not reach the rest of their home local field', async () => {
+      prisma.club_role_assignments.count.mockResolvedValue(0);
+
+      await expect(
+        check(resolvedFor(['pastor'], { local_field: { id: 4 } })),
+      ).resolves.toBe(false);
+      expect(prisma.users.count).not.toHaveBeenCalled();
+    });
+
+    it('reaches nobody without a district they can serve', async () => {
+      pastorEligibility.activePastorDistrictIds.mockResolvedValue([]);
+
+      await expect(
+        check(resolvedFor(['pastor'], { local_field: { id: 4 } })),
+      ).resolves.toBe(false);
+      expect(prisma.club_role_assignments.count).not.toHaveBeenCalled();
     });
   });
 
@@ -130,28 +169,6 @@ describe('isTargetUserInActorScope', () => {
         expect(prisma.users.count).not.toHaveBeenCalled();
       },
     );
-
-    it('denies a pastor without a global local field', async () => {
-      await expect(check(resolvedFor(['pastor']))).resolves.toBe(false);
-      expect(prisma.users.count).not.toHaveBeenCalled();
-    });
-
-    it('reads a pastor local field given as numeric string and padded role', async () => {
-      prisma.users.count.mockResolvedValue(1);
-      await expect(
-        check(resolvedFor([' Pastor '], { local_field: { id: '4' as any } })),
-      ).resolves.toBe(true);
-      expect(memberScope.effectiveAssignmentForScope).toHaveBeenCalledWith({
-        level: 'local_field',
-        localFieldId: 4,
-      });
-    });
-
-    it('ignores a pastor local field that is not a positive id', async () => {
-      await expect(
-        check(resolvedFor(['pastor'], { local_field: { id: 0 } })),
-      ).resolves.toBe(false);
-    });
 
     it('does not treat a coordinator role without permissions as coordinator', async () => {
       await expect(check(resolvedFor(['coordinator'], {}, []))).resolves.toBe(

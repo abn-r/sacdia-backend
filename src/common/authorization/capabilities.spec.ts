@@ -140,6 +140,7 @@ const ACTORS: Array<{
     capabilities: [
       'admin_panel.access',
       'analytics.operations_dashboard',
+      'annual_progress.configure_national',
       'annual_progress.view_territory',
       'app.clubless_surface',
       'audit.read_system',
@@ -155,6 +156,7 @@ const ACTORS: Array<{
       'club_roles.assign_section',
       'club_roles.designate_director',
       'club_roles.succeed_director',
+      'clubs.deactivate',
       'clubs.view_territory',
       'coordination.hub_view',
       'coordination.manage',
@@ -162,6 +164,7 @@ const ACTORS: Array<{
       'folders.evaluate',
       'honors.review_instructor_proposals',
       'institutional_certificates.review',
+      'investiture.assign_district_pastors',
       'investiture.configure_field_window',
       'investiture.consult_field_window',
       'rbac.manage',
@@ -193,6 +196,7 @@ const ACTORS: Array<{
     assignable: sorted([...T5, ...LF, ...UNION, ...DIA]),
     capabilities: [
       'admin_panel.access',
+      'annual_progress.configure_national',
       'app.clubless_surface',
       'catalogs.edit',
       'certificates.review_imports',
@@ -202,13 +206,11 @@ const ACTORS: Array<{
       'club_roles.succeed_director',
       'coordination.hub_view',
       'coordination.manage',
-      'field_payment_orders.review',
       'honors.review_instructor_proposals',
       'investiture.configure_field_window',
       'investiture.consult_field_window',
       'rbac.view_user_roles',
       'reports.regenerate_periodic',
-      'reports.view_all',
       'service_credentials.review',
       'system.config.read',
       'users.create_in_scope',
@@ -230,9 +232,10 @@ const ACTORS: Array<{
       union_id: null,
       local_field_id: 3,
     },
-    assignable: [],
+    assignable: sorted([...T5, ...LF, ...UNION, ...DIA]),
     capabilities: [
       'admin_panel.access',
+      'annual_progress.configure_national',
       'app.clubless_surface',
       'camporee_orders.configure_offering',
       'catalogs.edit',
@@ -247,6 +250,7 @@ const ACTORS: Array<{
       'reports.view_local_field',
       'scoring_categories.manage',
       'system.config.read',
+      'users.create_in_scope',
     ],
   },
   {
@@ -279,6 +283,7 @@ const ACTORS: Array<{
       'club_roles.assign_section',
       'club_roles.designate_director',
       'club_roles.succeed_director',
+      'clubs.deactivate',
       'clubs.view_territory',
       'coordination.hub_view',
       'coordination.manage',
@@ -427,7 +432,6 @@ const ACTORS: Array<{
       'club.staff_mode',
       'club_roles.assign_section',
       'club_sections.create_active',
-      'clubs.deactivate_active',
       'clubs.manage_active',
       'investiture.board',
       'scoring_categories.manage',
@@ -509,7 +513,7 @@ describe('capabilities catalog', () => {
       ...CAPABILITY_KEYS,
     ]);
     expect([...CAPABILITY_KEYS]).toEqual(sorted([...CAPABILITY_KEYS]));
-    expect(CAPABILITY_KEYS).toHaveLength(60);
+    expect(CAPABILITY_KEYS).toHaveLength(61);
   });
 
   describe.each(ACTORS)(
@@ -554,8 +558,11 @@ describe('capabilities catalog', () => {
       expect(byKey('investiture.authorize_requests')['super-admin']).toBe(
         false,
       );
+    });
+
+    it('lets super-admin assign district pastors, as the route does', () => {
       expect(byKey('investiture.assign_district_pastors')['super-admin']).toBe(
-        false,
+        true,
       );
     });
 
@@ -1030,13 +1037,16 @@ describe('territorial supervision capabilities', () => {
     },
   );
 
-  it.each(['super-admin', 'admin'])(
-    '%s keeps reports.view_all and has no persona key',
-    (role) => {
+  it.each([
+    ['super-admin', true],
+    ['admin', false],
+  ])(
+    '%s: reports.view_all is %s (admin reads its anchored territory), no persona key',
+    (role, viewAll) => {
       const keys = held(
         resolvedFor({ globalRoles: [role], global: { union: 2 } }),
       );
-      expect(keys).toContain('reports.view_all');
+      expect(keys.includes('reports.view_all')).toBe(viewAll);
       expect(keys).not.toContain('supervision.app_view');
       expect(keys).not.toContain('reports.view_territory');
     },

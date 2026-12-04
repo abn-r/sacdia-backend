@@ -19,7 +19,9 @@ const MATCH_NOTHING: Prisma.service_credentialsWhereInput = {
  *
  * Scope = the credential owner holds an active club assignment (any role,
  * current ecclesiastical year) in a club section the reviewer covers:
- *  - admin / super-admin: everyone, no assignment needed;
+ *  - super-admin: everyone, no assignment needed;
+ *  - admin: the people of the clubs of their anchor territory (union, local
+ *    field, then division); no anchor, no reach;
  *  - Local Field (director-lf, assistant-lf): clubs of their local field;
  *  - coordinators: sections of their active coordinator assignments;
  *  - pastor: clubs of the districts they are assigned to
@@ -31,7 +33,7 @@ const MATCH_NOTHING: Prisma.service_credentialsWhereInput = {
  */
 @Injectable()
 export class ServiceCredentialReviewScopeService extends ReviewerScopeService {
-  /** Channels in priority order: admin, Local Field, coordinator, pastor. */
+  /** Channels in priority order: admin (territorial), Local Field, coordinator, pastor. */
   resolveChannels(actorId: string): Promise<ReviewChannel[]> {
     return this.resolveReviewerChannels(
       actorId,
@@ -77,7 +79,7 @@ export class ServiceCredentialReviewScopeService extends ReviewerScopeService {
 
   /**
    * The role through which the actor reaches `ownerId`, or null when the
-   * person is out of scope. Admin / super-admin reach everyone.
+   * person is out of scope. Super-admin reaches everyone; admin, their territory.
    */
   async findReviewerRole(
     channels: ReviewChannel[],

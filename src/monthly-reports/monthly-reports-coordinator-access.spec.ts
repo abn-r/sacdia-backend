@@ -674,11 +674,16 @@ describe('Seed and migration: coordinators read reports, never submit', () => {
     'deputy-director',
     'director',
     'assistant-lf',
-    'pastor',
   ])('the %s seed block keeps reports:read AND gets reports:submit', (role) => {
     const block = seedBlock(role);
     expect(block).toContain("'reports:read'");
     expect(block).toContain("'reports:submit'");
+  });
+
+  it('the pastor seed block reads reports but never submits: no club scope (2026-12-03)', () => {
+    const block = seedBlock('pastor');
+    expect(block).toContain("'reports:read'");
+    expect(block).not.toContain("'reports:submit'");
   });
 
   it('the treasurer seed block reads reports but never submits (2026-11-02)', () => {

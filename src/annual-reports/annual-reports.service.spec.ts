@@ -467,8 +467,8 @@ describe('AnnualReportsService division scope', () => {
     expect(prisma.annual_reports.count).not.toHaveBeenCalled();
   });
 
-  it('list: platform admins stay global', async () => {
-    const { service, prisma } = setup(profile(['admin'], DIVISION));
+  it('list: super-admin stays global', async () => {
+    const { service, prisma } = setup(profile(['super-admin'], DIVISION));
 
     await service.listForAdmin('admin-user', {});
 

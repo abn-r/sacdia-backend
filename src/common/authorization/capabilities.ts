@@ -187,13 +187,13 @@ const localFieldCamporeeReviewer: CapabilityPredicate = every(
 
 /**
  * Mirrors `resolveOrderActor` (`field-payment-orders/order-actor.ts`): a local
- * field role reviews with the field of its global scope OR the field of its
- * active club grant; platform admins review everywhere.
+ * field role or an admin reviews with the field of its global scope OR the
+ * field of its active club grant; only super-admin reviews everywhere.
  */
 const fieldPaymentOrderReviewer: CapabilityPredicate = some(
-  globalRoleIn(PLATFORM_ADMINS),
+  globalRoleIn([GlobalRole.SUPER_ADMIN]),
   every(
-    globalRoleIn(LOCAL_FIELD_ROLES),
+    globalRoleIn([...LOCAL_FIELD_ROLES, GlobalRole.ADMIN]),
     ({ territory, activeClubLocalFieldId }) =>
       territory.local_field_id !== null || activeClubLocalFieldId !== null,
   ),
@@ -278,6 +278,10 @@ export const CAPABILITY_DEFINITIONS: Record<
     territorialSupervisor,
     globalRoleIn(COORDINATOR_ROLES),
   ),
+  // Recognition tiers and component weights are national: one set for every
+  // union, so only platform admins change them (the backend routes use the
+  // same roles). Union roles configure their own annual budgets instead.
+  'annual_progress.configure_national': globalRoleIn(ADMIN_SCOPE_ROLES),
   'annual_progress.view_territory': territorialSupervisor,
   'audit.read_system': globalRoleIn(SUPER_ADMIN_ONLY),
   'camporee_orders.configure_offering': levelIn('all', 'local_field', 'union'),
@@ -316,7 +320,12 @@ export const CAPABILITY_DEFINITIONS: Record<
   'club_roles.designate_director': sectionRoleManager,
   'club_roles.succeed_director': sectionRoleManager,
   'club_sections.create_active': clubRoleIn(CLUB_DIRECTION),
-  'clubs.deactivate_active': clubRoleIn([ClubRole.DIRECTOR]),
+  // Mirrors DELETE /clubs/:clubId and POST .../reactivate: clubs:delete is
+  // super-admin and the local field; ClubPolicy keeps the field in its territory.
+  'clubs.deactivate': globalRoleIn([
+    GlobalRole.SUPER_ADMIN,
+    ...LOCAL_FIELD_ROLES,
+  ]),
   'clubs.manage_active': clubRoleIn(CLUB_MANAGEMENT_STAFF),
   'clubs.view_territory': territorialSupervisor,
   'coordination.hub_view': coordinationHubView,
@@ -328,7 +337,11 @@ export const CAPABILITY_DEFINITIONS: Record<
   'folders.evaluate': levelIn(...LEVELS_WITH_TERRITORY),
   'honors.review_instructor_proposals': localFieldReviewer,
   'institutional_certificates.review': globalRoleIn(SUPER_ADMIN_ONLY),
-  'investiture.assign_district_pastors': globalRoleIn(LOCAL_FIELD_ROLES),
+  // Mirrors the route's @ExactGlobalRoles(super-admin, director-lf, assistant-lf).
+  'investiture.assign_district_pastors': globalRoleIn([
+    GlobalRole.SUPER_ADMIN,
+    ...LOCAL_FIELD_ROLES,
+  ]),
   'investiture.authorize_requests': globalRoleIn([
     ...LOCAL_FIELD_ROLES,
     GlobalRole.PASTOR,
@@ -351,7 +364,8 @@ export const CAPABILITY_DEFINITIONS: Record<
   'reports.regenerate_periodic': globalRoleIn(PLATFORM_ADMINS),
   // Platform admins only: División roles are scoped to their own division and
   // read it through `reports.view_territory`.
-  'reports.view_all': globalRoleIn(PLATFORM_ADMINS),
+  // Admin reads the reports of its anchored territory, not all of them.
+  'reports.view_all': globalRoleIn([GlobalRole.SUPER_ADMIN]),
   'reports.view_local_field': every(
     globalRoleIn([GlobalRole.ASSISTANT_ADMIN, ...LOCAL_FIELD_ROLES]),
     ({ territory }) => territory.local_field_id !== null,

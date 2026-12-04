@@ -5,11 +5,25 @@ import { OwnerOrAdminGuard } from './owner-or-admin.guard';
 describe('OwnerOrAdminGuard', () => {
   const mockAuthorizationContext = {
     hasAnyGlobalRole: jest.fn(),
+    resolveUserAuthorization: jest.fn(),
+  };
+  const mockPrisma = { users: { count: jest.fn() } };
+  const mockMemberScope = {
+    effectiveAssignmentForScope: jest.fn().mockResolvedValue({}),
   };
 
   const guard = new OwnerOrAdminGuard(
     mockAuthorizationContext as unknown as AuthorizationContextService,
+    mockPrisma as never,
+    mockMemberScope as never,
   );
+
+  const profile = (role: string, global: Record<string, unknown> = {}) => ({
+    authorization: {
+      grants: { global_roles: [{ role_name: role }], club_assignments: [] },
+      effective: { scope: { global } },
+    },
+  });
 
   const createContext = (request: Record<string, unknown>) =>
     ({
@@ -57,8 +71,79 @@ describe('OwnerOrAdminGuard', () => {
     expect(mockAuthorizationContext.hasAnyGlobalRole).not.toHaveBeenCalled();
   });
 
-  it('should allow administrative global roles to access another user resource', async () => {
+  it('should allow super-admin to access any user resource', async () => {
     mockAuthorizationContext.hasAnyGlobalRole.mockResolvedValueOnce(true);
+    mockAuthorizationContext.resolveUserAuthorization.mockResolvedValueOnce(
+      profile('super-admin'),
+    );
+
+    await expect(
+      guard.canActivate(
+        createContext({
+          user: { sub: 'actor-1' },
+          params: { userId: 'user-2' },
+        }),
+      ),
+    ).resolves.toBe(true);
+    expect(mockPrisma.users.count).not.toHaveBeenCalled();
+  });
+
+  it('should allow an admin to reach a user inside their territory', async () => {
+    mockAuthorizationContext.hasAnyGlobalRole.mockResolvedValueOnce(true);
+    mockAuthorizationContext.resolveUserAuthorization.mockResolvedValueOnce(
+      profile('admin', { union: { id: 4 } }),
+    );
+    mockPrisma.users.count.mockResolvedValueOnce(1);
+
+    await expect(
+      guard.canActivate(
+        createContext({
+          user: { sub: 'actor-1' },
+          params: { userId: 'user-2' },
+        }),
+      ),
+    ).resolves.toBe(true);
+  });
+
+  it('should deny an admin reaching a user outside their territory', async () => {
+    mockAuthorizationContext.hasAnyGlobalRole.mockResolvedValueOnce(true);
+    mockAuthorizationContext.resolveUserAuthorization.mockResolvedValueOnce(
+      profile('assistant-admin', { union: { id: 4 } }),
+    );
+    mockPrisma.users.count.mockResolvedValueOnce(0);
+
+    await expect(
+      guard.canActivate(
+        createContext({
+          user: { sub: 'actor-1' },
+          params: { userId: 'user-2' },
+        }),
+      ),
+    ).rejects.toMatchObject({ code: ErrorCode.GUARD_OWNER_OR_ADMIN_REQUIRED });
+  });
+
+  it('should deny an admin without a configured territory', async () => {
+    mockAuthorizationContext.hasAnyGlobalRole.mockResolvedValueOnce(true);
+    mockAuthorizationContext.resolveUserAuthorization.mockResolvedValueOnce(
+      profile('admin'),
+    );
+
+    await expect(
+      guard.canActivate(
+        createContext({
+          user: { sub: 'actor-1' },
+          params: { userId: 'user-2' },
+        }),
+      ),
+    ).rejects.toMatchObject({ code: ErrorCode.GUARD_OWNER_OR_ADMIN_REQUIRED });
+    expect(mockPrisma.users.count).not.toHaveBeenCalled();
+  });
+
+  it('should check the administrative roles', async () => {
+    mockAuthorizationContext.hasAnyGlobalRole.mockResolvedValueOnce(true);
+    mockAuthorizationContext.resolveUserAuthorization.mockResolvedValueOnce(
+      profile('super-admin'),
+    );
 
     await expect(
       guard.canActivate(

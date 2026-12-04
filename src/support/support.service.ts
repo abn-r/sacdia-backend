@@ -3,8 +3,11 @@ import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { escapeLikeWildcards } from '../common/utils/escape-like';
 import {
+  hasTerritorialRecorte,
   memberInLocalFieldWhere,
+  resolveActorTerritoryScope,
   toTerritoryId,
+  usersWhereForActor,
 } from '../common/authorization/actor-territory-scope';
 import { MemberTerritoryScopeService } from '../common/authorization/member-territory-scope.service';
 import { AuthorizationContextService } from '../common/services/authorization-context.service';
@@ -199,12 +202,25 @@ export class SupportService {
       ),
     );
 
+    if (roleNames.has(GlobalRole.SUPER_ADMIN)) {
+      return {};
+    }
+
+    // Admin / assistant-admin are territorial: reporters inside their anchor.
     if (
       roleNames.has(GlobalRole.ADMIN) ||
-      roleNames.has(GlobalRole.ASSISTANT_ADMIN) ||
-      roleNames.has(GlobalRole.SUPER_ADMIN)
+      roleNames.has(GlobalRole.ASSISTANT_ADMIN)
     ) {
-      return {};
+      const territory = resolveActorTerritoryScope(resolved);
+      if (!hasTerritorialRecorte(territory)) {
+        throw new AppForbiddenException(ErrorCode.ADMIN_USER_SCOPE_MISSING);
+      }
+      return {
+        user: usersWhereForActor(
+          territory,
+          await this.memberScope.effectiveAssignmentForScope(territory),
+        ),
+      };
     }
 
     if (

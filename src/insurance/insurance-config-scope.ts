@@ -8,7 +8,7 @@ const INSURANCE_CONFIG_ROLES = new Set([
   GlobalRole.DIRECTOR_LF,
   GlobalRole.ASSISTANT_LF,
 ]);
-/** Platform administrators configure any local field (decision 2026-10-30). */
+/** Admin acts inside its anchored local field only; super-admin is national. */
 const INSURANCE_ADMIN_ROLES = new Set([
   GlobalRole.ADMIN,
   GlobalRole.SUPER_ADMIN,
@@ -25,10 +25,12 @@ export class InsuranceConfigScopeResolver {
    *
    * - director-lf / assistant-lf: their own local field; asking for another
    *   one is refused.
-   * - admin / super-admin: the local field of their global scope when they
-   *   have one (like a local field role), otherwise the one they request
-   *   (`?local_field_id=`), which is then required. Same rule as the
-   *   payment order configuration.
+   * - admin: territorial. They act like a local field role
+   *   on the local field of their global scope; without one they reach
+   *   nothing (a union / division anchor has no local field to configure).
+   * - super-admin (national): the local field of their global scope when
+   *   they have one, otherwise the one they request (`?local_field_id=`),
+   *   which is then required.
    */
   resolve(
     profile: ResolvedAuthorizationProfile,
@@ -64,7 +66,10 @@ export class InsuranceConfigScopeResolver {
       return { localFieldId: ownLocalFieldId };
     }
 
-    if (isAdmin && requestedLocalFieldId !== undefined) {
+    if (
+      roles.has(GlobalRole.SUPER_ADMIN) &&
+      requestedLocalFieldId !== undefined
+    ) {
       return { localFieldId: requestedLocalFieldId };
     }
 

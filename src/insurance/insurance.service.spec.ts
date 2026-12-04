@@ -1,6 +1,9 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { ErrorCode } from '../common/errors/error-codes';
-import { memberInLocalFieldWhere } from '../common/authorization/actor-territory-scope';
+import {
+  memberInLocalFieldWhere,
+  memberInUnionWhere,
+} from '../common/authorization/actor-territory-scope';
 import { effectiveAssignmentAt } from '../common/testing/effective-assignment.testing';
 import { MemberTerritoryScopeService } from '../common/authorization/member-territory-scope.service';
 import { FILE_STORAGE_SERVICE } from '../common/services/file-storage.service';
@@ -40,11 +43,15 @@ describe('InsuranceService', () => {
     insurance_assignments: {
       findFirst: jest.fn(),
     },
+    local_fields: {
+      findUnique: jest.fn(),
+    },
   };
 
   const EFFECTIVE = effectiveAssignmentAt(new Date('2026-10-28T12:00:00.000Z'));
   const mockMemberScope = {
     effectiveAssignmentForLocalField: jest.fn(async () => EFFECTIVE),
+    effectiveAssignmentForScope: jest.fn(async () => EFFECTIVE),
     resolveMemberLocalFieldIds: jest.fn(),
   };
 
@@ -400,6 +407,65 @@ describe('InsuranceService', () => {
       await expect(
         service.getExpiringInsurances('lf-1', 30),
       ).rejects.toMatchObject({ code: ErrorCode.ADMIN_USER_SCOPE_MISSING });
+    });
+
+    it('scopes an admin anchored to a union to that union', async () => {
+      mockAuthorizationContext.resolveUserAuthorization.mockResolvedValue({
+        authorization: {
+          grants: { global_roles: [{ role_name: 'admin' }] },
+          effective: { scope: { global: { union: { id: 4 } } } },
+        },
+      });
+
+      await service.getExpiringInsurances('admin-1', 30);
+
+      expect(mockPrismaService.member_insurances.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            users: memberInUnionWhere(4, EFFECTIVE),
+          }),
+        }),
+      );
+    });
+
+    it('rejects an admin field filter outside the anchored union', async () => {
+      mockAuthorizationContext.resolveUserAuthorization.mockResolvedValue({
+        authorization: {
+          grants: { global_roles: [{ role_name: 'assistant-admin' }] },
+          effective: { scope: { global: { union: { id: 4 } } } },
+        },
+      });
+      mockPrismaService.local_fields.findUnique.mockResolvedValue({
+        local_field_id: 99,
+        union_id: 5,
+        unions: { division_id: 1 },
+      });
+
+      await expect(
+        service.getExpiringInsurances('admin-1', 30, 99),
+      ).rejects.toMatchObject({ code: ErrorCode.GUARD_PERMISSION_DENIED });
+    });
+
+    it('rejects an admin without a configured territory', async () => {
+      mockAuthorizationContext.resolveUserAuthorization.mockResolvedValue(
+        authProfile(['admin']),
+      );
+
+      await expect(
+        service.getExpiringInsurances('admin-1', 30),
+      ).rejects.toMatchObject({ code: ErrorCode.ADMIN_USER_SCOPE_MISSING });
+    });
+
+    it('keeps super-admin unscoped', async () => {
+      mockAuthorizationContext.resolveUserAuthorization.mockResolvedValue(
+        authProfile(['super-admin']),
+      );
+
+      await service.getExpiringInsurances('root', 30);
+
+      const call =
+        mockPrismaService.member_insurances.findMany.mock.calls[0][0];
+      expect(call.where.users).toBeUndefined();
     });
 
     it('scopes coordinators to assigned sections', async () => {
