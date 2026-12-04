@@ -1572,13 +1572,11 @@ WHERE r.role_name = 'pastor'
     'user_honors:read',
     'evidence_folders:read',
 
-    -- Reports (read + download)
+    -- Reports (read + download). Never reports:submit or reports:write:
+    -- every monthly report mutation needs a club scope the pastor does not
+    -- hold, so those grants only ever answered 403.
     'reports:read',
     'reports:download',
-    -- Draft, edit, generate and submit monthly reports (split from reports:read)
-    'reports:submit',
-    -- Re-render the stored monthly PDF from its frozen snapshot
-    'reports:write',
 
     -- Catalogs (read only)
     'catalogs:read',
