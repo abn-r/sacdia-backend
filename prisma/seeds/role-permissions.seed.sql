@@ -509,9 +509,6 @@ WHERE r.role_name = 'secretary'
     'club_instances:update',
     -- Camporees (view only; enrollment belongs to territorial organizers)
     'camporees:read',
-    -- Camporees management (Sprint D)
-    'camporees:create',
-    'camporees:update',
     -- Inventory management (CRUD for club inventory items)
     'inventory:read',
     'inventory:create',
@@ -648,9 +645,6 @@ WHERE r.role_name = 'treasurer'
     'insurance:update',
     -- Camporees (view only; enrollment belongs to territorial organizers)
     'camporees:read',
-    -- Camporees management (Sprint D)
-    'camporees:create',
-    'camporees:update',
 
     -- Requests (own domain)
     'requests:read',
@@ -778,9 +772,6 @@ WHERE r.role_name = 'secretary-treasurer'
     'club_instances:update',
     -- Camporees
     'camporees:read',
-    -- Camporees management (Sprint D)
-    'camporees:create',
-    'camporees:update',
     -- Inventory management
     'inventory:read',
     'inventory:create',
@@ -922,9 +913,6 @@ WHERE r.role_name = 'deputy-director'
     'reports:write',
     'club_instances:read',
     'camporees:read',
-    -- Camporees management (Sprint D)
-    'camporees:create',
-    'camporees:update',
     -- Investiture validation (accept/reject from counselors)
     -- Activity management
     'activities:create',
@@ -1066,10 +1054,6 @@ WHERE r.role_name = 'director'
     -- Camporees
     'camporees:read',
     'camporees:register_active_section',
-    -- Camporees management (Sprint D)
-    'camporees:create',
-    'camporees:update',
-    'camporees:delete',
     -- Inventory management
     'inventory:read',
     'inventory:create',
