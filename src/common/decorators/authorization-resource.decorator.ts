@@ -93,10 +93,12 @@ export type AuthorizationResourceMetadata = {
   coordinatorSections?: boolean;
   /**
    * Opt-in, per route; honored for `club` resources only (read-only club
-   * detail). When the generic and coordinator checks refuse, a GLOBAL pastor
-   * passes if the club belongs to a district they serve
-   * (`district_investiture_pastors`) while they can authorize. Never set it on
-   * routes that write or that return members, health or contact data.
+   * detail, section members and history). When the generic and coordinator
+   * checks refuse, a GLOBAL pastor passes if the club belongs to a district
+   * they serve (`district_investiture_pastors`) while they can authorize.
+   * Never set it on routes that write or that return health or contact data.
+   * Section members are allowed by product decision (read-only, the pastor
+   * holds `club_roles:read`); the handler must stay a plain read.
    */
   pastorDistrict?: boolean;
   bind?: AuthorizationTenantBinding[];

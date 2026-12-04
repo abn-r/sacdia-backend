@@ -18,6 +18,7 @@ import {
   ROLES_REQUIRING_LOCAL_FIELD,
   UNION_ROLES,
 } from './role-sets';
+import { SECTION_ACCESS_RULES } from './section-access-rules';
 import { canViewPeriodicReports } from './periodic-reports-access';
 import { ClubRole, GlobalRole } from './roles';
 import { resolveAllowedTargetRoles } from './user-role-tiers';
@@ -199,6 +200,14 @@ const fieldPaymentOrderReviewer: CapabilityPredicate = some(
   ),
 );
 
+const sectionAccess = (
+  key: keyof typeof SECTION_ACCESS_RULES,
+): CapabilityPredicate =>
+  some(
+    globalRoleIn(SECTION_ACCESS_RULES[key].globalRoles),
+    clubRoleIn(SECTION_ACCESS_RULES[key].clubRoles),
+  );
+
 const sectionRoleManager: CapabilityPredicate = globalRoleIn(
   PLATFORM_ADMINS_AND_LOCAL_FIELD,
 );
@@ -315,11 +324,20 @@ export const CAPABILITY_DEFINITIONS: Record<
     ...COORDINATOR_ROLES,
     GlobalRole.PASTOR,
   ]),
+  // Annual enrollment ("Inscripción anual"): union and division reach the
+  // routes through territory but are out by product rule. Mirrors
+  // `SectionAccessGuard` (`SECTION_ACCESS_RULES`); the section is checked there.
+  'club_members.annual_continuations': sectionAccess(
+    'club_members.annual_continuations',
+  ),
   'club_roles.assign_section': sectionRoleAssigner,
   // The October–December window is still enforced by the server.
   'club_roles.designate_director': sectionRoleManager,
   'club_roles.succeed_director': sectionRoleManager,
   'club_sections.create_active': clubRoleIn(CLUB_DIRECTION),
+  // Edit, enable or disable a section. Same rule as above (union and division
+  // out); the deputy director lacks `club_sections:update` and stays out.
+  'club_sections.manage': sectionAccess('club_sections.manage'),
   // Mirrors DELETE /clubs/:clubId and POST .../reactivate: clubs:delete is
   // super-admin and the local field; ClubPolicy keeps the field in its territory.
   'clubs.deactivate': globalRoleIn([

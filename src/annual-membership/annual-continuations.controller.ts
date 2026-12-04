@@ -25,7 +25,12 @@ import {
   CurrentUser,
   RequirePermissions,
 } from '../common/decorators';
-import { JwtAuthGuard, PermissionsGuard } from '../common/guards';
+import {
+  JwtAuthGuard,
+  PermissionsGuard,
+  RequireSectionAccess,
+  SectionAccessGuard,
+} from '../common/guards';
 import { PaginationDto } from '../common/dto/pagination.dto';
 
 type CurrentUserPayload = {
@@ -34,7 +39,8 @@ type CurrentUserPayload = {
 
 @ApiTags('annual-membership')
 @Controller('club-sections/:sectionId/annual-continuations')
-@UseGuards(JwtAuthGuard, PermissionsGuard)
+@UseGuards(JwtAuthGuard, PermissionsGuard, SectionAccessGuard)
+@RequireSectionAccess('club_members.annual_continuations')
 @ApiBearerAuth()
 export class AnnualContinuationsController {
   constructor(
@@ -49,7 +55,10 @@ export class AnnualContinuationsController {
     description:
       'Miembros no inscritos cuya pertenencia corresponde a esta sección. ' +
       'Fuente: año eclesiástico vigente (no lista exclusiva del año anterior). ' +
-      'suggested_class puede quedar pending hasta la política de clase.',
+      'suggested_class puede quedar pending hasta la política de clase. ' +
+      'Acceso: super-admin, admin y assistant-admin (dentro de su alcance), director-lf y assistant-lf ' +
+      '(su campo local) y la directiva de la sección con asignación activa (director, subdirector, ' +
+      'secretario, secretario-tesorero). Unión y división no tienen acceso (403 ANNUAL_CONTINUATION_FORBIDDEN).',
   })
   @ApiParam({
     name: 'sectionId',
@@ -72,7 +81,8 @@ export class AnnualContinuationsController {
   @ApiResponse({ status: 401, description: 'Missing or invalid JWT' })
   @ApiResponse({
     status: 403,
-    description: 'Forbidden — requires club_members:approve for this section',
+    description:
+      'Forbidden — requires club_members:approve for this section and a role allowed by club_members.annual_continuations (ANNUAL_CONTINUATION_FORBIDDEN for union/division only)',
   })
   async listContinuations(
     @Param('sectionId', ParseIntPipe) sectionId: number,
@@ -96,7 +106,8 @@ export class AnnualContinuationsController {
     description:
       'La directiva de la sección destino activa la fila member inactive del año actual. ' +
       'No copia cargos. No autoriza al dueño del perfil. Lote por usuario (máx. 100 distintos). ' +
-      'La matrícula de clase queda pendiente hasta la política compartida de clases.',
+      'La matrícula de clase queda pendiente hasta la política compartida de clases. ' +
+      'Mismo acceso que el listado: unión y división reciben 403 ANNUAL_CONTINUATION_FORBIDDEN.',
   })
   @ApiParam({ name: 'sectionId', type: Number })
   @ApiResponse({

@@ -394,6 +394,43 @@ describe('ClubPolicy', () => {
       ).not.toHaveBeenCalled();
     });
 
+    it('admits a pastor of the district on a section-scoped route (members)', async () => {
+      const { policy } = buildForPastor({ districts: [7], clubDistrict: 7 });
+      const context: PolicyContext = {
+        ...pastorCtx(),
+        request: { params: { clubId: '10', sectionId: '2' } },
+        resource: {
+          type: 'club',
+          clubIdParam: 'clubId',
+          idParam: 'sectionId',
+          coordinatorSections: true,
+          pastorDistrict: true,
+        },
+      };
+
+      await expect(policy.resolve(context)).resolves.toBe(true);
+      expect(context.request.pastorDistrictGrant).toBe(true);
+    });
+
+    it('denies a pastor of another district on a section-scoped route (members)', async () => {
+      const { policy } = buildForPastor({ districts: [7], clubDistrict: 8 });
+      const context: PolicyContext = {
+        ...pastorCtx(),
+        request: { params: { clubId: '10', sectionId: '2' } },
+        resource: {
+          type: 'club',
+          clubIdParam: 'clubId',
+          idParam: 'sectionId',
+          coordinatorSections: true,
+          pastorDistrict: true,
+        },
+      };
+
+      await expect(policy.resolve(context)).rejects.toMatchObject({
+        code: ErrorCode.GUARD_CLUB_SCOPE_REQUIRED,
+      });
+    });
+
     it('keeps the generic rule on routes that did not opt in', async () => {
       const { policy, prisma } = buildForPastor({
         districts: [7],

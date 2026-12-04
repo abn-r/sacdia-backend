@@ -48,10 +48,13 @@ const BASELINE_KEYS = [
   'club.operational_staff',
   'club.staff_mode',
   'club_enrollments.validate',
+  // Added with the club detail access matrix, not part of this change.
+  'club_members.annual_continuations',
   'club_roles.assign_section',
   'club_roles.designate_director',
   'club_roles.succeed_director',
   'club_sections.create_active',
+  'club_sections.manage',
   'clubs.deactivate',
   'clubs.manage_active',
   'coordination.hub_view',
