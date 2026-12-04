@@ -430,7 +430,11 @@ describe('FinancePeriodService', () => {
 
       expect(
         mockAuthorizationContextService.hasAnyGlobalRole,
-      ).toHaveBeenCalledWith('admin-user-456', ['admin', 'super-admin']);
+      ).toHaveBeenCalledWith('admin-user-456', [
+        'admin',
+        'assistant-admin',
+        'super-admin',
+      ]);
     });
 
     it.each([

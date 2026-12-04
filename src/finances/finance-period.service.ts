@@ -188,8 +188,10 @@ export class FinancePeriodService {
    * Guards a write (create / update / delete) against a closed month.
    *
    * - Open month: nothing to check, returns `{ closed: false }`.
-   * - Closed month: only a global admin / super-admin may write (403
-   *   FINANCE_PERIOD_CLOSED otherwise) and the write must carry a closing note
+   * - Closed month: only super-admin, admin or assistant-admin may write (403
+   *   FINANCE_PERIOD_CLOSED otherwise; assistant-admin acts as admin, decision
+   *   2026-11-05). The route's FinancePolicy already keeps them inside their
+   *   territory and the write must carry a closing note
    *   of 5 to 500 characters (400 FINANCE_CLOSED_PERIOD_NOTE_REQUIRED).
    *
    * Returns the trimmed note that the caller must store in `post_closing_note`.
@@ -249,6 +251,7 @@ export class FinancePeriodService {
   private async assertGlobalAdmin(userId: string): Promise<void> {
     const isAdmin = await this.authorizationContext.hasAnyGlobalRole(userId, [
       GlobalRole.ADMIN,
+      GlobalRole.ASSISTANT_ADMIN,
       GlobalRole.SUPER_ADMIN,
     ]);
 
