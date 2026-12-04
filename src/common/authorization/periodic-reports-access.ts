@@ -7,10 +7,19 @@ import { GlobalRole } from './roles';
  * annual). `src/reports/report-visibility-scope.ts` resolves the scope with
  * them; the capability `reports.view_periodic` reads the same sets.
  */
-/** Platform admins: reports of every territory. */
+/** Super-admin is national: reports of every territory. */
 export const PLATFORM_REPORTS_ROLES: ReadonlySet<string> = new Set([
   GlobalRole.SUPER_ADMIN,
+]);
+
+/**
+ * Admin / assistant-admin: reports of their anchored territory (union, then
+ * local field, then division; see `ActorScope.territorialTier`). Without an
+ * anchor they reach nothing.
+ */
+export const ADMIN_REPORTS_ROLES: ReadonlySet<string> = new Set([
   GlobalRole.ADMIN,
+  GlobalRole.ASSISTANT_ADMIN,
 ]);
 
 /** División roles: reports of their own division only. */
@@ -25,7 +34,6 @@ export const UNION_REPORTS_ROLES: ReadonlySet<string> = new Set([
 ]);
 
 export const LOCAL_FIELD_REPORTS_ROLES: ReadonlySet<string> = new Set([
-  GlobalRole.ASSISTANT_ADMIN,
   GlobalRole.DIRECTOR_LF,
   GlobalRole.ASSISTANT_LF,
 ]);
@@ -63,6 +71,7 @@ export function isCoordinatorOnlyForPeriodicReports(
   const actor = ActorScope.from(resolved);
   if (
     actor.hasAnyRole(PLATFORM_REPORTS_ROLES) ||
+    actor.hasAnyRole(ADMIN_REPORTS_ROLES) ||
     actor.hasAnyRole(DIVISION_REPORTS_ROLES) ||
     actor.hasAnyRole(UNION_REPORTS_ROLES) ||
     actor.hasAnyRole(LOCAL_FIELD_REPORTS_ROLES)
@@ -91,6 +100,7 @@ export function canViewPeriodicReports(
   const actor = ActorScope.from(resolved);
   if (
     actor.hasAnyRole(PLATFORM_REPORTS_ROLES) ||
+    actor.hasAnyRole(ADMIN_REPORTS_ROLES) ||
     actor.hasAnyRole(DIVISION_REPORTS_ROLES) ||
     actor.hasAnyRole(UNION_REPORTS_ROLES) ||
     actor.hasAnyRole(LOCAL_FIELD_REPORTS_ROLES)

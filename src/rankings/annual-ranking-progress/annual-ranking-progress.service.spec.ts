@@ -542,4 +542,64 @@ describe('AnnualRankingProgressService', () => {
       club_id: CLUB_ID,
     });
   });
+  describe('admin territory', () => {
+    const adminProfile = (
+      role: string,
+      global: Record<string, unknown>,
+    ): ResolvedAuthorizationProfile => {
+      const profile = makeProfile({
+        clubId: 999,
+        sectionId: 999,
+        permissions: ['section_rankings:read_global'],
+      });
+      profile.authorization.grants.global_roles = [
+        {
+          role_name: role,
+          permissions: ['section_rankings:read_global'],
+        } as any,
+      ];
+      profile.authorization.effective.scope.global = global;
+      return profile;
+    };
+
+    it('lets an admin anchored to the section union read it', async () => {
+      await expect(
+        service.getSectionProgress(
+          SECTION_ID,
+          YEAR_ID,
+          adminProfile('admin', { union: { id: 2 } }),
+        ),
+      ).resolves.toMatchObject({ section_id: SECTION_ID });
+    });
+
+    it('denies an admin anchored to another union', async () => {
+      await expect(
+        service.getSectionProgress(
+          SECTION_ID,
+          YEAR_ID,
+          adminProfile('assistant-admin', { union: { id: 3 } }),
+        ),
+      ).rejects.toBeInstanceOf(AppForbiddenException);
+    });
+
+    it('denies an admin without territory', async () => {
+      await expect(
+        service.getSectionProgress(
+          SECTION_ID,
+          YEAR_ID,
+          adminProfile('admin', {}),
+        ),
+      ).rejects.toMatchObject({ code: 'ADMIN_USER_SCOPE_MISSING' });
+    });
+
+    it('keeps super-admin national', async () => {
+      await expect(
+        service.getSectionProgress(
+          SECTION_ID,
+          YEAR_ID,
+          adminProfile('super-admin', {}),
+        ),
+      ).resolves.toMatchObject({ section_id: SECTION_ID });
+    });
+  });
 });

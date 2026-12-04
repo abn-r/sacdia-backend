@@ -29,6 +29,7 @@ const PASTOR = 'ccccccc1-0000-4000-8000-000000000001';
 const PASTOR_OFF = 'ccccccc2-0000-4000-8000-000000000002';
 const ADMIN = 'ddddddd1-0000-4000-8000-000000000001';
 const SUPER = 'ddddddd2-0000-4000-8000-000000000002';
+const ADMIN_NO_TERRITORY = 'ddddddd3-0000-4000-8000-000000000003';
 const DUAL = 'eeeeeee1-0000-4000-8000-000000000001'; // pastor + director-lf
 
 const PERM = 'service_credentials:review';
@@ -42,6 +43,7 @@ const PROFILES: Record<string, Profile> = {
   [PASTOR_OFF]: { roles: ['pastor'] },
   [ADMIN]: { roles: ['admin'], localFieldId: 1 },
   [SUPER]: { roles: ['super-admin'] },
+  [ADMIN_NO_TERRITORY]: { roles: ['admin'] },
   [DUAL]: { roles: ['pastor', 'director-lf'], localFieldId: 1 },
 };
 
@@ -212,13 +214,27 @@ describe('ServiceCredentialReviewService scope', () => {
     expect(ownersOf(await service.list(PASTOR_OFF, query()))).toEqual([]);
   });
 
-  it('admin and super-admin see everyone, even people without a club', async () => {
+  it('super-admin sees everyone, even people without a club', async () => {
     const { service, add } = setup();
     add(U1);
     add(U3);
     add(U4);
-    expect(ownersOf(await service.list(ADMIN, query()))).toEqual([U1, U3, U4]);
     expect(ownersOf(await service.list(SUPER, query()))).toEqual([U1, U3, U4]);
+  });
+
+  it('admin only sees the people of the clubs of their territory', async () => {
+    const { service, add } = setup();
+    add(U1);
+    add(U3);
+    add(U4);
+    expect(ownersOf(await service.list(ADMIN, query()))).toEqual([U1]);
+  });
+
+  it('admin without a territory sees an empty queue', async () => {
+    const { service, add } = setup();
+    add(U1);
+    const result = await service.list(ADMIN_NO_TERRITORY, query());
+    expect(result.items).toEqual([]);
   });
 
   it('a reviewer without any scope sees an empty queue', async () => {
@@ -241,8 +257,8 @@ describe('ServiceCredentialReviewService scope', () => {
       assignment(U1, 101, 1, 1, 10, { ecclesiastical_year_id: YEAR - 1 }),
     ];
     expect(ownersOf(await service.list(LF1, query()))).toEqual([]);
-    // Admin does not need an assignment.
-    expect(ownersOf(await service.list(ADMIN, query()))).toEqual([U1]);
+    // Super-admin does not need an assignment.
+    expect(ownersOf(await service.list(SUPER, query()))).toEqual([U1]);
   });
 
   it('out-of-scope detail, approve and reject are 404', async () => {
@@ -369,7 +385,7 @@ describe('ServiceCredentialReviewService decisions', () => {
     await service.approve(PASTOR, byPastor.credential_id, {});
     expect(byPastor.reviewer_role).toBe('pastor');
 
-    const byAdmin = add(U3);
+    const byAdmin = add(U1);
     await service.approve(ADMIN, byAdmin.credential_id, {});
     expect(byAdmin.reviewer_role).toBe('admin');
 

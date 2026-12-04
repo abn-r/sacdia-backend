@@ -3,9 +3,10 @@ import { GlobalRole } from '../authorization/roles';
 
 /**
  * Alcance de un revisor del Campo Local. Lo comparten la carga por certificado
- * y las propuestas de instructor: `super-admin`, y `admin`/`assistant-admin`
- * sin Campo Local, ven todo; quien tiene Campo Local (incluidos `director-lf` y
- * `assistant-lf`) solo ve el suyo.
+ * y las propuestas de instructor: solo `super-admin` ve todo; quien tiene
+ * Campo Local (incluidos `admin`, `assistant-admin`, `director-lf` y
+ * `assistant-lf`) solo ve el suyo. `admin`/`assistant-admin` sin Campo Local
+ * no alcanzan nada.
  */
 export type ReviewerAccess = {
   global: boolean;
@@ -45,13 +46,6 @@ export async function resolveReviewerAccess(
 
   if (roles.has(GlobalRole.SUPER_ADMIN)) {
     return { global: true, localFieldId: null, superAdmin: true };
-  }
-
-  if (
-    (roles.has(GlobalRole.ADMIN) || roles.has(GlobalRole.ASSISTANT_ADMIN)) &&
-    reviewer.local_field_id == null
-  ) {
-    return { global: true, localFieldId: null, superAdmin: false };
   }
 
   if (

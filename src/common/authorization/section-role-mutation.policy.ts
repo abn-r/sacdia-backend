@@ -3,6 +3,8 @@ import { PrismaService } from '../../prisma/prisma.service';
 import { AppForbiddenException } from '../errors/app.exception';
 import { ErrorCode } from '../errors/error-codes';
 import { AuthorizationContextService } from '../services/authorization-context.service';
+import { ActorScope } from './actor-scope';
+import { actorCanAccessHierarchyScope } from './actor-territory-scope';
 import { ClubRole, GlobalRole } from './roles';
 
 export type SectionRoleMutation = 'assign' | 'update' | 'revoke';
@@ -36,11 +38,40 @@ export class SectionRoleMutationPolicy {
     const { grants, effective } = resolved.authorization;
     const globalRoles = new Set(grants.global_roles.map((g) => g.role_name));
 
-    if (
-      globalRoles.has(GlobalRole.SUPER_ADMIN) ||
-      globalRoles.has(GlobalRole.ADMIN)
-    )
-      return;
+    if (globalRoles.has(GlobalRole.SUPER_ADMIN)) return;
+
+    if (globalRoles.has(GlobalRole.ADMIN)) {
+      // Territorial like the director of their anchor level; no anchor, no reach.
+      const tier = ActorScope.from(resolved).territorialTier();
+      if (tier.level !== 'unconfigured' && tier.level !== 'open') {
+        const section = await this.prisma.club_sections.findUnique({
+          where: { club_section_id: input.clubSectionId },
+          select: {
+            clubs: {
+              select: {
+                local_field_id: true,
+                local_fields: {
+                  select: {
+                    union_id: true,
+                    unions: { select: { division_id: true } },
+                  },
+                },
+              },
+            },
+          },
+        });
+        const club = section?.clubs;
+        if (
+          club &&
+          actorCanAccessHierarchyScope(tier, {
+            local_field_id: club.local_field_id,
+            union_id: club.local_fields?.union_id,
+            division_id: club.local_fields?.unions?.division_id,
+          })
+        )
+          return;
+      }
+    }
 
     if (
       globalRoles.has(GlobalRole.DIRECTOR_LF) ||

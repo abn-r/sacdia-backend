@@ -71,8 +71,8 @@ export function resolveOrderActor(request: RequestWithProfile): OrderActor {
     profile.authorization.effective.scope.global.local_field?.id ??
     activeGrant?.scope.local_field?.id;
   const globalAccess =
-    actor.hasRole(GlobalRole.ADMIN, GlobalRole.SUPER_ADMIN) &&
-    typeof localFieldId !== 'number';
+    // Only super-admin is national; admin acts inside its anchored local field.
+    actor.hasRole(GlobalRole.SUPER_ADMIN) && typeof localFieldId !== 'number';
   const canReview =
     actor.hasAnyRole(REVIEW_ROLES) &&
     (globalAccess || typeof localFieldId === 'number');

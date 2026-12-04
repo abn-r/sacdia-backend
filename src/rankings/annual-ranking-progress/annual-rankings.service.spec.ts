@@ -482,4 +482,30 @@ describe('AnnualRankingsService local field access', () => {
     ).rejects.toMatchObject({ code: 'GUARD_PERMISSION_DENIED' });
     expect(localFields.findUnique).not.toHaveBeenCalled();
   });
+  it('limits an admin to the local fields of its anchor union', async () => {
+    const admin = profileFor('admin', { union: { id: 20 } });
+    admin.authorization.effective.permissions = [
+      'section_rankings:read_global',
+    ];
+    await expect(check(admin, 4)).resolves.toBeUndefined();
+    await expect(
+      check(profileFor('admin', { union: { id: 21 } }), 4),
+    ).rejects.toMatchObject({ code: 'GUARD_PERMISSION_DENIED' });
+  });
+
+  it('gives an admin without territory no reach, even with read_global', async () => {
+    const admin = profileFor('assistant-admin', {});
+    admin.authorization.grants.global_roles[0].permissions = [
+      'section_rankings:read_global',
+    ];
+    await expect(check(admin, 4)).rejects.toMatchObject({
+      code: 'ADMIN_USER_SCOPE_MISSING',
+    });
+  });
+
+  it('keeps super-admin national', async () => {
+    await expect(
+      check(profileFor('super-admin', {}), 4),
+    ).resolves.toBeUndefined();
+  });
 });

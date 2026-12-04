@@ -45,14 +45,19 @@ describe('InsuranceConfigScopeResolver', () => {
     );
   });
 
-  it.each(['admin', 'super-admin'])(
-    'lets %s without a local field configure the requested one',
-    (roleName) => {
-      expect(resolver.resolve(withoutLocalField(roleName), 4)).toEqual({
-        localFieldId: 4,
-      });
-    },
-  );
+  it('lets super-admin without a local field configure the requested one', () => {
+    expect(resolver.resolve(withoutLocalField('super-admin'), 4)).toEqual({
+      localFieldId: 4,
+    });
+  });
+
+  it('gives admin without a local field no reach, even naming one', () => {
+    expect(() => resolver.resolve(withoutLocalField('admin'), 4)).toThrow(
+      expect.objectContaining({
+        code: ErrorCode.INSURANCE_CONFIG_LOCAL_FIELD_SCOPE_REQUIRED,
+      }),
+    );
+  });
 
   it.each(['admin', 'super-admin'])(
     'requires %s without a local field to name one',

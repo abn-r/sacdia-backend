@@ -61,9 +61,60 @@ const resolvedAuth = ({
 };
 
 describe('report visibility scope', () => {
-  it('lets administrators apply explicit division, union and local-field filters', () => {
+  describe('admin anchored to a territory', () => {
+    it.each(['admin', 'assistant-admin'])(
+      'scopes %s to the union first, keeping only a local-field filter',
+      (role) => {
+        expect(
+          resolveReportVisibilityScope(
+            resolvedAuth({
+              globalRoles: [role],
+              unionId: 2,
+              divisionId: 1,
+              localFieldId: 3,
+            }),
+            { divisionId: 9, unionId: 8, localFieldId: 7 },
+          ),
+        ).toEqual({ access: 'union', unionId: 2, localFieldId: 7 });
+      },
+    );
+
+    it('scopes admin to the local field when there is no union', () => {
+      expect(
+        resolveReportVisibilityScope(
+          resolvedAuth({ globalRoles: ['admin'], localFieldId: 3 }),
+          { localFieldId: 7 },
+        ),
+      ).toEqual({ access: 'local_field', localFieldId: 3 });
+    });
+
+    it('scopes admin to the division when it is the only anchor', () => {
+      expect(
+        resolveReportVisibilityScope(
+          resolvedAuth({ globalRoles: ['admin'], divisionId: 1 }),
+          { unionId: 8 },
+        ),
+      ).toEqual({ access: 'division', divisionId: 1, unionId: 8 });
+    });
+
+    it.each(['admin', 'assistant-admin'])(
+      'gives %s without a territory no reach',
+      (role) => {
+        expect(() =>
+          resolveReportVisibilityScope(
+            resolvedAuth({ globalRoles: [role] }),
+            {},
+          ),
+        ).toThrow(
+          expect.objectContaining({ code: ErrorCode.ADMIN_USER_SCOPE_MISSING }),
+        );
+      },
+    );
+  });
+
+  it('lets super-admin apply explicit division, union and local-field filters', () => {
     const scope = resolveReportVisibilityScope(
-      resolvedAuth({ globalRoles: ['admin'] }),
+      resolvedAuth({ globalRoles: ['super-admin'] }),
       { divisionId: 1, unionId: 2, localFieldId: 3 },
     );
 

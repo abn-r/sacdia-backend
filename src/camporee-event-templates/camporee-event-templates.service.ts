@@ -13,6 +13,10 @@ import {
   UpdateCamporeeEventTemplateDto,
 } from './dto';
 import { GlobalRole } from '../common/authorization/roles';
+import {
+  resolveActorTerritoryScope,
+  type ActorTerritoryScope,
+} from '../common/authorization/actor-territory-scope';
 
 type TemplateRubricInput = Pick<
   CamporeeEventTemplateRubricDto,
@@ -37,14 +41,29 @@ export class CamporeeEventTemplatesService {
   };
 
   /**
-   * Determine if the caller is a super-admin or global admin.
+   * Determine if the caller is a super-admin (the only national role).
    */
   private isSuperOrAdmin(authorization: AuthorizationSnapshot): boolean {
-    return authorization.grants.global_roles.some((g) =>
-      ([GlobalRole.SUPER_ADMIN, GlobalRole.ADMIN] as string[]).includes(
+    return authorization.grants.global_roles.some(
+      (g) => g.role_name === GlobalRole.SUPER_ADMIN,
+    );
+  }
+
+  /**
+   * Territorial tier of an admin / assistant-admin (anchored to their
+   * configured territory: union, then local field, then division). `null`
+   * when the caller is not one of those roles (or is super-admin).
+   */
+  private adminTier(
+    authorization: AuthorizationSnapshot,
+  ): ActorTerritoryScope | null {
+    if (this.isSuperOrAdmin(authorization)) return null;
+    const isAdminScope = authorization.grants.global_roles.some((g) =>
+      ([GlobalRole.ADMIN, GlobalRole.ASSISTANT_ADMIN] as string[]).includes(
         g.role_name,
       ),
     );
+    return isAdminScope ? resolveActorTerritoryScope(authorization) : null;
   }
 
   /**
@@ -77,7 +96,7 @@ export class CamporeeEventTemplatesService {
 
   /**
    * Build the Prisma `where` clause based on role visibility rules:
-   * - super-admin / admin: see all
+   * - super-admin: sees all; admin / assistant-admin: their anchor territory
    * - director/assistant-union: own union templates + local_field templates under that union
    * - director/assistant-lf: own local_field templates + parent union templates
    * - director/deputy-director (CLUB): read only — same as lf admin visibility
@@ -97,6 +116,49 @@ export class CamporeeEventTemplatesService {
       if (filters.union_id) base.union_id = filters.union_id;
       if (filters.local_field_id) base.local_field_id = filters.local_field_id;
       return base;
+    }
+
+    const tier = this.adminTier(authorization);
+    if (tier) {
+      if (filters.scope) base.scope = filters.scope;
+      if (filters.union_id) base.union_id = filters.union_id;
+      if (filters.local_field_id) base.local_field_id = filters.local_field_id;
+      if (tier.level === 'union') {
+        return {
+          ...base,
+          OR: [
+            { scope: 'union', union_id: tier.unionId },
+            { scope: 'local_field', local_field: { union_id: tier.unionId } },
+          ],
+        };
+      }
+      if (tier.level === 'local_field') {
+        return {
+          ...base,
+          OR: [
+            { scope: 'local_field', local_field_id: tier.localFieldId },
+            {
+              scope: 'union',
+              union: {
+                local_fields: { some: { local_field_id: tier.localFieldId } },
+              },
+            },
+          ],
+        };
+      }
+      if (tier.level === 'division') {
+        return {
+          ...base,
+          OR: [
+            { scope: 'union', union: { division_id: tier.divisionId } },
+            {
+              scope: 'local_field',
+              local_field: { unions: { division_id: tier.divisionId } },
+            },
+          ],
+        };
+      }
+      return { ...base, event_template_id: -1 }; // unconfigured: no reach
     }
 
     const unionId = this.getUnionIdFromGrant(authorization);
@@ -567,6 +629,45 @@ export class CamporeeEventTemplatesService {
   ) {
     if (this.isSuperOrAdmin(authorization)) return;
 
+    const tier = this.adminTier(authorization);
+    if (tier) {
+      // Admin / assistant-admin mutate templates inside their anchor only.
+      const deny = () =>
+        new ForbiddenException(ErrorCode.CAMPOREE_EVENT_TEMPLATE_ACCESS_DENIED);
+      if (tier.level === 'unconfigured' || tier.level === 'open') throw deny();
+      if (scope === 'union' && unionId !== undefined) {
+        if (tier.level === 'union' && tier.unionId === unionId) return;
+        if (tier.level === 'division') {
+          const union = await this.prisma.unions.findUnique({
+            where: { union_id: unionId },
+            select: { division_id: true },
+          });
+          if (union?.division_id === tier.divisionId) return;
+        }
+        throw deny();
+      }
+      if (scope === 'local_field' && localFieldId !== undefined) {
+        if (tier.level === 'local_field' && tier.localFieldId === localFieldId)
+          return;
+        if (tier.level === 'union' || tier.level === 'division') {
+          const lf = await this.prisma.local_fields.findUnique({
+            where: { local_field_id: localFieldId },
+            select: {
+              union_id: true,
+              unions: { select: { division_id: true } },
+            },
+          });
+          if (
+            tier.level === 'union'
+              ? lf?.union_id === tier.unionId
+              : lf?.unions?.division_id === tier.divisionId
+          )
+            return;
+        }
+      }
+      throw deny();
+    }
+
     if (scope === 'union') {
       const grantUnionId = this.getUnionIdFromGrant(authorization);
       if (!grantUnionId || grantUnionId !== unionId) {
@@ -598,6 +699,51 @@ export class CamporeeEventTemplatesService {
     authorization: AuthorizationSnapshot,
   ) {
     if (this.isSuperOrAdmin(authorization)) return;
+
+    const tier = this.adminTier(authorization);
+    if (tier) {
+      if (tier.level === 'union') {
+        if (template.scope === 'union' && template.union_id === tier.unionId)
+          return;
+        if (template.scope === 'local_field') {
+          const lf = await this.prisma.local_fields.findUnique({
+            where: { local_field_id: template.local_field_id! },
+            select: { union_id: true },
+          });
+          if (lf?.union_id === tier.unionId) return;
+        }
+      } else if (tier.level === 'local_field') {
+        if (
+          template.scope === 'local_field' &&
+          template.local_field_id === tier.localFieldId
+        )
+          return;
+        if (template.scope === 'union') {
+          const lf = await this.prisma.local_fields.findUnique({
+            where: { local_field_id: tier.localFieldId },
+            select: { union_id: true },
+          });
+          if (lf?.union_id === template.union_id) return;
+        }
+      } else if (tier.level === 'division') {
+        if (template.scope === 'union') {
+          const union = await this.prisma.unions.findUnique({
+            where: { union_id: template.union_id! },
+            select: { division_id: true },
+          });
+          if (union?.division_id === tier.divisionId) return;
+        } else {
+          const lf = await this.prisma.local_fields.findUnique({
+            where: { local_field_id: template.local_field_id! },
+            select: { unions: { select: { division_id: true } } },
+          });
+          if (lf?.unions?.division_id === tier.divisionId) return;
+        }
+      }
+      throw new ForbiddenException(
+        ErrorCode.CAMPOREE_EVENT_TEMPLATE_ACCESS_DENIED,
+      );
+    }
 
     const unionId = this.getUnionIdFromGrant(authorization);
     const lfId = this.getLfIdFromGrant(authorization);

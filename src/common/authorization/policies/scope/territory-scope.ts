@@ -76,7 +76,7 @@ export class TerritoryScopeValidator {
 
   /**
    * Owner-level check for a union camporee: only actors whose territory
-   * covers the organizing union (or the legacy country fallback). Unlike
+   * covers the organizing union. Unlike
    * validateUnionCamporeeScope, participating local-field and club actors are
    * not admitted.
    */
@@ -89,8 +89,7 @@ export class TerritoryScopeValidator {
         resolved,
         this.toHierarchyScope(resourceScope),
         'current-write',
-      ) ||
-      this.canUseLegacyCountryFallback(resolved, resourceScope)
+      )
     ) {
       return;
     }
@@ -109,10 +108,6 @@ export class TerritoryScopeValidator {
         'current-write',
       )
     ) {
-      return true;
-    }
-
-    if (this.canUseLegacyCountryFallback(resolved, resourceScope)) {
       return true;
     }
 
@@ -137,10 +132,6 @@ export class TerritoryScopeValidator {
         'current-write',
       )
     ) {
-      return true;
-    }
-
-    if (this.canUseLegacyCountryFallback(resolved, resourceScope)) {
       return true;
     }
 
@@ -201,26 +192,6 @@ export class TerritoryScopeValidator {
       union_id: scope.unionId ?? null,
       local_field_id: 'localFieldId' in scope ? scope.localFieldId : null,
     };
-  }
-
-  canUseLegacyCountryFallback(
-    resolved: ResolvedAuthorizationProfile,
-    resourceScope: Pick<ResolvedTerritoryScope, 'divisionId' | 'countryId'>,
-  ): boolean {
-    // Country is geography now, not authority. Keep this fallback only for
-    // legacy resource resolvers that cannot provide a division yet.
-    if (typeof resourceScope.divisionId === 'number') {
-      return false;
-    }
-
-    const actor = ActorScope.from(resolved);
-
-    return (
-      typeof resourceScope.countryId === 'number' &&
-      typeof actor.countryId === 'number' &&
-      actor.countryId === resourceScope.countryId &&
-      actor.hasRole(GlobalRole.ADMIN)
-    );
   }
 
   hasGlobalRole(

@@ -5,6 +5,7 @@ import {
   clubSectionScopeWhere,
 } from './actor-section-scope';
 import { ActorScope } from './actor-scope';
+import { clubsWhereForActor } from './actor-territory-scope';
 import {
   COORDINATOR_ROLES,
   DIVISION_ROLES,
@@ -25,8 +26,17 @@ import { PrismaService } from '../../prisma/prisma.service';
  */
 export type ReviewChannel = { role: string; scope: ActorSectionScope };
 
+const ADMIN_TERRITORIAL: ReadonlySet<string> = new Set([
+  GlobalRole.ADMIN,
+  GlobalRole.ASSISTANT_ADMIN,
+]);
+
 export type ReviewerScopeOptions = {
-  /** Roles that review everywhere, no territory needed (checked in order). */
+  /**
+   * Roles that review everywhere (checked in order). `admin` and
+   * `assistant-admin` listed here are territorial instead: they review the
+   * clubs of their anchor level, and nothing without an anchor.
+   */
   everywhere: readonly string[];
   /** Also open a union channel and a division channel (director-union, director-dia...). */
   includeUnionDivision?: boolean;
@@ -35,7 +45,9 @@ export type ReviewerScopeOptions = {
 /**
  * Who a reviewer may reach for one review permission. A role only counts when
  * it carries that permission. Channels, in priority order:
- *  - `everywhere` roles (admin, super-admin...): all sections;
+ *  - `everywhere` roles (super-admin): all sections;
+ *  - admin / assistant-admin: clubs of their anchor territory (union, local
+ *    field, then division);
  *  - Local Field (director-lf, assistant-lf): clubs of their local field;
  *  - Union / Division roles (only with `includeUnionDivision`): clubs of
  *    their union / division;
@@ -73,13 +85,31 @@ export class ReviewerScopeService {
     const held = (names: readonly string[]) =>
       names.find((name) => reviewerRoles.has(name));
 
-    const everywhere = held(options.everywhere);
+    // admin / assistant-admin are territorial, never "everywhere": they get a
+    // channel for their anchor level below. Only the other roles listed (in
+    // practice super-admin) review everywhere.
+    const everywhere = held(
+      options.everywhere.filter((name) => !ADMIN_TERRITORIAL.has(name)),
+    );
     if (everywhere) {
       return [{ role: everywhere, scope: { all: true } }];
     }
 
     const channels: ReviewChannel[] = [];
     const actor = ActorScope.from(resolved);
+
+    const adminRole = held(
+      options.everywhere.filter((name) => ADMIN_TERRITORIAL.has(name)),
+    );
+    if (adminRole) {
+      const clubs = this.adminClubsWhere(actor);
+      if (clubs) {
+        channels.push({
+          role: adminRole,
+          scope: { all: false, sectionIds: [], clubs },
+        });
+      }
+    }
 
     const localFieldRole = held(LOCAL_FIELD_ROLES);
     const localFieldId = actor.localFieldId;
@@ -146,6 +176,22 @@ export class ReviewerScopeService {
       }
     }
     return channels;
+  }
+
+  /**
+   * Clubs of the territory an admin / assistant-admin is anchored to (union,
+   * then local field, then division); null when they have no anchor.
+   */
+  private adminClubsWhere(actor: ActorScope): Prisma.clubsWhereInput | null {
+    const tier = actor.territorialTier();
+    if (
+      tier.level === 'unconfigured' ||
+      tier.level === 'all' ||
+      tier.level === 'open'
+    ) {
+      return null;
+    }
+    return clubsWhereForActor(tier);
   }
 
   /** Every channel merged into one section scope (for lists and counts). */

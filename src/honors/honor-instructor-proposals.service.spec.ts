@@ -868,8 +868,6 @@ describe('HonorInstructorProposalsService (B9, D11)', () => {
     it.each([
       ['super-admin', null],
       ['super-admin', 99],
-      ['admin', null],
-      ['assistant-admin', null],
       ['director-lf', LOCAL_FIELD],
       ['assistant-lf', LOCAL_FIELD],
       ['admin', LOCAL_FIELD],
@@ -886,6 +884,8 @@ describe('HonorInstructorProposalsService (B9, D11)', () => {
       ['director-lf', 99],
       ['assistant-lf', 99],
       ['admin', 99],
+      ['admin', null],
+      ['assistant-admin', null],
     ])(
       '%s of ANOTHER local field gets 403 on approve and reject, nothing written',
       async (role, localField) => {

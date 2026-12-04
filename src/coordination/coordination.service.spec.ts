@@ -306,4 +306,53 @@ describe('CoordinationService', () => {
       await expect(service.listAssignments('actor', 10)).resolves.toEqual([]);
     });
   });
+  describe('resolveCoordinatorLikeSectionScope (admin is territorial)', () => {
+    const withTerritory = (
+      roles: string[],
+      global: Record<string, { id: number }> = {},
+    ) => ({
+      authorization: {
+        ...actorWith(...roles).authorization,
+        effective: { scope: { global } },
+      },
+    });
+
+    it('keeps super-admin unfiltered', async () => {
+      authorizationContext.resolveUserAuthorization.mockResolvedValue(
+        withTerritory(['super-admin']),
+      );
+      await expect(
+        service.resolveCoordinatorLikeSectionScope('actor'),
+      ).resolves.toBeUndefined();
+    });
+
+    it('limits an admin anchored to a union to that union sections', async () => {
+      authorizationContext.resolveUserAuthorization.mockResolvedValue(
+        withTerritory(['admin'], { union: { id: 7 } }),
+      );
+      prisma.club_sections.findMany.mockResolvedValue([{ club_section_id: 5 }]);
+      await expect(
+        service.resolveCoordinatorLikeSectionScope('actor'),
+      ).resolves.toEqual([5]);
+      expect(prisma.club_sections.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: {
+            active: true,
+            clubs: {
+              is: { active: true, local_fields: { union_id: 7 } },
+            },
+          },
+        }),
+      );
+    });
+
+    it('gives an assistant-admin without territory no reach', async () => {
+      authorizationContext.resolveUserAuthorization.mockResolvedValue(
+        withTerritory(['assistant-admin']),
+      );
+      await expect(
+        service.resolveCoordinatorLikeSectionScope('actor'),
+      ).rejects.toMatchObject({ code: ErrorCode.ADMIN_USER_SCOPE_MISSING });
+    });
+  });
 });

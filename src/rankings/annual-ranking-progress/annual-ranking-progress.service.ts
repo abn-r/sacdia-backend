@@ -19,6 +19,9 @@ import type {
   AnnualRankingProgressTierDto,
 } from './dto/annual-ranking-progress-response.dto';
 import { GlobalRole } from '../../common/authorization/roles';
+import { ActorScope } from '../../common/authorization/actor-scope';
+import { actorCanAccessHierarchyScope } from '../../common/authorization/actor-territory-scope';
+import { ADMIN_SCOPE_ROLES } from '../../common/authorization/role-sets';
 
 @Injectable()
 export class AnnualRankingProgressService {
@@ -50,7 +53,12 @@ export class AnnualRankingProgressService {
             club_id: true,
             name: true,
             local_field_id: true,
-            local_fields: { select: { union_id: true } },
+            local_fields: {
+              select: {
+                union_id: true,
+                unions: { select: { division_id: true } },
+              },
+            },
           },
         },
       },
@@ -75,6 +83,8 @@ export class AnnualRankingProgressService {
       sectionId,
       clubId: section.clubs.club_id,
       localFieldId: section.clubs.local_field_id,
+      unionId: section.clubs.local_fields?.union_id ?? null,
+      divisionId: section.clubs.local_fields?.unions?.division_id ?? null,
     });
 
     const [config, tiers, enrollment, year] = await Promise.all([
@@ -228,16 +238,40 @@ export class AnnualRankingProgressService {
 
   private assertCanReadSection(
     profile: ResolvedAuthorizationProfile | undefined,
-    scope: { sectionId: number; clubId: number; localFieldId: number },
+    scope: {
+      sectionId: number;
+      clubId: number;
+      localFieldId: number;
+      unionId?: number | null;
+      divisionId?: number | null;
+    },
   ): void {
     if (!profile) return;
 
+    // Admin / assistant-admin are territorial: they read the sections inside
+    // their anchor and never inherit `read_global` from the permission set.
+    const actor = ActorScope.from(profile);
+    if (actor.hasRole(GlobalRole.SUPER_ADMIN)) return;
+    if (actor.hasAnyRole(ADMIN_SCOPE_ROLES)) {
+      const tier = actor.territorialTier();
+      if (tier.level === 'unconfigured') {
+        throw new AppForbiddenException(ErrorCode.ADMIN_USER_SCOPE_MISSING);
+      }
+      if (
+        !actorCanAccessHierarchyScope(tier, {
+          local_field_id: scope.localFieldId,
+          union_id: scope.unionId,
+          division_id: scope.divisionId,
+        })
+      ) {
+        throw new AppForbiddenException(ErrorCode.GUARD_PERMISSION_DENIED);
+      }
+      return;
+    }
+
     const permissions = profile.authorization.effective.permissions;
     const hasGlobalAccess = profile.authorization.grants.global_roles.some(
-      (grant) =>
-        ([GlobalRole.SUPER_ADMIN, GlobalRole.ADMIN] as string[]).includes(
-          grant.role_name,
-        ) || grant.permissions.includes('section_rankings:read_global'),
+      (grant) => grant.permissions.includes('section_rankings:read_global'),
     );
     if (
       hasGlobalAccess ||

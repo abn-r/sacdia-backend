@@ -204,13 +204,11 @@ const ACTORS: Array<{
       'club_roles.succeed_director',
       'coordination.hub_view',
       'coordination.manage',
-      'field_payment_orders.review',
       'honors.review_instructor_proposals',
       'investiture.configure_field_window',
       'investiture.consult_field_window',
       'rbac.view_user_roles',
       'reports.regenerate_periodic',
-      'reports.view_all',
       'service_credentials.review',
       'system.config.read',
       'users.create_in_scope',
@@ -1033,13 +1031,16 @@ describe('territorial supervision capabilities', () => {
     },
   );
 
-  it.each(['super-admin', 'admin'])(
-    '%s keeps reports.view_all and has no persona key',
-    (role) => {
+  it.each([
+    ['super-admin', true],
+    ['admin', false],
+  ])(
+    '%s: reports.view_all is %s (admin reads its anchored territory), no persona key',
+    (role, viewAll) => {
       const keys = held(
         resolvedFor({ globalRoles: [role], global: { union: 2 } }),
       );
-      expect(keys).toContain('reports.view_all');
+      expect(keys.includes('reports.view_all')).toBe(viewAll);
       expect(keys).not.toContain('supervision.app_view');
       expect(keys).not.toContain('reports.view_territory');
     },

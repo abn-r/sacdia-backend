@@ -1,3 +1,4 @@
+import { ErrorCode } from '../common/errors/error-codes';
 import { Test } from '@nestjs/testing';
 import { JwtService } from '@nestjs/jwt';
 import { QrService } from './qr.service';
@@ -20,6 +21,7 @@ describe('QrService', () => {
   const mockAuthorizationContextService = {
     resolveUserAuthorization: jest.fn(),
     hasAnyGlobalRole: jest.fn(),
+    canManageClub: jest.fn(),
   };
   const mockCoordinationService = {
     getEffectiveCoordinatorSectionIds: jest.fn(),
@@ -738,6 +740,46 @@ describe('QrService', () => {
         user_id: 'member-1',
         avatar: null,
       },
+    });
+  });
+  describe('activity attendance scope for admin roles', () => {
+    const activity = {
+      is_joint: false,
+      club_section_id: 10,
+      club_sections: { club_section_id: 10, main_club_id: 99 },
+      activity_instances: [],
+    };
+    const call = () =>
+      (service as any).assertCallerCanManageActivity('caller', activity);
+    const asRoles = (...held: string[]) =>
+      mockAuthorizationContextService.hasAnyGlobalRole.mockImplementation(
+        (_id: string, roles: string[]) =>
+          Promise.resolve(roles.some((role) => held.includes(role))),
+      );
+
+    it('lets super-admin scan anywhere without a territory check', async () => {
+      asRoles('super-admin');
+      await expect(call()).resolves.toBeUndefined();
+      expect(
+        mockAuthorizationContextService.canManageClub,
+      ).not.toHaveBeenCalled();
+    });
+
+    it('lets an admin scan inside its territory', async () => {
+      asRoles('admin');
+      mockAuthorizationContextService.canManageClub.mockResolvedValue(true);
+      await expect(call()).resolves.toBeUndefined();
+      expect(
+        mockAuthorizationContextService.canManageClub,
+      ).toHaveBeenCalledWith('caller', 99);
+    });
+
+    it('denies an admin outside its territory or without one', async () => {
+      asRoles('assistant-admin');
+      mockAuthorizationContextService.canManageClub.mockResolvedValue(false);
+      await expect(call()).rejects.toMatchObject({
+        code: ErrorCode.QR_ACCESS_DENIED,
+      });
     });
   });
 });

@@ -235,7 +235,7 @@ describe('CertificationCloseoutController', () => {
       });
     });
 
-    it('grants globalAccess to admin/super-admin without a local_field scope', async () => {
+    it('grants globalAccess to super-admin without a local_field scope', async () => {
       service.certify.mockResolvedValue({ status: 'CERTIFIED' });
 
       const adminRequest = buildRequest({
@@ -258,6 +258,33 @@ describe('CertificationCloseoutController', () => {
 
       expect(service.certify).toHaveBeenCalledWith(
         { userId: REVIEWER_ID, localFieldId: undefined, globalAccess: true },
+        ENROLLMENT_ID,
+      );
+    });
+
+    it('gives admin without a local_field scope no global access', async () => {
+      service.certify.mockResolvedValue({ status: 'CERTIFIED' });
+
+      const adminRequest = buildRequest({
+        authorizationProfile: {
+          authorization: {
+            grants: {
+              global_roles: [
+                { role_name: 'admin', permissions: [], scope: {} },
+              ],
+            },
+            effective: {
+              permissions: ['certifications:certify'],
+              scope: { global: {}, club: null },
+            },
+          },
+        },
+      });
+
+      await controller.certify(adminRequest as any, ENROLLMENT_ID);
+
+      expect(service.certify).toHaveBeenCalledWith(
+        { userId: REVIEWER_ID, localFieldId: undefined, globalAccess: false },
         ENROLLMENT_ID,
       );
     });

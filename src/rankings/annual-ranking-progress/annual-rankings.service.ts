@@ -20,6 +20,8 @@ import type {
   AnnualRankingLeaderboardRowDto,
 } from './dto/annual-ranking-leaderboard-response.dto';
 import { GlobalRole } from '../../common/authorization/roles';
+import { ActorScope } from '../../common/authorization/actor-scope';
+import { ADMIN_SCOPE_ROLES } from '../../common/authorization/role-sets';
 
 const GENERAL_RANKING_CATEGORY_ID = '00000000-0000-0000-0000-000000000000';
 
@@ -218,12 +220,22 @@ export class AnnualRankingsService {
   ): Promise<void> {
     if (!profile) return;
 
+    // Admin / assistant-admin are territorial: they read the local fields of
+    // their anchor and never inherit `read_global` from the permission set.
+    const actor = ActorScope.from(profile);
+    if (actor.hasRole(GlobalRole.SUPER_ADMIN)) return;
+    if (actor.hasAnyRole(ADMIN_SCOPE_ROLES)) {
+      await assertLocalFieldInActorScope(
+        this.prisma,
+        localFieldId,
+        actor.territorialTier(),
+      );
+      return;
+    }
+
     const permissions = profile.authorization.effective.permissions;
     const hasGlobalAccess = profile.authorization.grants.global_roles.some(
-      (grant) =>
-        ([GlobalRole.SUPER_ADMIN, GlobalRole.ADMIN] as string[]).includes(
-          grant.role_name,
-        ) || grant.permissions.includes('section_rankings:read_global'),
+      (grant) => grant.permissions.includes('section_rankings:read_global'),
     );
 
     if (hasGlobalAccess || permissions.includes('section_rankings:read_global'))

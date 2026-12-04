@@ -187,13 +187,13 @@ const localFieldCamporeeReviewer: CapabilityPredicate = every(
 
 /**
  * Mirrors `resolveOrderActor` (`field-payment-orders/order-actor.ts`): a local
- * field role reviews with the field of its global scope OR the field of its
- * active club grant; platform admins review everywhere.
+ * field role or an admin reviews with the field of its global scope OR the
+ * field of its active club grant; only super-admin reviews everywhere.
  */
 const fieldPaymentOrderReviewer: CapabilityPredicate = some(
-  globalRoleIn(PLATFORM_ADMINS),
+  globalRoleIn([GlobalRole.SUPER_ADMIN]),
   every(
-    globalRoleIn(LOCAL_FIELD_ROLES),
+    globalRoleIn([...LOCAL_FIELD_ROLES, GlobalRole.ADMIN]),
     ({ territory, activeClubLocalFieldId }) =>
       territory.local_field_id !== null || activeClubLocalFieldId !== null,
   ),
@@ -355,7 +355,8 @@ export const CAPABILITY_DEFINITIONS: Record<
   'reports.regenerate_periodic': globalRoleIn(PLATFORM_ADMINS),
   // Platform admins only: División roles are scoped to their own division and
   // read it through `reports.view_territory`.
-  'reports.view_all': globalRoleIn(PLATFORM_ADMINS),
+  // Admin reads the reports of its anchored territory, not all of them.
+  'reports.view_all': globalRoleIn([GlobalRole.SUPER_ADMIN]),
   'reports.view_local_field': every(
     globalRoleIn([GlobalRole.ASSISTANT_ADMIN, ...LOCAL_FIELD_ROLES]),
     ({ territory }) => territory.local_field_id !== null,

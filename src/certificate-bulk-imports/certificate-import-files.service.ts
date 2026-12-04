@@ -478,13 +478,6 @@ export class CertificateImportFilesService {
     ) {
       return;
     }
-    if (
-      (roles.has(GlobalRole.ADMIN) || roles.has(GlobalRole.ASSISTANT_ADMIN)) &&
-      actor?.local_field_id == null
-    ) {
-      return;
-    }
-
     throw new ForbiddenException('CERTIFICATE_IMPORT_FILE_FORBIDDEN');
   }
 

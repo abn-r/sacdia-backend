@@ -352,9 +352,9 @@ describe('MonthlyReportsService admin list authorization', () => {
     });
   });
 
-  it('allows admin to request an arbitrary local_field_id filter', async () => {
+  it('allows super-admin to request an arbitrary local_field_id filter', async () => {
     mockAuthorizationContext.resolveUserAuthorization.mockResolvedValue(
-      resolvedAuth({ roles: ['admin'] }),
+      resolvedAuth({ roles: ['super-admin'] }),
     );
 
     await service.listForAdmin('admin-user', { localFieldId: 99 });

@@ -1564,8 +1564,6 @@ describe('CertificateBulkImportApplicationService', () => {
   it.each([
     ['director-lf', 7],
     ['assistant-lf', 7],
-    ['admin', null],
-    ['assistant-admin', null],
     ['super-admin', 99],
   ] as const)(
     'IA-61 accredits a same-year certificate after CLOSED_YEAR when the reviewer is %s',
@@ -1655,8 +1653,10 @@ describe('CertificateBulkImportApplicationService', () => {
   it.each([
     ['admin', 8],
     ['assistant-lf', 8],
+    ['admin', null],
+    ['assistant-admin', null],
   ] as const)(
-    'IA61-H5 rejects %s of another field with a coded 403',
+    'IA61-H5 rejects %s (field %s) outside their field with a coded 403',
     async (roleName, localFieldId) => {
       const modifiedAt = stubEndedSameYearApproval(roleName, localFieldId);
       tx.investiture_authorization_people.findMany.mockResolvedValue([

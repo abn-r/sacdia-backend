@@ -15,9 +15,12 @@ import {
 } from '../common/errors/app.exception';
 import { ErrorCode } from '../common/errors/error-codes';
 import {
+  isLocalFieldInActorScope,
   LOCAL_FIELD_ROLES,
   memberInLocalFieldWhere,
+  resolveActorTerritoryScope,
   toTerritoryId,
+  usersWhereForActor,
 } from '../common/authorization/actor-territory-scope';
 import { MemberTerritoryScopeService } from '../common/authorization/member-territory-scope.service';
 import { decodeMultipartFileName } from '../common/utils/multipart-file-name';
@@ -307,11 +310,7 @@ export class InsuranceService {
       ),
     );
 
-    if (
-      roleNames.has(GlobalRole.ADMIN) ||
-      roleNames.has(GlobalRole.ASSISTANT_ADMIN) ||
-      roleNames.has(GlobalRole.SUPER_ADMIN)
-    ) {
+    if (roleNames.has(GlobalRole.SUPER_ADMIN)) {
       if (localFieldId === undefined) {
         return {};
       }
@@ -321,6 +320,40 @@ export class InsuranceService {
           localFieldId,
           await this.memberScope.effectiveAssignmentForLocalField(localFieldId),
         ),
+      };
+    }
+
+    if (
+      roleNames.has(GlobalRole.ADMIN) ||
+      roleNames.has(GlobalRole.ASSISTANT_ADMIN)
+    ) {
+      // Territorial like the director of their anchor level; no anchor, no reach.
+      const tier = resolveActorTerritoryScope(resolved);
+      if (tier.level === 'unconfigured' || tier.level === 'open') {
+        throw new AppForbiddenException(ErrorCode.ADMIN_USER_SCOPE_MISSING);
+      }
+      const inTerritory = usersWhereForActor(
+        tier,
+        await this.memberScope.effectiveAssignmentForScope(tier),
+      );
+      if (localFieldId === undefined) {
+        return { users: inTerritory };
+      }
+      if (!(await isLocalFieldInActorScope(this.prisma, localFieldId, tier))) {
+        throw new AppForbiddenException(ErrorCode.GUARD_PERMISSION_DENIED);
+      }
+      return {
+        users: {
+          AND: [
+            inTerritory,
+            memberInLocalFieldWhere(
+              localFieldId,
+              await this.memberScope.effectiveAssignmentForLocalField(
+                localFieldId,
+              ),
+            ),
+          ],
+        },
       };
     }
 

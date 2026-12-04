@@ -85,13 +85,21 @@ describe('LocalFieldDashboardService division scope', () => {
     });
   });
 
-  it('platform admins read any local field without a lookup', async () => {
-    const { service, prisma, compute } = setup(profile(['admin']), false);
+  it('super-admin reads any local field without a lookup', async () => {
+    const { service, prisma, compute } = setup(profile(['super-admin']), false);
 
     await service.getDashboard('admin-user', 99);
 
     expect(prisma.local_fields.findFirst).not.toHaveBeenCalled();
     expect(compute).toHaveBeenCalledWith(99);
+  });
+
+  it('an admin without a territory reaches nothing', async () => {
+    const { service } = setup(profile(['admin']), false);
+
+    await expect(service.getDashboard('admin-user', 99)).rejects.toMatchObject({
+      code: ErrorCode.ADMIN_USER_SCOPE_MISSING,
+    });
   });
 
   it('a union actor keeps checking the field against its union (unchanged)', async () => {

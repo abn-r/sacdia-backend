@@ -259,8 +259,8 @@ export class CertificationCloseoutController {
     const localFieldId =
       profile.authorization.effective.scope.global.local_field?.id;
     const globalAccess =
-      (roles.has(GlobalRole.ADMIN) || roles.has(GlobalRole.SUPER_ADMIN)) &&
-      typeof localFieldId !== 'number';
+      // Only super-admin is national; admin acts inside its anchored local field.
+      roles.has(GlobalRole.SUPER_ADMIN) && typeof localFieldId !== 'number';
 
     return {
       userId,

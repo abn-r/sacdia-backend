@@ -52,7 +52,7 @@ export type AuthorizationTenantBindingKind =
  *
  * `union_camporee_participant` (union camporee id): same predicate as the
  * `union_camporee` resource policy (`validateUnionCamporeeScope`): owner union
- * hierarchy, legacy country fallback, participating local field with an
+ * hierarchy, participating local field with an
  * active `union_camporee_local_fields` row, or a club actor whose active local
  * field participates. The `union_camporee` bind kind stays owner-only.
  *
