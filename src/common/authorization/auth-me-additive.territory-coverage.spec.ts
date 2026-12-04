@@ -52,7 +52,7 @@ const BASELINE_KEYS = [
   'club_roles.designate_director',
   'club_roles.succeed_director',
   'club_sections.create_active',
-  'clubs.deactivate_active',
+  'clubs.deactivate',
   'clubs.manage_active',
   'coordination.hub_view',
   'coordination.manage',

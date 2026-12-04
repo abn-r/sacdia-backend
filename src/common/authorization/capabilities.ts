@@ -320,7 +320,12 @@ export const CAPABILITY_DEFINITIONS: Record<
   'club_roles.designate_director': sectionRoleManager,
   'club_roles.succeed_director': sectionRoleManager,
   'club_sections.create_active': clubRoleIn(CLUB_DIRECTION),
-  'clubs.deactivate_active': clubRoleIn([ClubRole.DIRECTOR]),
+  // Mirrors DELETE /clubs/:clubId and POST .../reactivate: clubs:delete is
+  // super-admin and the local field; ClubPolicy keeps the field in its territory.
+  'clubs.deactivate': globalRoleIn([
+    GlobalRole.SUPER_ADMIN,
+    ...LOCAL_FIELD_ROLES,
+  ]),
   'clubs.manage_active': clubRoleIn(CLUB_MANAGEMENT_STAFF),
   'clubs.view_territory': territorialSupervisor,
   'coordination.hub_view': coordinationHubView,
@@ -332,7 +337,11 @@ export const CAPABILITY_DEFINITIONS: Record<
   'folders.evaluate': levelIn(...LEVELS_WITH_TERRITORY),
   'honors.review_instructor_proposals': localFieldReviewer,
   'institutional_certificates.review': globalRoleIn(SUPER_ADMIN_ONLY),
-  'investiture.assign_district_pastors': globalRoleIn(LOCAL_FIELD_ROLES),
+  // Mirrors the route's @ExactGlobalRoles(super-admin, director-lf, assistant-lf).
+  'investiture.assign_district_pastors': globalRoleIn([
+    GlobalRole.SUPER_ADMIN,
+    ...LOCAL_FIELD_ROLES,
+  ]),
   'investiture.authorize_requests': globalRoleIn([
     ...LOCAL_FIELD_ROLES,
     GlobalRole.PASTOR,

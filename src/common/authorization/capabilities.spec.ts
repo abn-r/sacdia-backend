@@ -156,6 +156,7 @@ const ACTORS: Array<{
       'club_roles.assign_section',
       'club_roles.designate_director',
       'club_roles.succeed_director',
+      'clubs.deactivate',
       'clubs.view_territory',
       'coordination.hub_view',
       'coordination.manage',
@@ -163,6 +164,7 @@ const ACTORS: Array<{
       'folders.evaluate',
       'honors.review_instructor_proposals',
       'institutional_certificates.review',
+      'investiture.assign_district_pastors',
       'investiture.configure_field_window',
       'investiture.consult_field_window',
       'rbac.manage',
@@ -230,7 +232,7 @@ const ACTORS: Array<{
       union_id: null,
       local_field_id: 3,
     },
-    assignable: [],
+    assignable: sorted([...T5, ...LF, ...UNION, ...DIA]),
     capabilities: [
       'admin_panel.access',
       'annual_progress.configure_national',
@@ -248,6 +250,7 @@ const ACTORS: Array<{
       'reports.view_local_field',
       'scoring_categories.manage',
       'system.config.read',
+      'users.create_in_scope',
     ],
   },
   {
@@ -280,6 +283,7 @@ const ACTORS: Array<{
       'club_roles.assign_section',
       'club_roles.designate_director',
       'club_roles.succeed_director',
+      'clubs.deactivate',
       'clubs.view_territory',
       'coordination.hub_view',
       'coordination.manage',
@@ -428,7 +432,6 @@ const ACTORS: Array<{
       'club.staff_mode',
       'club_roles.assign_section',
       'club_sections.create_active',
-      'clubs.deactivate_active',
       'clubs.manage_active',
       'investiture.board',
       'scoring_categories.manage',
@@ -555,8 +558,11 @@ describe('capabilities catalog', () => {
       expect(byKey('investiture.authorize_requests')['super-admin']).toBe(
         false,
       );
+    });
+
+    it('lets super-admin assign district pastors, as the route does', () => {
       expect(byKey('investiture.assign_district_pastors')['super-admin']).toBe(
-        false,
+        true,
       );
     });
 

@@ -1838,6 +1838,23 @@ WHERE r.role_name IN ('secretary', 'secretary-treasurer', 'deputy-director', 'di
 ON CONFLICT (role_id, permission_id) DO NOTHING;
 
 -- ============================
+-- clubs:delete — desactivar y reactivar clubes del campo local
+-- ============================
+-- DELETE /clubs/:clubId y POST /clubs/:clubId/reactivate. Va aquí, después de
+-- las copias de assistant-lf, para que unión y división no lo hereden.
+-- super-admin ya lo tiene; admin y assistant-admin no reciben ningún *:delete.
+INSERT INTO role_permissions (role_permission_id, role_id, permission_id)
+SELECT gen_random_uuid(), r.role_id, p.permission_id
+FROM roles r
+CROSS JOIN permissions p
+WHERE r.role_name IN ('director-lf', 'assistant-lf')
+  AND r.role_category = 'GLOBAL'
+  AND r.active = true
+  AND p.active = true
+  AND p.permission_name = 'clubs:delete'
+ON CONFLICT (role_id, permission_id) DO NOTHING;
+
+-- ============================
 -- units:create / units:delete — create is club management; delete is direction
 -- ============================
 INSERT INTO role_permissions (role_permission_id, role_id, permission_id)

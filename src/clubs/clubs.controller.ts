@@ -8,6 +8,8 @@ import {
   Query,
   Body,
   Headers,
+  HttpCode,
+  HttpStatus,
   ParseIntPipe,
   Request,
   UseGuards,
@@ -226,17 +228,35 @@ export class ClubsController {
     return this.clubsService.update(clubId, dto);
   }
 
+  // clubs:delete: super-admin and the local field (director-lf, assistant-lf).
+  // ClubPolicy keeps the local field inside its own territory. The club board
+  // never deactivates its club.
   @Delete(':clubId')
-  @UseGuards(ClubRolesGuard)
-  @ClubRoles(ClubRole.DIRECTOR)
   @RequirePermissions('clubs:delete')
   @AuthorizationResource({ type: 'club', clubIdParam: 'clubId' })
-  @ApiOperation({ summary: 'Desactivar club (requiere rol director)' })
+  @ApiOperation({
+    summary: 'Desactivar club (super-admin o campo local del club)',
+  })
   @ApiParam({ name: 'clubId', type: Number })
   @ApiResponse({ status: 200, description: 'Club desactivado' })
   @ApiResponse({ status: 403, description: 'Permisos insuficientes' })
   async remove(@Param('clubId', ParseIntPipe) clubId: number) {
     return this.clubsService.remove(clubId);
+  }
+
+  // Same rule as DELETE: whoever deactivates a club reactivates it.
+  @Post(':clubId/reactivate')
+  @HttpCode(HttpStatus.OK)
+  @RequirePermissions('clubs:delete')
+  @AuthorizationResource({ type: 'club', clubIdParam: 'clubId' })
+  @ApiOperation({
+    summary: 'Reactivar club (super-admin o campo local del club)',
+  })
+  @ApiParam({ name: 'clubId', type: Number })
+  @ApiResponse({ status: 200, description: 'Club reactivado' })
+  @ApiResponse({ status: 403, description: 'Permisos insuficientes' })
+  async reactivate(@Param('clubId', ParseIntPipe) clubId: number) {
+    return this.clubsService.reactivate(clubId);
   }
 
   // ========================================
