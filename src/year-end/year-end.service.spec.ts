@@ -63,6 +63,50 @@ describe('YearEndService', () => {
     };
   };
 
+  it('generates open drafts and delivers every generated monthly report on the club behalf', async () => {
+    const { prisma } = createPrismaMock();
+    prisma.monthly_reports.findMany.mockResolvedValue([
+      {
+        monthly_report_id: 'draft-report',
+        club_enrollment_id: 'enrollment-1',
+        status: 'draft',
+      },
+      {
+        monthly_report_id: 'generated-report',
+        club_enrollment_id: 'enrollment-1',
+        status: 'generated',
+      },
+    ]);
+    const monthlyReportsService = {
+      generate: jest.fn().mockResolvedValue({}),
+      deliverAutomatically: jest.fn().mockResolvedValue(true),
+    };
+    const service = new YearEndService(
+      prisma as never,
+      monthlyReportsService as never,
+      { invalidateCurrentYearCache: jest.fn() } as never,
+      { snapshotForClub: jest.fn().mockResolvedValue(null) } as never,
+    );
+
+    await service.closeYear(2026);
+
+    expect(prisma.monthly_reports.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          club_enrollment_id: { in: ['enrollment-1'] },
+          status: { in: ['draft', 'generated'] },
+        },
+      }),
+    );
+    expect(monthlyReportsService.generate.mock.calls).toEqual([
+      ['draft-report', 'system'],
+    ]);
+    expect(monthlyReportsService.deliverAutomatically.mock.calls).toEqual([
+      ['draft-report'],
+      ['generated-report'],
+    ]);
+  });
+
   it('stores year-end hierarchy snapshot without system UUID actor and without overwriting concurrent context', async () => {
     const { prisma, tx } = createPrismaMock();
     const monthlyReportsService = {

@@ -1,5 +1,6 @@
 import { Module } from '@nestjs/common';
 import { MonthlyReportsController } from './monthly-reports.controller';
+import { ClubMonthlyReportsController } from './club-monthly-reports.controller';
 import { MonthlyReportsService } from './monthly-reports.service';
 import { MonthlyReportsPdfService } from './monthly-reports-pdf.service';
 import { MonthlyReportArtifactsService } from './monthly-report-artifacts.service';
@@ -10,6 +11,7 @@ import { BackgroundJobsQueueModule } from '../background-jobs/background-jobs-qu
 import { NotificationsModule } from '../notifications/notifications.module';
 import { FinanceAggregationModule } from '../finances/finance-aggregation.module';
 import { CoordinationModule } from '../coordination/coordination.module';
+import { AuditLogsModule } from '../audit-logs/audit-logs.module';
 
 @Module({
   imports: [
@@ -18,8 +20,9 @@ import { CoordinationModule } from '../coordination/coordination.module';
     NotificationsModule,
     CoordinationModule,
     FinanceAggregationModule,
+    AuditLogsModule,
   ],
-  controllers: [MonthlyReportsController],
+  controllers: [MonthlyReportsController, ClubMonthlyReportsController],
   providers: [
     MonthlyReportsService,
     MonthlyReportsPdfService,
