@@ -394,6 +394,7 @@ const ACTORS: Array<{
       'app.clubless_surface',
       'club_enrollments.validate',
       'investiture.authorize_requests',
+      'reports.view_club_periodic',
       'service_credentials.review',
     ],
   },
@@ -525,7 +526,7 @@ describe('capabilities catalog', () => {
       ...CAPABILITY_KEYS,
     ]);
     expect([...CAPABILITY_KEYS]).toEqual(sorted([...CAPABILITY_KEYS]));
-    expect(CAPABILITY_KEYS).toHaveLength(63);
+    expect(CAPABILITY_KEYS).toHaveLength(64);
   });
 
   describe.each(ACTORS)(
@@ -902,6 +903,51 @@ describe('reports.view_periodic', () => {
       has(withPermissions(resolvedFor({ globalRoles: ['admin'] }), [])),
     ).toBe(false);
   });
+
+  it('a pastor only cannot: the global report screens are not theirs', () => {
+    expect(
+      has(withPermissions(resolvedFor({ globalRoles: ['pastor'] }), READ)),
+    ).toBe(false);
+  });
+});
+
+describe('reports.view_club_periodic', () => {
+  const withPermissions = (
+    fixture: ResolvedAuthorizationProfile,
+    permissions: string[],
+  ): ResolvedAuthorizationProfile => ({
+    ...fixture,
+    authorization: {
+      ...fixture.authorization,
+      effective: { ...fixture.authorization.effective, permissions },
+    },
+  });
+  const READ = ['reports:read', 'reports:download'];
+  const has = (fixture: ResolvedAuthorizationProfile) =>
+    computeCapabilities(fixture).includes('reports.view_club_periodic');
+
+  it.each(['pastor', 'admin', 'director-lf', 'director-union'])(
+    '%s sees the reports tab of a club detail',
+    (role) => {
+      expect(
+        has(withPermissions(resolvedFor({ globalRoles: [role] }), READ)),
+      ).toBe(true);
+    },
+  );
+
+  it('a club director with reports:read does too', () => {
+    const fixture = resolvedFor({ club: { role: 'director' } });
+    expect(has(withPermissions(fixture, READ))).toBe(true);
+  });
+
+  it.each(['coordinator', 'zone-coordinator', 'general-coordinator'])(
+    '%s only does not',
+    (role) => {
+      expect(
+        has(withPermissions(resolvedFor({ globalRoles: [role] }), READ)),
+      ).toBe(false);
+    },
+  );
 
   it('a user with no role and no club cannot', () => {
     expect(has(withPermissions(resolvedFor({}), READ))).toBe(false);

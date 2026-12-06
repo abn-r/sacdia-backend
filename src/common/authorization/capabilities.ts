@@ -394,6 +394,13 @@ export const CAPABILITY_DEFINITIONS: Record<
   // they keep reports:read for monthly reports and compliance.
   'reports.view_periodic': ({ canViewPeriodicReports }) =>
     canViewPeriodicReports,
+  // Quarterly and annual reports inside a club detail: everyone above, plus
+  // the pastor, who reads those of the clubs in their districts through the
+  // `pastorDistrict` club routes (GET clubs/:clubId/{quarterly,annual}-reports).
+  'reports.view_club_periodic': some(
+    ({ canViewPeriodicReports }) => canViewPeriodicReports,
+    globalRoleIn([GlobalRole.PASTOR]),
+  ),
   'reports.view_territory': some(
     every(
       globalRoleIn(UNION_ROLES),
