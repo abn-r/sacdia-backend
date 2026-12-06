@@ -56,7 +56,8 @@ export class YearEndService {
    * 1. Mark ecclesiastical year as inactive
    * 2. Close all club_enrollments for that year
    * 3. Close all annual_folders linked to those enrollments
-   * 4. Auto-generate (freeze) all draft monthly_reports
+   * 4. Auto-generate (freeze) all draft monthly_reports and deliver every
+   *    generated one (closing the period is the delivery)
    *
    * All operations run inside a single transaction.
    */
@@ -142,15 +143,20 @@ export class YearEndService {
       );
     }
 
-    // Find draft reports that need to be auto-generated
+    // Find reports the closure still has to close: drafts get generated, and
+    // every generated report is delivered on the club's behalf.
     const draftReports =
       enrollmentIds.length > 0
         ? await this.prisma.monthly_reports.findMany({
             where: {
               club_enrollment_id: { in: enrollmentIds },
-              status: 'draft',
+              status: { in: ['draft', 'generated'] },
             },
-            select: { monthly_report_id: true, club_enrollment_id: true },
+            select: {
+              monthly_report_id: true,
+              club_enrollment_id: true,
+              status: true,
+            },
           })
         : [];
 
@@ -158,12 +164,19 @@ export class YearEndService {
     const generatedReportIds: string[] = [];
     for (const report of draftReports) {
       try {
-        await this.monthlyReportsService.generate(
+        if (report.status === 'draft') {
+          await this.monthlyReportsService.generate(
+            report.monthly_report_id,
+            'system',
+          );
+          generatedReportIds.push(report.monthly_report_id);
+          this.logger.debug(
+            `Auto-generated report ${report.monthly_report_id}`,
+          );
+        }
+        await this.monthlyReportsService.deliverAutomatically(
           report.monthly_report_id,
-          'system',
         );
-        generatedReportIds.push(report.monthly_report_id);
-        this.logger.debug(`Auto-generated report ${report.monthly_report_id}`);
       } catch (error) {
         // Log but don't fail the whole closure for a single report
         const msg = error instanceof Error ? error.message : String(error);

@@ -197,7 +197,11 @@ export class QuarterlyReportsController {
 
   @Get('clubs/:clubId/quarterly-reports')
   @RequirePermissions('reports:read')
-  @AuthorizationResource({ type: 'club', clubIdParam: 'clubId' })
+  @AuthorizationResource({
+    type: 'club',
+    clubIdParam: 'clubId',
+    pastorDistrict: true,
+  })
   @ApiOperation({
     summary: 'Listar informes trimestrales de un club (usuario)',
   })
@@ -224,7 +228,11 @@ export class QuarterlyReportsController {
 
   @Get('clubs/:clubId/quarterly-reports/:id')
   @RequirePermissions('reports:read')
-  @AuthorizationResource({ type: 'club', clubIdParam: 'clubId' })
+  @AuthorizationResource({
+    type: 'club',
+    clubIdParam: 'clubId',
+    pastorDistrict: true,
+  })
   @ApiOperation({ summary: 'Obtener informe trimestral por ID (usuario)' })
   @ApiParam({ name: 'clubId', type: 'integer' })
   @ApiParam({ name: 'id', type: 'integer' })
@@ -249,7 +257,11 @@ export class QuarterlyReportsController {
 
   @Get('clubs/:clubId/quarterly-reports/:id/pdf')
   @RequirePermissions('reports:download')
-  @AuthorizationResource({ type: 'club', clubIdParam: 'clubId' })
+  @AuthorizationResource({
+    type: 'club',
+    clubIdParam: 'clubId',
+    pastorDistrict: true,
+  })
   @ApiOperation({
     summary:
       'Descargar PDF del informe trimestral (usuario). Nombre: informe-trimestral-{club}-{tipo}-{trimestre}-{año}.pdf',

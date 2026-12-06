@@ -211,7 +211,11 @@ export class AnnualReportsController {
 
   @Get('clubs/:clubId/annual-reports')
   @RequirePermissions('reports:read')
-  @AuthorizationResource({ type: 'club', clubIdParam: 'clubId' })
+  @AuthorizationResource({
+    type: 'club',
+    clubIdParam: 'clubId',
+    pastorDistrict: true,
+  })
   @ApiOperation({ summary: 'Listar informes anuales de un club (usuario)' })
   @ApiParam({ name: 'clubId', type: 'integer' })
   @ApiResponse({
@@ -238,7 +242,11 @@ export class AnnualReportsController {
 
   @Get('clubs/:clubId/annual-reports/:id')
   @RequirePermissions('reports:read')
-  @AuthorizationResource({ type: 'club', clubIdParam: 'clubId' })
+  @AuthorizationResource({
+    type: 'club',
+    clubIdParam: 'clubId',
+    pastorDistrict: true,
+  })
   @ApiOperation({ summary: 'Obtener informe anual por ID (usuario)' })
   @ApiParam({ name: 'clubId', type: 'integer' })
   @ApiParam({ name: 'id', type: 'integer' })
@@ -266,7 +274,11 @@ export class AnnualReportsController {
 
   @Get('clubs/:clubId/annual-reports/:id/pdf')
   @RequirePermissions('reports:download')
-  @AuthorizationResource({ type: 'club', clubIdParam: 'clubId' })
+  @AuthorizationResource({
+    type: 'club',
+    clubIdParam: 'clubId',
+    pastorDistrict: true,
+  })
   @ApiOperation({
     summary:
       'Descargar PDF del informe anual (usuario). Nombre: informe-anual-{club}-{tipo}-{año}.pdf',

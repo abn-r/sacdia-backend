@@ -277,11 +277,11 @@ describe.each([
     ['getForClub', ['reports:read']],
     ['downloadPdfUser', ['reports:download']],
   ])(
-    'club route %s declares %j with a club resource',
+    'club route %s declares %j with a club resource the district pastor reaches',
     (handler, permissions) => {
       expect(meta(handler)).toEqual({
         permissions,
-        resource: { type: 'club', clubIdParam: 'clubId' },
+        resource: { type: 'club', clubIdParam: 'clubId', pastorDistrict: true },
       });
     },
   );

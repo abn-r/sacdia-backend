@@ -1,5 +1,9 @@
 import { Injectable } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
+import {
+  MONTHLY_REPORT_AUDIT_ENTITY,
+  MONTHLY_REPORT_MANUAL_DATA_CAPTURED,
+} from '../../monthly-reports/monthly-report-audit';
 
 @Injectable()
 export class SacdiaOperationalUsageScoreService {
@@ -85,6 +89,28 @@ export class SacdiaOperationalUsageScoreService {
         JOIN year_scope ys ON TRUE
         WHERE mr.submitted_at >= ys.start_date
           AND mr.submitted_at <= ys.end_date
+        UNION
+        -- Monthly reports are delivered by the system, so the club's use of
+        -- them is capturing the month's data: the service event, plus the
+        -- generic HTTP rows written before that event existed.
+        SELECT DISTINCT al.actor_user_id AS user_id
+        FROM active_section_users au
+        JOIN audit_logs al
+          ON al.actor_user_id = au.user_id
+         AND al.result = 'succeeded'
+         AND (
+           (al.entity_type = ${MONTHLY_REPORT_AUDIT_ENTITY}
+             AND al.action = ${MONTHLY_REPORT_MANUAL_DATA_CAPTURED})
+           OR (al.entity_type = 'monthly-reports'
+             AND al.action = 'UPDATED'
+             AND al.summary LIKE '%/manual-data')
+         )
+        JOIN monthly_reports mr
+          ON mr.monthly_report_id::text = al.entity_id
+         AND mr.club_enrollment_id = ${clubEnrollmentId}::uuid
+        JOIN year_scope ys ON TRUE
+        WHERE al.created_at >= ys.start_date
+          AND al.created_at <= ys.end_date
         UNION
         SELECT DISTINCT a.created_by AS user_id
         FROM active_section_users au

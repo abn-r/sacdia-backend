@@ -37,6 +37,12 @@ import {
 } from '../common/constants/club-directiva-roles';
 import { ClubRole } from '../common/authorization/roles';
 import { FinanceAggregationService } from '../finances/finance-aggregation.service';
+import { isCoordinatorOnlyForPeriodicReports } from '../common/authorization/periodic-reports-access';
+import { AuditLogsService } from '../audit-logs/audit-logs.service';
+import {
+  MONTHLY_REPORT_AUDIT_ENTITY,
+  MONTHLY_REPORT_MANUAL_DATA_CAPTURED,
+} from './monthly-report-audit';
 
 const MONTHLY_REPORT_REMINDER_SOURCE = 'monthly_reports:reminder';
 const AUTO_GENERATION_STATUS_BATCH_SIZE = 500;
@@ -143,6 +149,8 @@ export class MonthlyReportsService {
     private readonly jobsQueue?: Queue,
     @Optional()
     financeAggregation?: FinanceAggregationService,
+    @Optional()
+    private readonly auditLogs?: AuditLogsService,
   ) {
     this.financeAggregation =
       financeAggregation ?? new FinanceAggregationService(prisma);
@@ -285,7 +293,11 @@ export class MonthlyReportsService {
   /**
    * Updates the manual fields of a report. Only allowed if status is 'draft'.
    */
-  async updateManualData(reportId: string, dto: UpdateManualDataDto) {
+  async updateManualData(
+    reportId: string,
+    dto: UpdateManualDataDto,
+    userId?: string,
+  ) {
     if (NON_NULLABLE_MANUAL_DATA_FIELDS.some((field) => dto[field] === null)) {
       throw new AppBadRequestException(
         ErrorCode.MONTHLY_REPORT_INVALID_MANUAL_DATA,
@@ -301,7 +313,7 @@ export class MonthlyReportsService {
       );
     }
 
-    return this.prisma.$transaction(async (tx) => {
+    const saved = await this.prisma.$transaction(async (tx) => {
       const [report] = await tx.$queryRaw<
         Array<{ monthly_report_id: string; status: string }>
       >(Prisma.sql`
@@ -348,6 +360,17 @@ export class MonthlyReportsService {
         update: updateData,
       });
     });
+
+    // Who captured the month's data (see monthly-report-audit.ts).
+    await this.auditLogs?.recordEvent({
+      entity_type: MONTHLY_REPORT_AUDIT_ENTITY,
+      entity_id: reportId,
+      action: MONTHLY_REPORT_MANUAL_DATA_CAPTURED,
+      actor_user_id: userId,
+      summary: 'Monthly report data captured',
+    });
+
+    return saved;
   }
 
   // ========================================
@@ -646,6 +669,38 @@ export class MonthlyReportsService {
     );
   }
 
+  /**
+   * Delivers a generated report on the club's behalf when its period closes.
+   * Clubs never send monthly reports by hand: closing the period is the
+   * delivery. `submitted_by` stays null to mark the system as the sender, and
+   * `submitted_at` is the closing moment (`generated_at`), so a report closed
+   * earlier and delivered on a later run keeps its real date.
+   *
+   * Returns false when the report is no longer `generated` (already delivered
+   * or rolled back), so concurrent runs stay idempotent.
+   */
+  async deliverAutomatically(reportId: string): Promise<boolean> {
+    const report = await this.prisma.monthly_reports.findUnique({
+      where: { monthly_report_id: reportId },
+      select: { status: true, generated_at: true },
+    });
+
+    if (!report || report.status !== 'generated') {
+      return false;
+    }
+
+    const delivered = await this.prisma.monthly_reports.updateMany({
+      where: { monthly_report_id: reportId, status: 'generated' },
+      data: {
+        status: 'submitted',
+        submitted_at: report.generated_at ?? new Date(),
+        submitted_by: null,
+      },
+    });
+
+    return delivered.count === 1;
+  }
+
   // ========================================
   // GET SINGLE REPORT
   // ========================================
@@ -683,6 +738,92 @@ export class MonthlyReportsService {
     }
 
     return serializeMonthlyReport(report);
+  }
+
+  // ========================================
+  // CLUB DETAIL (club-scoped routes)
+  // ========================================
+
+  /** Club routes: coordinator-only actors are denied like on the admin routes. */
+  async assertPeriodicReportsAccess(userId: string): Promise<void> {
+    const resolved =
+      await this.authorizationContext.resolveUserAuthorization(userId);
+    if (isCoordinatorOnlyForPeriodicReports(resolved)) {
+      throw new AppForbiddenException(ErrorCode.PERIODIC_REPORTS_FORBIDDEN);
+    }
+  }
+
+  /**
+   * Every section of the club plus every monthly report of those sections
+   * (no snapshot), newest first. The caller decides which months are missing.
+   */
+  async listForClub(clubId: number) {
+    const club = await this.prisma.clubs.findUnique({
+      where: { club_id: clubId },
+      select: { club_id: true },
+    });
+    if (!club) {
+      throw new AppNotFoundException(ErrorCode.CLUB_NOT_FOUND);
+    }
+
+    const [sections, reports] = await Promise.all([
+      this.prisma.club_sections.findMany({
+        where: { main_club_id: clubId },
+        select: { club_section_id: true, active: true, created_at: true },
+        orderBy: { club_section_id: 'asc' },
+      }),
+      this.prisma.monthly_reports.findMany({
+        where: { club_enrollment: { club_section: { main_club_id: clubId } } },
+        select: {
+          monthly_report_id: true,
+          month: true,
+          year: true,
+          status: true,
+          generated_at: true,
+          submitted_at: true,
+          club_enrollment: { select: { club_section_id: true } },
+          manual_data: { select: { manual_data_id: true } },
+        },
+        orderBy: [{ year: 'desc' }, { month: 'desc' }],
+      }),
+    ]);
+
+    return {
+      sections: sections.map((section) => ({
+        club_section_id: section.club_section_id,
+        active: section.active,
+        created_at: section.created_at.toISOString(),
+      })),
+      reports: reports.map((report) => ({
+        monthly_report_id: report.monthly_report_id,
+        club_section_id: report.club_enrollment.club_section_id,
+        month: report.month,
+        year: report.year,
+        status: report.status,
+        generated_at: report.generated_at,
+        submitted_at: report.submitted_at,
+        // The manual-data row exists only once the club saved something in
+        // the app; without it the period was closed with blank fields.
+        has_club_data: report.manual_data !== null,
+      })),
+    };
+  }
+
+  /** 404 when the report does not belong to a section of the club. */
+  async assertReportBelongsToClub(
+    clubId: number,
+    reportId: string,
+  ): Promise<void> {
+    const report = await this.prisma.monthly_reports.findFirst({
+      where: {
+        monthly_report_id: reportId,
+        club_enrollment: { club_section: { main_club_id: clubId } },
+      },
+      select: { monthly_report_id: true },
+    });
+    if (!report) {
+      throw new AppNotFoundException(ErrorCode.MONTHLY_REPORT_NOT_FOUND);
+    }
   }
 
   // ========================================
@@ -1104,7 +1245,7 @@ export class MonthlyReportsService {
           );
         }
 
-        if (draft.status !== 'draft') {
+        if (draft.status !== 'draft' && draft.status !== 'generated') {
           this.logger.debug(
             `Report ${period.periodLabel} for ${period.clubName} already has status "${draft.status}". Skipping.`,
           );
@@ -1112,11 +1253,17 @@ export class MonthlyReportsService {
           continue;
         }
 
-        await this.generate(draft.monthly_report_id, 'system');
+        // A closed period is delivered: generate the draft, then deliver it.
+        // A report left in `generated` (closed by an earlier run before
+        // delivery existed, or generated early) is only delivered.
+        if (draft.status === 'draft') {
+          await this.generate(draft.monthly_report_id, 'system');
+        }
+        await this.deliverAutomatically(draft.monthly_report_id);
 
         successCount++;
         this.logger.log(
-          `Generated report ${period.periodLabel} for ${period.clubName}`,
+          `Closed and delivered report ${period.periodLabel} for ${period.clubName}`,
         );
       } catch (error) {
         errorCount++;
@@ -1139,7 +1286,7 @@ export class MonthlyReportsService {
 
     this.logger.log(
       'Auto-generation reconciliation complete: ' +
-        `${successCount} generated, ${skipCount} skipped (already processed), ${errorCount} errors`,
+        `${successCount} delivered, ${skipCount} skipped (already processed), ${errorCount} errors`,
     );
 
     if (errors.length > 0) {

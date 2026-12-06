@@ -101,6 +101,30 @@ export class ClubHistoryItemDto {
 
   @ApiProperty({ description: 'ISO 8601 timestamp' })
   declare created_at: string;
+
+  @ApiProperty({
+    nullable: true,
+    type: Number,
+    description: 'Section the event is about, null for club-wide events',
+  })
+  declare section_id: number | null;
+
+  @ApiProperty({
+    description:
+      'Stable event code the client translates: CLUB_CREATED, CLUB_UPDATED, CLUB_DEACTIVATED, CLUB_REACTIVATED, SECTION_CREATED, SECTION_UPDATED, SECTION_ENABLED, SECTION_DISABLED, CLUB_ROLE_ASSIGNED, CLUB_ROLE_UPDATED, CLUB_ROLE_REVOKED, DIRECTOR_SUCCEEDED, DIRECTOR_SUCCESSION_SCHEDULED, DIRECTOR_SUCCESSION_REPLACED, DIRECTOR_SUCCESSION_CANCELLED. Unknown events carry the raw action.',
+  })
+  declare kind: string;
+
+  @ApiProperty({
+    type: 'object',
+    additionalProperties: {
+      oneOf: [{ type: 'string' }, { type: 'number' }, { type: 'boolean' }],
+      nullable: true,
+    },
+    description:
+      'Whitelisted derived data. Role and director events: role_name, target_name. SECTION_UPDATED: field (fee | souls_target), from, to. CLUB_UPDATED: fields (comma-joined changed keys, no values).',
+  })
+  declare details: Record<string, string | number | boolean | null>;
 }
 
 export class ClubHistoryResponseDto {

@@ -65,6 +65,7 @@ import { VISIBLE_DEPENDENT } from '../guardianships/guardianship-queries';
 import { assertAssignmentActivationAllowed } from '../membership-requests/assignment-activation-gate';
 import { GlobalRole, ClubRole } from '../common/authorization/roles';
 import { effectiveMaxPerSection } from './club-role-rules';
+import { DEFAULT_AGE_TIMEZONE, ageToday } from '../common/age/age.util';
 import { assertServiceRoleAssignable } from './club-role-candidates.queries';
 import { RoleRequirementService } from '../role-requirements/role-requirement.service';
 import { ReviewerScopeService } from '../common/authorization/reviewer-scope.service';
@@ -289,7 +290,11 @@ export class ClubsService {
     };
   }
 
-  async create(dto: CreateClubDto, authorization?: AuthorizationSnapshot) {
+  async create(
+    dto: CreateClubDto,
+    authorization?: AuthorizationSnapshot,
+    actorUserId?: string,
+  ) {
     if (authorization) {
       await assertLocalFieldInActorScope(
         this.prisma,
@@ -374,6 +379,7 @@ export class ClubsService {
         entity_id: String(club.club_id),
         action: 'CREATED',
         club_id: club.club_id,
+        actor_user_id: actorUserId,
         summary: `Club creado: ${club.name}`,
       })
       .catch((err: unknown) =>
@@ -413,7 +419,7 @@ export class ClubsService {
     }
   }
 
-  async update(clubId: number, dto: UpdateClubDto) {
+  async update(clubId: number, dto: UpdateClubDto, actorUserId?: string) {
     const current = await this.findOne(clubId);
 
     const updated = await this.prisma.clubs.update({
@@ -440,6 +446,7 @@ export class ClubsService {
           entity_id: String(clubId),
           action: 'UPDATED',
           club_id: clubId,
+          actor_user_id: actorUserId,
           changes,
         })
         .catch((err: unknown) =>
@@ -450,7 +457,7 @@ export class ClubsService {
     return updated;
   }
 
-  async remove(clubId: number) {
+  async remove(clubId: number, actorUserId?: string) {
     await this.findOne(clubId);
 
     const result = await this.prisma.clubs.update({
@@ -464,6 +471,7 @@ export class ClubsService {
         entity_id: String(clubId),
         action: 'DELETED',
         club_id: clubId,
+        actor_user_id: actorUserId,
         summary: 'Club desactivado',
       })
       .catch((err: unknown) =>
@@ -473,7 +481,7 @@ export class ClubsService {
     return result;
   }
 
-  async reactivate(clubId: number) {
+  async reactivate(clubId: number, actorUserId?: string) {
     const current = await this.findOne(clubId);
 
     const result = await this.prisma.clubs.update({
@@ -488,6 +496,7 @@ export class ClubsService {
           entity_id: String(clubId),
           action: 'UPDATED',
           club_id: clubId,
+          actor_user_id: actorUserId,
           summary: 'Club reactivado',
           changes: { active: { from: current.active, to: true } },
         })
@@ -534,7 +543,11 @@ export class ClubsService {
     return section;
   }
 
-  async createSection(clubId: number, dto: CreateClubSectionDto) {
+  async createSection(
+    clubId: number,
+    dto: CreateClubSectionDto,
+    actorUserId?: string,
+  ) {
     await this.findOne(clubId);
     const clubType = await this.prisma.club_types.findUnique({
       where: { club_type_id: dto.club_type_id },
@@ -567,6 +580,8 @@ export class ClubsService {
         entity_id: String(section.club_section_id),
         action: 'CREATED',
         club_id: clubId,
+        actor_user_id: actorUserId,
+        changes: { club_section_id: section.club_section_id },
         summary: `Sección creada: ${section.club_types?.name ?? String(dto.club_type_id)}`,
       })
       .catch((err: unknown) =>
@@ -578,16 +593,28 @@ export class ClubsService {
     return section;
   }
 
-  async updateSection(sectionId: number, dto: UpdateClubSectionDto) {
+  async updateSection(
+    sectionId: number,
+    dto: UpdateClubSectionDto,
+    actorUserId?: string,
+  ) {
+    const tracksAudit =
+      dto.active !== undefined ||
+      dto.fee !== undefined ||
+      dto.souls_target !== undefined;
+    const current =
+      dto.active === false || tracksAudit
+        ? await this.prisma.club_sections.findUnique({
+            where: { club_section_id: sectionId },
+            include: { club_types: { select: { name: true } } },
+          })
+        : null;
+
     if (dto.active === false) {
-      const section = await this.prisma.club_sections.findUnique({
-        where: { club_section_id: sectionId },
-        include: { club_types: { select: { name: true } } },
-      });
-      if (!section) {
+      if (!current) {
         throw new AppNotFoundException(ErrorCode.CLUB_SECTION_NOT_FOUND);
       }
-      if (isMasterGuidesClubType(section.club_types ?? {})) {
+      if (isMasterGuidesClubType(current.club_types ?? {})) {
         throw new AppBadRequestException(
           ErrorCode.CLUB_SECTION_MASTER_GUIDES_REQUIRED,
         );
@@ -595,7 +622,7 @@ export class ClubsService {
     }
 
     const { meeting_day, meeting_time, ...rest } = dto;
-    return this.prisma.club_sections.update({
+    const updated = await this.prisma.club_sections.update({
       where: { club_section_id: sectionId },
       data: {
         ...rest,
@@ -609,6 +636,82 @@ export class ClubsService {
       },
       include: { club_types: { select: { name: true } } },
     });
+
+    if (current) {
+      this.recordSectionUpdateEvents(current, dto, actorUserId);
+    }
+
+    return updated;
+  }
+
+  /**
+   * Domain events for a section update: one SECTION_ENABLED/SECTION_DISABLED
+   * on an actual `active` flip and one SECTION_UPDATED per changed numeric
+   * field (fee, souls_target). Nothing is written when no value changed.
+   */
+  private recordSectionUpdateEvents(
+    current: {
+      club_section_id: number;
+      main_club_id: number | null;
+      active: boolean;
+      fee: number;
+      souls_target: number;
+      club_types?: { name: string } | null;
+    },
+    dto: UpdateClubSectionDto,
+    actorUserId?: string,
+  ): void {
+    const sectionName =
+      current.club_types?.name ?? String(current.club_section_id);
+    const base = {
+      entity_type: 'club_section',
+      entity_id: String(current.club_section_id),
+      club_id: current.main_club_id ?? undefined,
+      actor_user_id: actorUserId,
+    };
+    const emit = (input: {
+      action: string;
+      summary: string;
+      changes: Record<string, unknown>;
+    }) => {
+      void this.auditLogs
+        .recordEvent({
+          ...base,
+          action: input.action,
+          summary: input.summary,
+          changes: {
+            club_section_id: current.club_section_id,
+            ...input.changes,
+          },
+        })
+        .catch((err: unknown) =>
+          this.logger.warn(
+            `[AuditLogs] updateSection hook error: ${String(err)}`,
+          ),
+        );
+    };
+
+    if (dto.active !== undefined && current.active !== dto.active) {
+      emit({
+        action: dto.active ? 'SECTION_ENABLED' : 'SECTION_DISABLED',
+        summary: `Sección ${dto.active ? 'habilitada' : 'deshabilitada'}: ${sectionName}`,
+        changes: {},
+      });
+    }
+
+    const numericFields = [
+      ['fee', 'cuota', current.fee],
+      ['souls_target', 'meta de almas', current.souls_target],
+    ] as const;
+    for (const [field, label, from] of numericFields) {
+      const to = dto[field];
+      if (to === undefined || to === null || from === to) continue;
+      emit({
+        action: 'SECTION_UPDATED',
+        summary: `Sección ${sectionName}: ${label} de ${from} a ${to}`,
+        changes: { field, from, to },
+      });
+    }
   }
 
   // ========================================
@@ -756,6 +859,8 @@ export class ClubsService {
               paternal_last_name: true,
               maternal_last_name: true,
               user_image: true,
+              // Read only to compute `age`; the date itself is not returned.
+              birthday: true,
             },
           },
           roles: {
@@ -859,7 +964,9 @@ export class ClubsService {
         const guideMajorClass = guideMajorEligible
           ? (guideMajorClassByUserId.get(member.user_id) ?? null)
           : null;
-        const userFields = { ...(user ?? {}) };
+        const { birthday, ...userFields } = user ?? { birthday: null };
+        // Age in whole years, not the birth date: the list shows "15 años".
+        const age = birthday ? ageToday(birthday, DEFAULT_AGE_TIMEZONE) : null;
         const releaseProfile = releaseByUserId.get(member.user_id);
         // A released adult who still has to accept the fresh terms stays in the
         // list as an ordinary adult; the director only sees that it is pending.
@@ -872,6 +979,7 @@ export class ClubsService {
 
         return {
           ...member,
+          age,
           // Read-only badge for the roles that already see the member list.
           release_status: releasePending ? ('pending' as const) : null,
           release_deadline_at: releaseProfile?.release_deadline_at ?? null,
@@ -887,6 +995,7 @@ export class ClubsService {
           users: member.users
             ? {
                 ...userFields,
+                age,
                 user_image: resolvedUserImage,
                 guide_major_eligible: guideMajorEligible,
                 guide_major_basis: guideMajorBasis,

@@ -84,6 +84,12 @@ describe('ClubsController club detail access matrix', () => {
         ClubsController.prototype.getHistory,
       ),
     ).toEqual({ type: 'club', clubIdParam: 'clubId', pastorDistrict: true });
+    expect(
+      Reflect.getMetadata(
+        AUTHORIZATION_RESOURCE_KEY,
+        ClubsController.prototype.getOverview,
+      ),
+    ).toEqual({ type: 'club', clubIdParam: 'clubId', pastorDistrict: true });
   });
 
   it('keeps pastors off the write and role-candidate routes', () => {

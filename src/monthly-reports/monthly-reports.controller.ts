@@ -149,10 +149,12 @@ export class MonthlyReportsController {
   async updateManualData(
     @Param('reportId', ParseUuidParamPipe) reportId: string,
     @Body() dto: UpdateManualDataDto,
+    @Req() req: any,
   ) {
     const data = await this.monthlyReportsService.updateManualData(
       reportId,
       dto,
+      req.user?.sub,
     );
     return { status: 'success', data };
   }

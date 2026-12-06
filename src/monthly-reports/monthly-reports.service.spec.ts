@@ -779,6 +779,58 @@ describe('MonthlyReportsService manual data capture guard', () => {
     });
   });
 
+  it('records who captured the data in the audit log after the save', async () => {
+    const auditLogs = { recordEvent: jest.fn().mockResolvedValue(undefined) };
+    const audited = new MonthlyReportsService(
+      mockPrisma as any,
+      {} as any,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      auditLogs as any,
+    );
+
+    await audited.updateManualData(
+      'report-1',
+      { planning_meetings: 2 },
+      'user-7',
+    );
+
+    expect(auditLogs.recordEvent).toHaveBeenCalledWith({
+      entity_type: 'monthly_report',
+      entity_id: 'report-1',
+      action: 'MANUAL_DATA_CAPTURED',
+      actor_user_id: 'user-7',
+      summary: 'Monthly report data captured',
+    });
+  });
+
+  it('records nothing when the capture is refused', async () => {
+    const auditLogs = { recordEvent: jest.fn() };
+    const audited = new MonthlyReportsService(
+      mockPrisma as any,
+      {} as any,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      auditLogs as any,
+    );
+    mockTransaction.$queryRaw.mockResolvedValueOnce([
+      { monthly_report_id: 'report-1', status: 'generated' },
+    ]);
+
+    await expect(
+      audited.updateManualData('report-1', { planning_meetings: 1 }, 'user-7'),
+    ).rejects.toMatchObject({ code: ErrorCode.MONTHLY_REPORT_NOT_DRAFT });
+    expect(auditLogs.recordEvent).not.toHaveBeenCalled();
+  });
+
   it('rejects a capture that loses the row-lock race to generation', async () => {
     mockTransaction.$queryRaw.mockResolvedValueOnce([
       { monthly_report_id: 'report-1', status: 'generated' },
@@ -1085,6 +1137,7 @@ describe('MonthlyReportsService auto-generation catch-up', () => {
   };
 
   let service: MonthlyReportsService;
+  let deliver: jest.SpyInstance;
 
   const enrollment = (
     startDate: string,
@@ -1116,6 +1169,9 @@ describe('MonthlyReportsService auto-generation catch-up', () => {
       enrollment('2026-05-01T00:00:00.000Z', '2026-12-31T00:00:00.000Z'),
     ]);
     mockPrisma.monthly_reports.findMany.mockResolvedValue([]);
+    deliver = jest
+      .spyOn(service, 'deliverAutomatically')
+      .mockResolvedValue(true);
   });
 
   it('reconciles every overdue month, including May and June when invoked later in July', async () => {
@@ -1162,9 +1218,13 @@ describe('MonthlyReportsService auto-generation catch-up', () => {
       ['enrollment-1-2026-5', 'system'],
       ['enrollment-1-2026-6', 'system'],
     ]);
+    expect(deliver.mock.calls).toEqual([
+      ['enrollment-1-2026-5'],
+      ['enrollment-1-2026-6'],
+    ]);
   });
 
-  it('bulk-loads report states and processes only missing or draft periods', async () => {
+  it('bulk-loads report states, generates missing or draft periods and delivers generated ones', async () => {
     mockPrisma.club_enrollments.findMany.mockResolvedValue([
       enrollment('2026-05-01T00:00:00.000Z', '2026-07-31T00:00:00.000Z'),
     ]);
@@ -1198,7 +1258,7 @@ describe('MonthlyReportsService auto-generation catch-up', () => {
 
     await expect(
       service.runAutoGeneration(new Date('2026-08-10T12:00:00.000Z')),
-    ).resolves.toEqual({ itemsProcessed: 2 });
+    ).resolves.toEqual({ itemsProcessed: 3 });
 
     expect(mockPrisma.monthly_reports.findMany).toHaveBeenCalledWith({
       where: {
@@ -1222,9 +1282,14 @@ describe('MonthlyReportsService auto-generation catch-up', () => {
       ['june-draft', 'system'],
       ['july-created', 'system'],
     ]);
+    expect(deliver.mock.calls).toEqual([
+      ['may-generated'],
+      ['june-draft'],
+      ['july-created'],
+    ]);
   });
 
-  it('bounds bulk status reads and skips every non-draft status', async () => {
+  it('bounds bulk status reads, skips delivered statuses and only delivers generated ones', async () => {
     jest.spyOn((service as any).logger, 'debug').mockImplementation();
     mockPrisma.club_enrollments.findMany.mockResolvedValue(
       Array.from({ length: 501 }, (_, index) =>
@@ -1249,9 +1314,11 @@ describe('MonthlyReportsService auto-generation catch-up', () => {
     const getOrCreateDraft = jest.spyOn(service, 'getOrCreateDraft');
     const generate = jest.spyOn(service, 'generate');
 
+    // One in four periods per batch is still `generated`: 125 of the first
+    // 500 and the single period of the second batch.
     await expect(
       service.runAutoGeneration(new Date('2026-07-10T12:00:00.000Z')),
-    ).resolves.toEqual({ itemsProcessed: 0 });
+    ).resolves.toEqual({ itemsProcessed: 126 });
 
     expect(mockPrisma.monthly_reports.findMany).toHaveBeenCalledTimes(2);
     const queriedPeriods = mockPrisma.monthly_reports.findMany.mock.calls.map(
@@ -1260,6 +1327,7 @@ describe('MonthlyReportsService auto-generation catch-up', () => {
     expect(queriedPeriods).toEqual([500, 1]);
     expect(getOrCreateDraft).not.toHaveBeenCalled();
     expect(generate).not.toHaveBeenCalled();
+    expect(deliver).toHaveBeenCalledTimes(126);
   });
 
   it('bounds reconciliation by the enrollment start/end months and crosses December into January in UTC', async () => {
@@ -1319,7 +1387,7 @@ describe('MonthlyReportsService auto-generation catch-up', () => {
     expect(generate).toHaveBeenCalledWith('june-report', 'system');
   });
 
-  it('is idempotent when a repeated invocation finds the existing report already generated', async () => {
+  it('is idempotent when a repeated invocation finds the existing report already delivered', async () => {
     mockPrisma.club_enrollments.findMany.mockResolvedValue([
       enrollment('2026-06-01T00:00:00.000Z', '2026-06-30T00:00:00.000Z'),
     ]);
@@ -1331,7 +1399,7 @@ describe('MonthlyReportsService auto-generation catch-up', () => {
           monthly_report_id: 'june-report',
           month: 6,
           year: 2026,
-          status: 'generated',
+          status: 'submitted',
         },
       ]);
     const getOrCreateDraft = jest
@@ -1356,6 +1424,7 @@ describe('MonthlyReportsService auto-generation catch-up', () => {
 
     expect(getOrCreateDraft).toHaveBeenCalledTimes(1);
     expect(generate).toHaveBeenCalledTimes(1);
+    expect(deliver).toHaveBeenCalledTimes(1);
   });
 
   it('logs a failed period and continues reconciling the following periods of the same enrollment', async () => {
@@ -1649,6 +1718,69 @@ describe('MonthlyReportsService members, draft status and submit', () => {
       await expect(service.submit('report-1', 'user-1')).rejects.toMatchObject({
         code: ErrorCode.MONTHLY_REPORT_NOT_GENERATED,
       });
+    });
+  });
+
+  describe('deliverAutomatically', () => {
+    const closedAt = new Date('2026-07-05T23:00:00.000Z');
+    const prisma = {
+      monthly_reports: {
+        findUnique: jest.fn(),
+        updateMany: jest.fn(),
+      },
+    };
+    const service = new MonthlyReportsService(prisma as any, {} as any);
+
+    beforeEach(() => {
+      jest.clearAllMocks();
+    });
+
+    it('delivers a generated report as the system, dated at its close', async () => {
+      prisma.monthly_reports.findUnique.mockResolvedValue({
+        status: 'generated',
+        generated_at: closedAt,
+      });
+      prisma.monthly_reports.updateMany.mockResolvedValue({ count: 1 });
+
+      await expect(service.deliverAutomatically('report-1')).resolves.toBe(
+        true,
+      );
+
+      expect(prisma.monthly_reports.updateMany).toHaveBeenCalledWith({
+        where: { monthly_report_id: 'report-1', status: 'generated' },
+        data: {
+          status: 'submitted',
+          submitted_at: closedAt,
+          submitted_by: null,
+        },
+      });
+    });
+
+    it.each(['draft', 'submitted'])(
+      'leaves a %s report untouched',
+      async (status) => {
+        prisma.monthly_reports.findUnique.mockResolvedValue({
+          status,
+          generated_at: closedAt,
+        });
+
+        await expect(service.deliverAutomatically('report-1')).resolves.toBe(
+          false,
+        );
+        expect(prisma.monthly_reports.updateMany).not.toHaveBeenCalled();
+      },
+    );
+
+    it('stays idempotent when a concurrent run delivered it first', async () => {
+      prisma.monthly_reports.findUnique.mockResolvedValue({
+        status: 'generated',
+        generated_at: closedAt,
+      });
+      prisma.monthly_reports.updateMany.mockResolvedValue({ count: 0 });
+
+      await expect(service.deliverAutomatically('report-1')).resolves.toBe(
+        false,
+      );
     });
   });
 });
