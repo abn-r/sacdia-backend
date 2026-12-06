@@ -54,7 +54,7 @@ const baseline = {
     'effectiveWhere|T08|2|9841f0b29dc2',
   'clubs/club-role-candidates.queries.ts':
     'workflowWhere|allowlist|5|d208ae353703',
-  'clubs/clubs.service.ts': 'effectiveWhere|T08|10|3b62fbc51ecc',
+  'clubs/clubs.service.ts': 'effectiveWhere|T08|10|4d94594e019a',
   'clubs/director-designation.service.ts':
     'workflowWhere|allowlist|2|b32d443733e9',
   'common/authorization/actor-section-scope.ts':

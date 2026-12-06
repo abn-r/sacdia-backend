@@ -203,8 +203,12 @@ export class ClubsController {
     description:
       'CLUB_SECTION_TYPES_REQUIRED si el array queda vacío y el catálogo no tiene Guías Mayores. CLUB_TYPE_NOT_FOUND si el catálogo está vacío o un id no existe. No se inventa un id GM. CLUB_LOCATION_MISMATCH si el distrito no es del campo local o la iglesia no es del distrito.',
   })
-  async create(@Body() dto: CreateClubDto, @Request() req: any) {
-    return this.clubsService.create(dto, req.authorization);
+  async create(
+    @Body() dto: CreateClubDto,
+    @Request() req: any,
+    @CurrentUser() user?: { sub: string },
+  ) {
+    return this.clubsService.create(dto, req.authorization, user?.sub);
   }
 
   @Patch(':clubId')
@@ -226,8 +230,9 @@ export class ClubsController {
   async update(
     @Param('clubId', ParseIntPipe) clubId: number,
     @Body() dto: UpdateClubDto,
+    @CurrentUser() user?: { sub: string },
   ) {
-    return this.clubsService.update(clubId, dto);
+    return this.clubsService.update(clubId, dto, user?.sub);
   }
 
   // clubs:delete: super-admin and the local field (director-lf, assistant-lf).
@@ -242,8 +247,11 @@ export class ClubsController {
   @ApiParam({ name: 'clubId', type: Number })
   @ApiResponse({ status: 200, description: 'Club desactivado' })
   @ApiResponse({ status: 403, description: 'Permisos insuficientes' })
-  async remove(@Param('clubId', ParseIntPipe) clubId: number) {
-    return this.clubsService.remove(clubId);
+  async remove(
+    @Param('clubId', ParseIntPipe) clubId: number,
+    @CurrentUser() user?: { sub: string },
+  ) {
+    return this.clubsService.remove(clubId, user?.sub);
   }
 
   // Same rule as DELETE: whoever deactivates a club reactivates it.
@@ -257,8 +265,11 @@ export class ClubsController {
   @ApiParam({ name: 'clubId', type: Number })
   @ApiResponse({ status: 200, description: 'Club reactivado' })
   @ApiResponse({ status: 403, description: 'Permisos insuficientes' })
-  async reactivate(@Param('clubId', ParseIntPipe) clubId: number) {
-    return this.clubsService.reactivate(clubId);
+  async reactivate(
+    @Param('clubId', ParseIntPipe) clubId: number,
+    @CurrentUser() user?: { sub: string },
+  ) {
+    return this.clubsService.reactivate(clubId, user?.sub);
   }
 
   // ========================================
@@ -320,8 +331,9 @@ export class ClubsController {
   async createSection(
     @Param('clubId', ParseIntPipe) clubId: number,
     @Body() dto: CreateClubSectionDto,
+    @CurrentUser() user?: { sub: string },
   ) {
-    return this.clubsService.createSection(clubId, dto);
+    return this.clubsService.createSection(clubId, dto, user?.sub);
   }
 
   @Patch(':clubId/sections/:sectionId')
@@ -357,8 +369,9 @@ export class ClubsController {
   async updateSection(
     @Param('sectionId', ParseIntPipe) sectionId: number,
     @Body() dto: UpdateClubSectionDto,
+    @CurrentUser() user?: { sub: string },
   ) {
-    return this.clubsService.updateSection(sectionId, dto);
+    return this.clubsService.updateSection(sectionId, dto, user?.sub);
   }
 
   // ========================================
@@ -399,7 +412,11 @@ export class ClubsController {
 
   @Get(':clubId/overview')
   @RequirePermissions('clubs:read')
-  @AuthorizationResource({ type: 'club', clubIdParam: 'clubId' })
+  @AuthorizationResource({
+    type: 'club',
+    clubIdParam: 'clubId',
+    pastorDistrict: true,
+  })
   @ApiOperation({
     summary: 'Resumen agregado del club',
     description:

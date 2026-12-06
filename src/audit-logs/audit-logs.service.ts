@@ -8,6 +8,8 @@ import {
   getAuditCorrelationId,
   markExplicitAuditRecorded,
 } from './audit-request-context';
+import { deriveClubHistory } from './club-history.mapper';
+import type { ClubHistoryDetails } from './club-history.mapper';
 
 export interface RecordEventDto {
   entity_type: string;
@@ -49,8 +51,17 @@ export interface AuditLogItem {
   created_at: string;
 }
 
+/** One club history entry: an AuditLogItem plus derived, whitelisted data. */
+export interface ClubHistoryItem extends AuditLogItem {
+  /** Section the event is about, when it is section-scoped. */
+  section_id: number | null;
+  /** Stable event code the client translates (raw action when unknown). */
+  kind: string;
+  details: ClubHistoryDetails;
+}
+
 export interface ListByClubResult {
-  items: AuditLogItem[];
+  items: ClubHistoryItem[];
   next_cursor: string | null;
 }
 
@@ -175,6 +186,8 @@ export class AuditLogsService {
     const rows = await this.prisma.audit_logs.findMany({
       where: {
         club_id: clubId,
+        // HTTP interceptor rows ("POST /api/v1/...") are not domain events.
+        source: 'service',
         ...(opts.cursor !== undefined
           ? { audit_log_id: { lt: opts.cursor } }
           : {}),
@@ -188,25 +201,50 @@ export class AuditLogsService {
         action: true,
         summary: true,
         actor_user_id: true,
+        target_user_id: true,
+        // Read only to derive `details`; never returned as is.
+        changes: true,
+        target_scope: true,
+        actor_scope: true,
         created_at: true,
       },
     });
 
     const hasMore = rows.length > limit;
     const items = hasMore ? rows.slice(0, limit) : rows;
-    const usersMap = await this.hydrateActors(
-      items.map((r) => r.actor_user_id),
-    );
+    const derived = items.map((r) => deriveClubHistory(r));
+    const usersMap = await this.hydrateActors([
+      ...items.map((r) => r.actor_user_id),
+      ...items.map((r, i) =>
+        derived[i].needs_target_name ? r.target_user_id : null,
+      ),
+    ]);
 
-    const result: AuditLogItem[] = items.map((r) => ({
-      audit_log_id: r.audit_log_id.toString(),
-      entity_type: r.entity_type,
-      entity_id: r.entity_id,
-      action: r.action,
-      summary: r.summary,
-      actor: this.toActor(r.actor_user_id, usersMap),
-      created_at: r.created_at.toISOString(),
-    }));
+    const result: ClubHistoryItem[] = items.map((r, i) => {
+      const d = derived[i];
+      const details = { ...d.details };
+      if (d.needs_target_name) {
+        const target = r.target_user_id
+          ? usersMap.get(r.target_user_id)
+          : undefined;
+        const fullName = [target?.name, target?.paternal_last_name]
+          .filter(Boolean)
+          .join(' ');
+        details.target_name = fullName || null;
+      }
+      return {
+        audit_log_id: r.audit_log_id.toString(),
+        entity_type: r.entity_type,
+        entity_id: r.entity_id,
+        action: r.action,
+        summary: r.summary,
+        actor: this.toActor(r.actor_user_id, usersMap),
+        created_at: r.created_at.toISOString(),
+        section_id: d.section_id,
+        kind: d.kind,
+        details,
+      };
+    });
 
     const lastItem = items[items.length - 1];
     const next_cursor =

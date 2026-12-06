@@ -24,6 +24,7 @@ import { SectionRoleMutationPolicy } from '../common/authorization/section-role-
 import { TemporalContextFactory } from '../common/clock/temporal-context.factory';
 import { RoleRequirementService } from '../role-requirements/role-requirement.service';
 import { ReviewerScopeService } from '../common/authorization/reviewer-scope.service';
+import { DEFAULT_AGE_TIMEZONE, ageToday } from '../common/age/age.util';
 
 const ACTOR_USER_ID = '99999999-9999-4999-8999-999999999999';
 
@@ -867,17 +868,90 @@ describe('ClubsService', () => {
       expect(mockPrismaService.club_sections.update).toHaveBeenCalled();
     });
 
-    it('does not block fee or meeting updates on Guías Mayores', async () => {
-      mockPrismaService.club_sections.update.mockResolvedValue({
+    describe('audit events', () => {
+      const section = (over: Record<string, unknown> = {}) => ({
         club_section_id: 30,
-        fee: 15,
-        club_types: { name: 'Guías Mayores' },
+        main_club_id: 10,
+        club_type_id: 2,
+        active: true,
+        fee: 5,
+        souls_target: 3,
+        club_types: { name: 'Conquistadores' },
+        ...over,
+      });
+      const events = () =>
+        mockAuditLogsService.recordEvent.mock.calls.map(
+          ([e]: [Record<string, unknown>]) => e,
+        );
+
+      beforeEach(() => {
+        mockPrismaService.club_sections.update.mockResolvedValue(section());
       });
 
-      await expect(
-        service.updateSection(30, { fee: 15, souls_target: 8 }),
-      ).resolves.toMatchObject({ fee: 15 });
-      expect(mockPrismaService.club_sections.findUnique).not.toHaveBeenCalled();
+      it('does not block fee or meeting updates on Guías Mayores', async () => {
+        mockPrismaService.club_sections.findUnique.mockResolvedValue(
+          section({ club_types: { name: 'Guías Mayores' } }),
+        );
+
+        await expect(
+          service.updateSection(30, { fee: 15, souls_target: 8 }),
+        ).resolves.toBeDefined();
+        expect(mockPrismaService.club_sections.update).toHaveBeenCalled();
+      });
+
+      it('records one SECTION_UPDATED per changed field', async () => {
+        mockPrismaService.club_sections.findUnique.mockResolvedValue(section());
+
+        await service.updateSection(
+          30,
+          { fee: 10, souls_target: 3 },
+          'actor-1',
+        );
+
+        expect(events()).toEqual([
+          expect.objectContaining({
+            entity_type: 'club_section',
+            entity_id: '30',
+            action: 'SECTION_UPDATED',
+            club_id: 10,
+            actor_user_id: 'actor-1',
+            changes: {
+              club_section_id: 30,
+              field: 'fee',
+              from: 5,
+              to: 10,
+            },
+          }),
+        ]);
+      });
+
+      it('records SECTION_DISABLED and SECTION_ENABLED on a flip', async () => {
+        mockPrismaService.club_sections.findUnique.mockResolvedValueOnce(
+          section({ active: true }),
+        );
+        await service.updateSection(30, { active: false });
+        mockPrismaService.club_sections.findUnique.mockResolvedValueOnce(
+          section({ active: false }),
+        );
+        await service.updateSection(30, { active: true });
+
+        expect(events().map((e) => e.action)).toEqual([
+          'SECTION_DISABLED',
+          'SECTION_ENABLED',
+        ]);
+      });
+
+      it('records nothing when no value changed', async () => {
+        mockPrismaService.club_sections.findUnique.mockResolvedValue(section());
+
+        await service.updateSection(30, {
+          fee: 5,
+          souls_target: 3,
+          active: true,
+        });
+
+        expect(mockAuditLogsService.recordEvent).not.toHaveBeenCalled();
+      });
     });
   });
 
@@ -1433,6 +1507,43 @@ describe('ClubsService', () => {
         guide_major_class: null,
         current_class: null,
       });
+    });
+
+    it('returns the age in years and never the birth date', async () => {
+      mockPrismaService.club_sections.findUnique.mockResolvedValue({
+        club_type_id: 2,
+      });
+      mockEcclesiasticalYearService.getCurrentYear.mockResolvedValue({
+        year_id: 2026,
+        start_date: new Date('2026-01-01'),
+        end_date: new Date('2026-12-31'),
+        active: true,
+      });
+      const birthday = new Date('2011-03-10');
+      const row = (userId: string, born: Date | null) => ({
+        assignment_id: `assignment-${userId}`,
+        user_id: userId,
+        club_section_id: 7,
+        active: true,
+        start_date: new Date('2026-01-01'),
+        users: { user_id: userId, name: 'Ana', birthday: born },
+        roles: { role_id: 'r', role_name: 'member', role_category: 'CLUB' },
+      });
+      mockPrismaService.club_role_assignments.findMany.mockResolvedValue([
+        row('user-1', birthday),
+        row('user-2', null),
+      ]);
+      mockPrismaService.enrollments.findMany.mockResolvedValue([]);
+      mockRoleEligibility.evaluateUsersMatching.mockResolvedValue(new Map());
+
+      const result = await service.getMembers(7);
+
+      const expected = ageToday(birthday, DEFAULT_AGE_TIMEZONE);
+      expect(result[0].age).toBe(expected);
+      expect(result[0].users).toMatchObject({ age: expected });
+      expect(result[0].users).not.toHaveProperty('birthday');
+      expect(result[1].age).toBeNull();
+      expect(result[1].users).not.toHaveProperty('birthday');
     });
   });
 

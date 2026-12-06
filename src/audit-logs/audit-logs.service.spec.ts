@@ -436,6 +436,159 @@ describe('AuditLogsService', () => {
       );
     });
 
+    it('only reads domain (service) rows, never HTTP interceptor rows', async () => {
+      mockPrisma.audit_logs.findMany.mockResolvedValue([]);
+      mockPrisma.users.findMany.mockResolvedValue([]);
+
+      await service.listByClub(42, { cursor: 9n });
+
+      expect(mockPrisma.audit_logs.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { club_id: 42, source: 'service', audit_log_id: { lt: 9n } },
+        }),
+      );
+    });
+
+    describe('derived section_id / kind / details', () => {
+      const derive = async (extra: Record<string, unknown>) => {
+        mockPrisma.audit_logs.findMany.mockResolvedValue([
+          { ...makeRow(1n, 'actor'), ...extra },
+        ]);
+        mockPrisma.users.findMany.mockResolvedValue([
+          { user_id: 'actor', name: 'Ana', paternal_last_name: 'Soto' },
+          { user_id: 'target', name: 'Lucas', paternal_last_name: 'Navarro' },
+        ]);
+        const result = await service.listByClub(42, {});
+        return result.items[0];
+      };
+
+      it('maps a role assignment with target name and section', async () => {
+        const item = await derive({
+          entity_type: 'club_role_assignment',
+          action: 'CLUB_ROLE_ASSIGNED',
+          target_user_id: 'target',
+          target_scope: { club_section_id: 7, club_id: 42 },
+          actor_scope: { club_section_id: 7 },
+          changes: { before: {}, after: { role_name: 'counselor', x: 1 } },
+        });
+
+        expect(item.kind).toBe('CLUB_ROLE_ASSIGNED');
+        expect(item.section_id).toBe(7);
+        expect(item.details).toEqual({
+          role_name: 'counselor',
+          target_name: 'Lucas Navarro',
+        });
+        expect(item).not.toHaveProperty('changes');
+        expect(item).not.toHaveProperty('request_context');
+      });
+
+      it('falls back to the before snapshot role for revocations', async () => {
+        const item = await derive({
+          entity_type: 'club_role_assignment',
+          action: 'CLUB_ROLE_REVOKED',
+          target_user_id: 'target',
+          target_scope: { club_section_id: 7 },
+          changes: { before: { role_name: 'director' }, after: {} },
+        });
+
+        expect(item.details.role_name).toBe('director');
+      });
+
+      it('maps club creation to CLUB_CREATED without section', async () => {
+        const item = await derive({});
+
+        expect(item.kind).toBe('CLUB_CREATED');
+        expect(item.section_id).toBeNull();
+        expect(item.details).toEqual({});
+      });
+
+      it('never throws on an old row with missing data', async () => {
+        const item = await derive({
+          entity_type: 'club_role_assignment',
+          action: 'CLUB_ROLE_ASSIGNED',
+          target_user_id: null,
+          target_scope: null,
+          actor_scope: null,
+          changes: null,
+        });
+
+        expect(item.section_id).toBeNull();
+        expect(item.details).toEqual({ role_name: null, target_name: null });
+      });
+
+      it('keeps the raw action for unknown events', async () => {
+        const item = await derive({ entity_type: 'x', action: 'WEIRD' });
+
+        expect(item.kind).toBe('WEIRD');
+      });
+
+      it('maps SECTION_UPDATED with field, from and to', async () => {
+        const item = await derive({
+          entity_type: 'club_section',
+          entity_id: '9',
+          action: 'SECTION_UPDATED',
+          changes: { club_section_id: 9, field: 'fee', from: 5, to: 10 },
+        });
+
+        expect(item.kind).toBe('SECTION_UPDATED');
+        expect(item.section_id).toBe(9);
+        expect(item.details).toEqual({ field: 'fee', from: 5, to: 10 });
+      });
+
+      it('maps section enable/disable and uses the entity id as section', async () => {
+        const item = await derive({
+          entity_type: 'club_section',
+          entity_id: '9',
+          action: 'SECTION_DISABLED',
+          changes: { club_section_id: 9 },
+        });
+
+        expect(item.kind).toBe('SECTION_DISABLED');
+        expect(item.section_id).toBe(9);
+        expect(item.details).toEqual({});
+      });
+
+      it('maps club UPDATED to CLUB_UPDATED listing only field names', async () => {
+        const item = await derive({
+          action: 'UPDATED',
+          changes: {
+            name: { from: 'A', to: 'B' },
+            church_id: { from: 1, to: 2 },
+            coordinates: { from: {}, to: {} },
+          },
+        });
+
+        expect(item.kind).toBe('CLUB_UPDATED');
+        expect(item.details).toEqual({ fields: 'name,church_id' });
+      });
+
+      it('maps club deactivate and reactivate', async () => {
+        const off = await derive({ action: 'DELETED' });
+        const on = await derive({
+          action: 'UPDATED',
+          changes: { active: { from: false, to: true } },
+        });
+
+        expect(off.kind).toBe('CLUB_DEACTIVATED');
+        expect(on.kind).toBe('CLUB_REACTIVATED');
+      });
+
+      it('maps director designation plan events with target name', async () => {
+        const item = await derive({
+          entity_type: 'director_succession_plan',
+          action: 'DIRECTOR_SUCCESSION_SCHEDULED',
+          target_user_id: 'target',
+          target_scope: { club_section_id: 3 },
+        });
+
+        expect(item.section_id).toBe(3);
+        expect(item.details).toEqual({
+          role_name: 'director',
+          target_name: 'Lucas Navarro',
+        });
+      });
+    });
+
     it('caps limit at 100', async () => {
       mockPrisma.audit_logs.findMany.mockResolvedValue([]);
       mockPrisma.users.findMany.mockResolvedValue([]);
