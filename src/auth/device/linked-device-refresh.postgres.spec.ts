@@ -179,6 +179,7 @@ pgDescribe('device session refresh against real PostgreSQL', () => {
         email varchar(100),
         name varchar(50),
         email_verified boolean NOT NULL DEFAULT false,
+        active boolean NOT NULL DEFAULT true,
         user_image text,
         created_at timestamptz NOT NULL DEFAULT now(),
         modified_at timestamptz NOT NULL DEFAULT now()

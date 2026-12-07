@@ -197,6 +197,10 @@ describe('Auth E2E Tests', () => {
       // Same for the guardian family summary (guardianships.guardian_user_id is
       // a uuid column).
       jest.spyOn(prisma.guardianships, 'count').mockResolvedValue(0);
+      // And the latest membership outcome (club_role_assignments.user_id too).
+      jest
+        .spyOn(prisma.club_role_assignments, 'findFirst')
+        .mockResolvedValue(null);
 
       const refreshRes = await request(app.getHttpServer())
         .post('/api/v1/auth/refresh')
