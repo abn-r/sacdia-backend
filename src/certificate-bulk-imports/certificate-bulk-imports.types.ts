@@ -29,5 +29,4 @@ export enum CertificateBulkImportAppliedEntityType {
 
 export const CERTIFICATE_IMPORT_MAX_FILES = 10;
 export const CERTIFICATE_IMPORT_MAX_ITEMS = 100;
-export const CERTIFICATE_IMPORT_REJECTION_REASON_MAX_LENGTH = 1000;
 export const CERTIFICATE_IMPORT_COMMENT_MAX_LENGTH = 1000;

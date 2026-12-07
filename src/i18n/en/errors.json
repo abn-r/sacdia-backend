@@ -733,6 +733,7 @@
     "password_format": "Password must include: uppercase, lowercase, number and special character (@$!%*?&)",
     "reject_reason_required": "Rejection reason is required",
     "reject_reason_max_length": "Rejection reason cannot exceed {max} characters",
+    "reject_reason_length": "Rejection reason must be between {min} and {max} characters",
     "support_title_max_length": "Title cannot exceed {max} characters",
     "support_description_max_length": "Description cannot exceed {max} characters",
     "constraint": {

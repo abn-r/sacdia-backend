@@ -728,6 +728,7 @@
     "password_format": "Le mot de passe doit inclure : majuscule, minuscule, chiffre et caractère spécial (@$!%*?&)",
     "reject_reason_required": "Le motif du rejet est obligatoire",
     "reject_reason_max_length": "Le motif du rejet ne peut pas dépasser {max} caractères",
+    "reject_reason_length": "Le motif du rejet doit contenir entre {min} et {max} caractères",
     "support_title_max_length": "Le titre ne peut pas dépasser {max} caractères",
     "support_description_max_length": "La description ne peut pas dépasser {max} caractères",
     "constraint": {

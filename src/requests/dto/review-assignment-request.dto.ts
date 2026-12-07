@@ -1,5 +1,5 @@
-import { IsIn, IsOptional, IsString } from 'class-validator';
-import { MaxLengthIfString } from '../../common/validation/max-length-if-string.decorator';
+import { IsIn } from 'class-validator';
+import { ReviewReasonWhen } from '../../common/validation/review-reason.decorator';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 
 export class ReviewAssignmentRequestDto {
@@ -12,11 +12,14 @@ export class ReviewAssignmentRequestDto {
   declare action: 'approved' | 'rejected';
 
   @ApiPropertyOptional({
-    description: 'Comentario del revisor',
+    description:
+      'Comentario del revisor. Obligatorio (5 a 500 caracteres) si la acción es rejected.',
+    minLength: 5,
+    maxLength: 500,
     example: 'Aprobado, rol asignado',
   })
-  @IsOptional()
-  @IsString()
-  @MaxLengthIfString(500)
+  @ReviewReasonWhen<ReviewAssignmentRequestDto>(
+    (dto) => dto.action === 'rejected',
+  )
   comment?: string;
 }
