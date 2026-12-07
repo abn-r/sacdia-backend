@@ -2,13 +2,17 @@ import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import {
   IsIn,
   IsInt,
-  IsNotEmpty,
   IsOptional,
   IsPositive,
   IsString,
   Length,
 } from 'class-validator';
 import { MaxLengthIfString } from '../../common/validation/max-length-if-string.decorator';
+import {
+  REVIEW_REASON_MAX,
+  REVIEW_REASON_MIN,
+  ReviewReason,
+} from '../../common/validation/review-reason.decorator';
 import { CERTIFICATION_EVIDENCE_ALLOWED_MIME_TYPES } from '../evidence/certification-evidence.constants';
 
 export class PresignCertificationCloseoutEvidenceDto {
@@ -57,10 +61,9 @@ export class ConfirmCertificationCloseoutEvidenceDto {
 export class RequestCertificationCloseoutChangesDto {
   @ApiProperty({
     description: 'Comentario obligatorio explicando qué se debe corregir',
-    maxLength: 2000,
+    minLength: REVIEW_REASON_MIN,
+    maxLength: REVIEW_REASON_MAX,
   })
-  @IsString()
-  @IsNotEmpty()
-  @MaxLengthIfString(2000)
+  @ReviewReason()
   declare comment: string;
 }

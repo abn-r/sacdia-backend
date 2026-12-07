@@ -1,15 +1,18 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { Transform } from 'class-transformer';
-import { IsEnum, IsOptional, IsString, MinLength } from 'class-validator';
-import { MaxLengthIfString } from '../../common/validation/max-length-if-string.decorator';
+import { IsEnum, IsOptional } from 'class-validator';
+import {
+  REVIEW_REASON_MAX,
+  REVIEW_REASON_MIN,
+  ReviewReason,
+} from '../../common/validation/review-reason.decorator';
 import { PaginationDto } from '../../common/dto/pagination.dto';
 import {
   InstructorNameField,
   InstructorUserIdField,
 } from '../../instructors/instructor-fields';
 
-export const PROPOSAL_REASON_MIN = 3;
-export const PROPOSAL_REASON_MAX = 500;
+export const PROPOSAL_REASON_MIN = REVIEW_REASON_MIN;
+export const PROPOSAL_REASON_MAX = REVIEW_REASON_MAX;
 
 /** Estados que la cola del admin puede filtrar (WITHDRAWN no le interesa al revisor). */
 export enum HonorInstructorProposalQueueStatus {
@@ -38,12 +41,7 @@ export class RejectHonorInstructorProposalDto {
     maxLength: PROPOSAL_REASON_MAX,
     example: 'La persona propuesta no firmó el certificado.',
   })
-  @Transform(({ value }: { value: unknown }) =>
-    typeof value === 'string' ? value.trim() : value,
-  )
-  @IsString()
-  @MinLength(PROPOSAL_REASON_MIN)
-  @MaxLengthIfString(PROPOSAL_REASON_MAX)
+  @ReviewReason()
   declare reason: string;
 }
 

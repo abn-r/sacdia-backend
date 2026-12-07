@@ -1,28 +1,21 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import {
-  IsInt,
-  IsISO8601,
-  IsOptional,
-  IsString,
-  Min,
-  MinLength,
-} from 'class-validator';
+import { IsInt, IsISO8601, IsOptional, IsString, Min } from 'class-validator';
 import { MaxLengthIfString } from '../../common/validation/max-length-if-string.decorator';
 import {
-  CERTIFICATE_IMPORT_COMMENT_MAX_LENGTH,
-  CERTIFICATE_IMPORT_REJECTION_REASON_MAX_LENGTH,
-} from '../certificate-bulk-imports.types';
+  REVIEW_REASON_MAX,
+  REVIEW_REASON_MIN,
+  ReviewReason,
+} from '../../common/validation/review-reason.decorator';
+import { CERTIFICATE_IMPORT_COMMENT_MAX_LENGTH } from '../certificate-bulk-imports.types';
 
 export class RejectCertificateImportDto {
   @ApiProperty({
     description: 'Motivo visible para que el miembro pueda corregir y reenviar',
-    minLength: 1,
-    maxLength: CERTIFICATE_IMPORT_REJECTION_REASON_MAX_LENGTH,
+    minLength: REVIEW_REASON_MIN,
+    maxLength: REVIEW_REASON_MAX,
     example: 'La imagen no permite verificar la fecha de certificación.',
   })
-  @IsString()
-  @MinLength(1)
-  @MaxLengthIfString(CERTIFICATE_IMPORT_REJECTION_REASON_MAX_LENGTH)
+  @ReviewReason()
   declare reason: string;
 }
 

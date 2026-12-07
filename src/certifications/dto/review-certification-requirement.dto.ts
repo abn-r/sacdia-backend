@@ -1,6 +1,11 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { IsInt, IsNotEmpty, IsOptional, IsString } from 'class-validator';
+import { IsInt, IsOptional, IsString } from 'class-validator';
 import { MaxLengthIfString } from '../../common/validation/max-length-if-string.decorator';
+import {
+  REVIEW_REASON_MAX,
+  REVIEW_REASON_MIN,
+  ReviewReason,
+} from '../../common/validation/review-reason.decorator';
 
 export class ApproveCertificationRequirementDto {
   @ApiProperty({
@@ -32,10 +37,9 @@ export class RequestCertificationRequirementChangesDto {
 
   @ApiProperty({
     description: 'Comentario obligatorio explicando qué se debe corregir',
-    maxLength: 2000,
+    minLength: REVIEW_REASON_MIN,
+    maxLength: REVIEW_REASON_MAX,
   })
-  @IsString()
-  @IsNotEmpty()
-  @MaxLengthIfString(2000)
+  @ReviewReason()
   declare comment: string;
 }

@@ -726,6 +726,7 @@
     "password_format": "A senha deve incluir: maiúscula, minúscula, número e caractere especial (@$!%*?&)",
     "reject_reason_required": "O motivo da rejeição é obrigatório",
     "reject_reason_max_length": "O motivo da rejeição não pode exceder {max} caracteres",
+    "reject_reason_length": "O motivo da rejeição deve ter entre {min} e {max} caracteres",
     "support_title_max_length": "O título não pode exceder {max} caracteres",
     "support_description_max_length": "A descrição não pode exceder {max} caracteres",
     "constraint": {

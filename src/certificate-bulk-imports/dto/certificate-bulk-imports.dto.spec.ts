@@ -19,7 +19,7 @@ describe('certificate bulk import DTOs', () => {
     const dto = plainToInstance(RejectCertificateImportDto, { reason: '' });
 
     await expect(validationMessages(dto)).resolves.toEqual(
-      expect.arrayContaining(['minLength']),
+      expect.arrayContaining(['reviewReason']),
     );
   });
 
