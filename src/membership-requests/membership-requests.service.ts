@@ -14,6 +14,7 @@ import { ConsentGateService } from './consent-gate.service';
 import { loadDeclaredAgeFacts } from './assignment-activation-gate';
 import { verdictHasVerifyWork } from './consent-four-eyes';
 import { ActingForCache } from '../auth/acting-for/acting-for.cache';
+import { OnboardingModeService } from '../post-registration/onboarding/onboarding-mode.service';
 import {
   FROZEN_PURGE_AFTER_DAYS,
   PENDING_GUARDIAN_FROZEN_REASON,
@@ -98,6 +99,7 @@ export class MembershipRequestsService {
     private readonly actingForCache: ActingForCache,
     @Inject(LINKED_DEVICE_REVOKER)
     private readonly deviceRevoker: LinkedDeviceRevoker,
+    private readonly onboardingMode: OnboardingModeService,
   ) {}
 
   /**
@@ -503,6 +505,7 @@ export class MembershipRequestsService {
     await this.authorizationContext.invalidateUserAuthorizationCache(
       assignment.user_id,
     );
+    await this.reopenClubSelectionIfOrphaned(assignment.user_id);
 
     this.recordReviewAudit('rejected', assignment, rejectedById);
 
@@ -609,6 +612,69 @@ export class MembershipRequestsService {
     );
 
     return cancelledAssignment;
+  }
+
+  /**
+   * After a rejection or an expiry, a person left with no active club and no
+   * other live request gets club selection back, the same reset a self-cancel
+   * does (`cancelPendingForUser`): the app then opens step 3 again instead of a
+   * home with no club and no way out. A `club_exempt` registration never
+   * depended on a club, so it keeps `complete`.
+   *
+   * Runs after the review committed. Best effort and idempotent: a failure is
+   * logged and never undoes the review. The orphan check runs inside the same
+   * transaction as the reset, so a request sent meanwhile is not undone.
+   * Returns true when it reopened.
+   */
+  private async reopenClubSelectionIfOrphaned(
+    userId: string,
+  ): Promise<boolean> {
+    try {
+      const preserveCompletion =
+        (await this.onboardingMode.resolveModeWithoutPending(userId)) ===
+        'club_exempt';
+      const reopened = await this.prisma.$transaction(async (tx) => {
+        const live = await tx.club_role_assignments.count({
+          where: {
+            user_id: userId,
+            active: true,
+            status: { in: ['active', 'pending'] },
+          },
+        });
+        if (live > 0) return false;
+        const result = await tx.users_pr.updateMany({
+          where: { user_id: userId },
+          data: preserveCompletion
+            ? {
+                club_selection_complete: false,
+                active_club_assignment_id: null,
+              }
+            : {
+                club_selection_complete: false,
+                complete: false,
+                date_completed: null,
+                active_club_assignment_id: null,
+              },
+        });
+        return result.count > 0;
+      });
+      if (reopened) {
+        await this.authorizationContext.invalidateUserAuthorizationCache(
+          userId,
+        );
+        // users_pr.complete may have gone back to false: the principal kind
+        // depends on it, so re-resolve it on the next request.
+        await this.actingForCache.bump(userId);
+      }
+      return reopened;
+    } catch (error) {
+      this.logger.warn(
+        `Could not reopen club selection for ${userId}: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+      return false;
+    }
   }
 
   async notifyNewRequestCreated(
@@ -769,6 +835,13 @@ export class MembershipRequestsService {
         this.authorizationContext.invalidateUserAuthorizationCache(userId),
       ),
     );
+    // A frozen custodial minor stays frozen: only the others get their club
+    // selection back.
+    for (const userId of userIds) {
+      if (!frozenUserIds.includes(userId)) {
+        await this.reopenClubSelectionIfOrphaned(userId);
+      }
+    }
     // After the commit; the bump never throws. A frozen minor stops resolving
     // as a managed dependent on its next request.
     await Promise.all(

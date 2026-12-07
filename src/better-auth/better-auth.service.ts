@@ -521,7 +521,8 @@ export class BetterAuthService implements IBetterAuthService {
    *   3. ALWAYS run one bcrypt.compare (against a dummy hash when there is no
    *      user / credential), so unknown, no-credential, wrong-password and
    *      flag-off cases cost the same and fail with the SAME 401
-   *   4. Only after a CORRECT password: a frozen account answers 403
+   *   4. Only after a CORRECT password: a deactivated account (users.active =
+   *      false) answers 403 AUTH_ACCOUNT_DISABLED, a frozen account 403
    *      AUTH_ACCOUNT_FROZEN and a disabled supervised login 403
    *      AUTH_SUPERVISED_LOGIN_DISABLED (nothing is learned without the password)
    *   5. Create session → sign JWT → return BaAuthResult
@@ -556,6 +557,12 @@ export class BetterAuthService implements IBetterAuthService {
     }
 
     // 4. The password is right: now it is safe to say why access is blocked.
+    //    A deactivated account (admin PATCH active=false, rejected approval)
+    //    answers 403 AUTH_ACCOUNT_DISABLED; it never reaches session creation.
+    //    Deleted accounts have no credential row, so they fail above with 401.
+    if (dbUser.active === false) {
+      throw new AppForbiddenException(ErrorCode.AUTH_ACCOUNT_DISABLED);
+    }
     //    The resolver turns an adult (age of majority) into "not blocked", so a
     //    handle login keeps working after the teen grows up.
     const supervised = await this.supervisedResolver.resolve(dbUser.user_id);
@@ -724,6 +731,7 @@ export class BetterAuthService implements IBetterAuthService {
       u_user_image: string | null;
       u_created_at: Date;
       u_modified_at: Date;
+      u_active?: boolean;
     };
 
     const isDevice = device !== null && device !== undefined;
@@ -753,6 +761,7 @@ export class BetterAuthService implements IBetterAuthService {
          AND (${isDevice}::boolean
               OR s.created_at + ${absoluteMaxSecs}::double precision * INTERVAL '1 second' > NOW())
          AND u.user_id    = s.user_id
+         AND u.active     IS NOT FALSE
    RETURNING s.id,
              s.token,
              s.expires_at,
@@ -803,7 +812,8 @@ export class BetterAuthService implements IBetterAuthService {
                u.email_verified  AS u_email_verified,
                u.user_image AS u_user_image,
                u.created_at AS u_created_at,
-               u.modified_at AS u_modified_at
+               u.modified_at AS u_modified_at,
+               u.active     AS u_active
           FROM sessions s
           JOIN users u ON u.user_id = s.user_id
          WHERE s.token = ${sessionToken} OR s.previous_token = ${sessionToken}
@@ -812,6 +822,18 @@ export class BetterAuthService implements IBetterAuthService {
       const hit = found[0];
 
       if (!hit) {
+        throw new AppUnauthorizedException(ErrorCode.AUTH_SESSION_EXPIRED);
+      }
+
+      if (hit.u_active === false) {
+        // Deactivated account: no new token, not even inside the reuse grace.
+        this.prisma.session
+          .deleteMany({ where: { id: hit.id } })
+          .catch((err: unknown) =>
+            this.logger.warn(
+              `refreshSession: failed to delete session of a deactivated user — ${err instanceof Error ? err.message : String(err)}`,
+            ),
+          );
         throw new AppUnauthorizedException(ErrorCode.AUTH_SESSION_EXPIRED);
       }
 

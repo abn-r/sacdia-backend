@@ -18,6 +18,7 @@ import { normalizeEmail } from '../common/utils/normalize-email.util';
 import { randomBytes } from 'crypto';
 import { Prisma, role_category, user_approval_status } from '@prisma/client';
 import { lazyModule } from '../common/utils/lazy-module';
+import { TokenBlacklistService } from '../common/services/token-blacklist.service';
 import { BetterAuthService } from '../better-auth/better-auth.service';
 import {
   createPaginatedResult,
@@ -669,6 +670,7 @@ export class AdminUsersService {
     private readonly betterAuthService: BetterAuthService,
     private readonly coordinationService: CoordinationService,
     private readonly memberScope: MemberTerritoryScopeService,
+    private readonly tokenBlacklist: TokenBlacklistService,
   ) {}
 
   async listUsers(
@@ -1033,8 +1035,35 @@ export class AdminUsersService {
     }
   }
 
+  /** Mirrors AuthService.JWT_TTL_SECONDS: the blacklist must outlive any access JWT. */
+  private static readonly ACCESS_JWT_TTL_SECONDS = 28800;
+
+  /**
+   * Cuts a deactivated account off NOW: deletes every BA session (no refresh,
+   * no db-session degraded pass), blacklists every access JWT issued up to this
+   * second (the next request is a 401 with no extra query) and drops the cached
+   * authorization context. Runs AFTER users.active=false committed. Session
+   * deletion errors propagate (the admin must retry); a cache outage is logged
+   * because the deleted sessions already fail the db-session check.
+   */
+  private async revokeAccessOfDeactivatedUser(userId: string): Promise<void> {
+    await this.prisma.session.deleteMany({ where: { userId } });
+    try {
+      await this.tokenBlacklist.blacklistAllUserTokens(
+        userId,
+        AdminUsersService.ACCESS_JWT_TTL_SECONDS,
+        { includeCurrentSecond: true },
+      );
+    } catch (error) {
+      this.logger.error(
+        `Could not blacklist access JWTs of deactivated user ${userId}; they stay valid until the session check rejects them or up to ${AdminUsersService.ACCESS_JWT_TTL_SECONDS}s: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+    await this.authorizationContext.invalidateUserAuthorizationCache(userId);
+  }
+
   async updateUserApproval(userId: string, dto: UpdateUserApprovalDto) {
-    return this.prisma.users.update({
+    const updated = await this.prisma.users.update({
       where: { user_id: userId },
       data: {
         approval_status: dto.approved
@@ -1044,6 +1073,8 @@ export class AdminUsersService {
         active: dto.approved,
       },
     });
+    if (!dto.approved) await this.revokeAccessOfDeactivatedUser(userId);
+    return updated;
   }
 
   async updateUser(userId: string, dto: UpdateAdminUserDto) {
@@ -1062,10 +1093,12 @@ export class AdminUsersService {
     if (typeof dto.rejection_reason === 'string')
       data.rejection_reason = dto.rejection_reason;
 
-    return this.prisma.users.update({
+    const updated = await this.prisma.users.update({
       where: { user_id: userId },
       data,
     });
+    if (data.active === false) await this.revokeAccessOfDeactivatedUser(userId);
+    return updated;
   }
 
   private static readonly DIVISION_SCOPE_ROLES: ReadonlyArray<string> = [

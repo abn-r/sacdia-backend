@@ -3209,9 +3209,90 @@ describe('AuthService', () => {
           );
 
           expect(result.data.pending_club_membership).toBeNull();
-          expect(
-            mockPrismaService.club_role_assignments.findFirst,
-          ).not.toHaveBeenCalled();
+          // The pending-request read never runs (the latest-outcome read of
+          // R5-04 may, and is covered below).
+          const pendingReads =
+            mockPrismaService.club_role_assignments.findFirst.mock.calls.filter(
+              ([args]: [{ where: { status?: string } }]) =>
+                args.where.status === 'pending',
+            );
+          expect(pendingReads).toHaveLength(0);
+        });
+      });
+
+      describe('last_club_membership_outcome (R5-04)', () => {
+        const userPrincipal = { kind: 'user' as const, scopes: null };
+        const outcomeRow = (status: string, reason: string | null) => ({
+          status,
+          rejection_reason: reason,
+          created_at: new Date('2026-11-20T10:00:00.000Z'),
+          modified_at: new Date('2026-12-04T17:00:00.000Z'),
+          club_sections: {
+            clubs: { name: 'Club Orión' },
+            club_types: { name: 'Guías Mayores' },
+          },
+        });
+
+        beforeEach(() => {
+          mockPrismaService.club_role_assignments.findFirst.mockReset();
+        });
+
+        it('reports a rejection with its reason', async () => {
+          mockPrismaService.club_role_assignments.findFirst.mockResolvedValue(
+            outcomeRow('rejected', '  Club equivocado  '),
+          );
+
+          const result = await service.getProfile('child-1', userPrincipal);
+
+          expect(result.data.last_club_membership_outcome).toEqual({
+            status: 'rejected',
+            club_name: 'Club Orión',
+            club_type_name: 'Guías Mayores',
+            reason: 'Club equivocado',
+            decided_at: '2026-12-04T17:00:00.000Z',
+          });
+        });
+
+        it('reports an expiry without a reason', async () => {
+          mockPrismaService.club_role_assignments.findFirst.mockResolvedValue(
+            outcomeRow('expired', 'ignored'),
+          );
+
+          const result = await service.getProfile('child-1', userPrincipal);
+
+          expect(result.data.last_club_membership_outcome).toMatchObject({
+            status: 'expired',
+            reason: null,
+          });
+        });
+
+        it.each(['pending', 'active', 'cancelled'])(
+          'is null when the latest request is %s',
+          async (status) => {
+            mockPrismaService.club_role_assignments.findFirst.mockResolvedValue(
+              outcomeRow(status, null),
+            );
+
+            const result = await service.getProfile('child-1', userPrincipal);
+
+            expect(result.data.last_club_membership_outcome).toBeNull();
+          },
+        );
+
+        it('is null and unqueried for a linked device', async () => {
+          mockPrismaService.club_role_assignments.findFirst.mockResolvedValue(
+            null,
+          );
+
+          const result = await service.getProfile('child-1', devicePrincipal);
+
+          expect(result.data.last_club_membership_outcome).toBeNull();
+          const outcomeReads =
+            mockPrismaService.club_role_assignments.findFirst.mock.calls.filter(
+              ([args]: [{ where: { status?: string } }]) =>
+                args.where.status === undefined,
+            );
+          expect(outcomeReads).toHaveLength(0);
         });
       });
     });

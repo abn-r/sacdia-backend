@@ -3,7 +3,10 @@ import {
   BetterAuthService,
   type SessionRequestContext,
 } from '../../better-auth/better-auth.service';
-import { AppUnauthorizedException } from '../../common/errors/app.exception';
+import {
+  AppForbiddenException,
+  AppUnauthorizedException,
+} from '../../common/errors/app.exception';
 import { ErrorCode } from '../../common/errors/error-codes';
 import {
   FILE_STORAGE_SERVICE,
@@ -157,7 +160,6 @@ export class SocialSignInService {
     // until POST /auth/mfa/verify upgrades it.
     const { enabled: mfaEnabled } =
       await this.betterAuth.hasTotpEnabled(userId);
-    const session = await this.betterAuth.createSession(userId, context);
     const [user, userPr, accounts] = await Promise.all([
       this.prisma.users.findUnique({ where: { user_id: userId } }),
       this.prisma.users_pr.findUnique({ where: { user_id: userId } }),
@@ -166,6 +168,12 @@ export class SocialSignInService {
         select: { providerId: true },
       }),
     ]);
+    // A deactivated account (admin active=false) gets no session or token. The
+    // provider already proved the identity, so saying why is not a leak.
+    if (user?.active === false) {
+      throw new AppForbiddenException(ErrorCode.AUTH_ACCOUNT_DISABLED);
+    }
+    const session = await this.betterAuth.createSession(userId, context);
     // Same rule as password login: derived on every sign-in, reconciled for
     // club-exempt users, and never a reason for the sign-in to fail.
     const { mode, needsPostRegistration } =
