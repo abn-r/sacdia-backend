@@ -38,6 +38,17 @@ export class ListQuarterlyReportsQueryDto {
   @Max(INT4_MAX)
   clubId?: number;
 
+  @ApiPropertyOptional({
+    type: Number,
+    description: 'Solo los informes de esta sección de club',
+  })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(INT4_MAX)
+  clubSectionId?: number;
+
   @ApiPropertyOptional({ type: Number, example: 2026 })
   @IsOptional()
   @Type(() => Number)

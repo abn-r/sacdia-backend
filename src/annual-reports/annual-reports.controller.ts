@@ -18,6 +18,7 @@ import {
   ApiBearerAuth,
   ApiParam,
   ApiProduces,
+  ApiQuery,
 } from '@nestjs/swagger';
 import type { Response } from 'express';
 import { AnnualReportsService } from './annual-reports.service';
@@ -106,7 +107,7 @@ export class AnnualReportsController {
   @AuthorizationResource({ type: 'active_assignment' })
   @ApiOperation({
     summary:
-      'Generar el informe anual de un club y año eclesiástico (admin). Crea el informe si no existe; en borrador se recalcula en vivo, y si el periodo ya pasó la gracia se crea congelado (finalizado). Uno finalizado se devuelve sin cambios',
+      'Generar el informe anual de una sección de club y año eclesiástico (admin). Crea el informe si no existe; en borrador se recalcula en vivo, y si el periodo ya pasó la gracia se crea congelado (finalizado). Uno finalizado se devuelve sin cambios',
   })
   @ApiResponse({
     status: 200,
@@ -116,19 +117,21 @@ export class AnnualReportsController {
   @ApiResponse({ status: 401, description: 'Missing or invalid JWT' })
   @ApiResponse({
     status: 403,
-    description: 'Club fuera del alcance del usuario o sin reports:update',
+    description:
+      'Sección fuera del alcance del usuario (su club, o una sección donde un rol de club no tiene asignación) o sin reports:update',
   })
   @ApiResponse({
     status: 404,
-    description: 'Club inactivo/no encontrado o año eclesiástico no encontrado',
+    description:
+      'Sección inactiva/no encontrada o año eclesiástico no encontrado',
   })
   async generate(@Body() dto: GenerateAnnualReportDto, @Req() req: any) {
-    await this.annualReportsService.assertClubVisibleToActor(
+    await this.annualReportsService.assertSectionVisibleToActor(
       req.user.sub,
-      dto.club_id,
+      dto.club_section_id,
     );
     const data = await this.annualReportsService.generateOnDemand(
-      dto.club_id,
+      dto.club_section_id,
       dto.ecclesiastical_year_id,
     );
     return { status: 'success', data };
@@ -173,7 +176,7 @@ export class AnnualReportsController {
   @AuthorizationResource({ type: 'active_assignment' })
   @ApiOperation({
     summary:
-      'Descargar PDF del informe anual (admin). Nombre: informe-anual-{club}-{tipo}-{año}.pdf',
+      'Descargar PDF del informe anual (admin). Una sección por informe. Nombre: informe-anual-{club}-{tipo de la sección}-{año}.pdf',
   })
   @ApiParam({ name: 'id', type: 'integer' })
   @ApiProduces('application/pdf')
@@ -216,8 +219,12 @@ export class AnnualReportsController {
     clubIdParam: 'clubId',
     pastorDistrict: true,
   })
-  @ApiOperation({ summary: 'Listar informes anuales de un club (usuario)' })
+  @ApiOperation({
+    summary:
+      'Listar informes anuales de un club (usuario): una fila por sección. Un rol de club ve solo las secciones donde tiene asignación vigente',
+  })
   @ApiParam({ name: 'clubId', type: 'integer' })
+  @ApiQuery({ name: 'sectionId', required: false, type: Number })
   @ApiResponse({
     status: 200,
     description: 'Lista de informes anuales del club',
@@ -230,9 +237,18 @@ export class AnnualReportsController {
   async listForClub(
     @Param('clubId', ParseIntPipe) clubId: number,
     @Req() req: any,
+    @Query('sectionId', new ParseIntPipe({ optional: true }))
+    sectionId?: number,
   ) {
-    await this.annualReportsService.assertPeriodicReportsAccess(req.user.sub);
-    const data = await this.annualReportsService.listForClub(clubId);
+    const sectionLimit =
+      await this.annualReportsService.assertPeriodicReportsAccess(
+        req.user.sub,
+        { pastorDistrictGrant: req.pastorDistrictGrant === true },
+      );
+    const data = await this.annualReportsService.listForClub(clubId, {
+      sectionId,
+      sectionLimit,
+    });
     return { status: 'success', data };
   }
 
@@ -262,8 +278,16 @@ export class AnnualReportsController {
     @Param('id', ParseIntPipe) id: number,
     @Req() req: any,
   ) {
-    await this.annualReportsService.assertPeriodicReportsAccess(req.user.sub);
-    await this.annualReportsService.assertReportBelongsToClub(clubId, id);
+    const sectionLimit =
+      await this.annualReportsService.assertPeriodicReportsAccess(
+        req.user.sub,
+        { pastorDistrictGrant: req.pastorDistrictGrant === true },
+      );
+    await this.annualReportsService.assertReportBelongsToClub(
+      clubId,
+      id,
+      sectionLimit,
+    );
     const data = await this.annualReportsService.getReport(id);
     return { status: 'success', data };
   }
@@ -281,7 +305,7 @@ export class AnnualReportsController {
   })
   @ApiOperation({
     summary:
-      'Descargar PDF del informe anual (usuario). Nombre: informe-anual-{club}-{tipo}-{año}.pdf',
+      'Descargar PDF del informe anual (usuario). Una sección por informe. Nombre: informe-anual-{club}-{tipo de la sección}-{año}.pdf',
   })
   @ApiParam({ name: 'clubId', type: 'integer' })
   @ApiParam({ name: 'id', type: 'integer' })
@@ -299,8 +323,16 @@ export class AnnualReportsController {
     @Req() req: any,
     @Res() res: Response,
   ) {
-    await this.annualReportsService.assertPeriodicReportsAccess(req.user.sub);
-    await this.annualReportsService.assertReportBelongsToClub(clubId, id);
+    const sectionLimit =
+      await this.annualReportsService.assertPeriodicReportsAccess(
+        req.user.sub,
+        { pastorDistrictGrant: req.pastorDistrictGrant === true },
+      );
+    await this.annualReportsService.assertReportBelongsToClub(
+      clubId,
+      id,
+      sectionLimit,
+    );
     await this.annualReportsService.refreshDraft(id);
     const buffer = await this.annualReportsPdfService.generatePdf(id);
     const filename =

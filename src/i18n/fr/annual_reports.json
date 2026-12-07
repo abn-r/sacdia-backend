@@ -1,11 +1,12 @@
 {
   "header": {
-    "title": "RAPPORT ANNUEL DU CLUB",
+    "title": "RAPPORT ANNUEL DE LA SECTION",
     "club_type": "Club de {type}",
     "district": "District",
     "church": "Église",
     "club": "Club",
-    "year": "Année Ecclésiastique"
+    "year": "Année Ecclésiastique",
+    "section": "Section"
   },
   "section_titles": {
     "summary": "1. RÉSUMÉ ANNUEL",
@@ -32,6 +33,7 @@
     "annual_achievements": "Réalisations de l'année"
   },
   "finances": {
+    "opening_balance": "Solde d'ouverture",
     "total_income": "Total des recettes annuelles",
     "total_expenses": "Total des dépenses annuelles",
     "annual_balance": "Solde net de l'année",

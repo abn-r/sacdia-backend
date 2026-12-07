@@ -5,6 +5,13 @@ import type { PeriodicBaseData } from '../reports/periodic-report-data.service';
 import { aggregateMonthlyData } from '../reports/periodic-monthly-data';
 
 const baseData = (over: Partial<PeriodicBaseData> = {}): PeriodicBaseData => ({
+  section: { club_section_id: 7, club_type_id: 2, name: 'Conquistadores' },
+  monthsApplicable: [
+    { year: 2026, month: 4 },
+    { year: 2026, month: 5 },
+    { year: 2026, month: 6 },
+  ],
+  openingBalance: 3700,
   sectionIds: [7],
   memberCount: 3,
   directiva: [{ role: 'director', user_id: 'u1', name: 'Ana' }],
@@ -36,8 +43,8 @@ const baseData = (over: Partial<PeriodicBaseData> = {}): PeriodicBaseData => ({
 function build(opts: { grace?: number; base?: PeriodicBaseData } = {}) {
   const store = createFakeReportStore({
     idField: 'quarterly_report_id',
-    keyFields: ['club_id', 'year', 'quarter'],
-    compoundName: 'club_id_year_quarter',
+    keyFields: ['club_section_id', 'year', 'quarter'],
+    compoundName: 'club_section_id_year_quarter',
   });
   const prisma: any = {
     quarterly_reports: store.delegate,
@@ -46,11 +53,28 @@ function build(opts: { grace?: number; base?: PeriodicBaseData } = {}) {
       findFirst: jest.fn().mockResolvedValue({ club_id: 10 }),
       findMany: jest.fn().mockResolvedValue([]),
     },
+    club_sections: {
+      findUnique: jest.fn().mockResolvedValue({
+        club_section_id: 7,
+        active: true,
+        main_club_id: 10,
+      }),
+      findMany: jest.fn().mockResolvedValue([]),
+    },
     ecclesiastical_years: { findFirst: jest.fn().mockResolvedValue(null) },
   };
   const auth: any = { resolveUserAuthorization: jest.fn() };
   const data: any = {
     compute: jest.fn().mockResolvedValue(opts.base ?? baseData()),
+    getSection: jest.fn().mockResolvedValue({
+      club_section_id: 7,
+      club_id: 10,
+      club_type_id: 2,
+      name: 'Conquistadores',
+      active: true,
+      created_at: new Date('2020-01-01T00:00:00Z'),
+    }),
+    getReportedMonthKeysBySection: jest.fn().mockResolvedValue(new Map()),
     getFreezeGraceDays: jest.fn().mockResolvedValue(opts.grace ?? 15),
   };
   const service = new QuarterlyReportsService(prisma, auth, undefined, data);
@@ -99,7 +123,7 @@ describe('QuarterlyReportsService.computeData', () => {
     ]);
     const { service } = build({ base: baseData({ monthly }) });
 
-    const data = await service.computeData(10, 2026, 2);
+    const data = await service.computeData(7, 2026, 2);
 
     expect(data.monthly_data).toEqual({
       months_submitted: 2,
@@ -126,7 +150,7 @@ describe('QuarterlyReportsService.computeData', () => {
   it('every monthly figure is null (not 0) when no monthly report was submitted', async () => {
     const { service } = build();
 
-    const { monthly_data, missionary } = await service.computeData(10, 2026, 2);
+    const { monthly_data, missionary } = await service.computeData(7, 2026, 2);
 
     expect(monthly_data.months_submitted).toBe(0);
     expect(monthly_data.months_covered).toEqual([]);
@@ -149,7 +173,7 @@ describe('QuarterlyReportsService.computeData', () => {
   it('keeps the structure: members, board, honors, activities and both balances', async () => {
     const { service, data } = build();
 
-    const computed = await service.computeData(10, 2026, 2);
+    const computed = await service.computeData(7, 2026, 2);
 
     expect(computed).toMatchObject({
       quarter_label: 'Q2 2026',
@@ -159,12 +183,19 @@ describe('QuarterlyReportsService.computeData', () => {
       honors: { started: 2, completed: 1 },
       activities: { total: 4 },
       finances: {
+        opening_balance: 3700,
         income: 900,
         expenses: 400,
         balance: 500,
         total_balance: 4200,
         transactions: 6,
       },
+      section: { club_section_id: 7, club_type_id: 2, name: 'Conquistadores' },
+      months_applicable: [
+        { year: 2026, month: 4 },
+        { year: 2026, month: 5 },
+        { year: 2026, month: 6 },
+      ],
     });
     expect(computed).not.toHaveProperty('ranking_percentile');
     expect(data.compute.mock.calls[0][1]).toMatchObject({
@@ -173,13 +204,124 @@ describe('QuarterlyReportsService.computeData', () => {
     });
   });
 
+  it('carries the months that apply to a section created mid-quarter', async () => {
+    const { service } = build({
+      base: baseData({ monthsApplicable: [{ year: 2026, month: 6 }] }),
+    });
+
+    const data = await service.computeData(7, 2026, 2);
+
+    expect(data.months_in_quarter).toEqual([4, 5, 6]);
+    expect(data.months_applicable).toEqual([{ year: 2026, month: 6 }]);
+  });
+
+  it('opening balance is the closing balance minus the quarter net', async () => {
+    const { service } = build({
+      base: baseData({
+        openingBalance: 4200 - 500,
+        finance: {
+          income: 900,
+          expenses: 400,
+          net: 500,
+          movements: 6,
+          balance: 4200,
+        },
+      }),
+    });
+
+    const { finances } = await service.computeData(7, 2026, 2);
+
+    expect(finances.opening_balance).toBe(
+      finances.total_balance - finances.balance,
+    );
+  });
+
   it('rejects an invalid quarter or year', async () => {
     const { service } = build();
-    await expect(service.computeData(10, 2026, 5)).rejects.toMatchObject({
+    await expect(service.computeData(7, 2026, 5)).rejects.toMatchObject({
       code: ErrorCode.QUARTERLY_REPORT_INVALID_QUARTER,
     });
-    await expect(service.computeData(10, 2019, 1)).rejects.toMatchObject({
+    await expect(service.computeData(7, 2019, 1)).rejects.toMatchObject({
       code: ErrorCode.QUARTERLY_REPORT_INVALID_YEAR,
+    });
+  });
+});
+
+describe('QuarterlyReportsService.getOrCreateDraft (one report per section)', () => {
+  it('derives club_id from the section when it creates the row', async () => {
+    const { service, store } = build();
+
+    await service.getOrCreateDraft(7, 2026, 2);
+
+    expect(store.delegate.create).toHaveBeenCalledWith({
+      data: {
+        club_id: 10,
+        club_section_id: 7,
+        year: 2026,
+        quarter: 2,
+        status: 'draft',
+      },
+    });
+  });
+
+  it('looks the row up by the per-section unique key', async () => {
+    const { service, store } = build();
+
+    await service.getOrCreateDraft(7, 2026, 2);
+
+    expect(store.delegate.findUnique).toHaveBeenCalledWith({
+      where: {
+        club_section_id_year_quarter: {
+          club_section_id: 7,
+          year: 2026,
+          quarter: 2,
+        },
+      },
+    });
+  });
+
+  it('two sections of the SAME club get their own report for the same quarter', async () => {
+    const { service, store, data } = build();
+    data.getSection.mockImplementation(async (id: number) => ({
+      club_section_id: id,
+      club_id: 10,
+      club_type_id: id,
+      name: `T${id}`,
+      active: true,
+      created_at: null,
+    }));
+
+    const a = await service.getOrCreateDraft(7, 2026, 2);
+    const b = await service.getOrCreateDraft(8, 2026, 2);
+    const again = await service.getOrCreateDraft(7, 2026, 2);
+
+    expect(a.quarterly_report_id).not.toBe(b.quarterly_report_id);
+    expect(again.quarterly_report_id).toBe(a.quarterly_report_id);
+    expect(store.rows).toHaveLength(2);
+    expect(store.rows.map((r) => r.club_id)).toEqual([10, 10]);
+  });
+
+  it('the per-section unique key rejects a duplicate row (P2002)', async () => {
+    const { store } = build();
+    await store.delegate.create({
+      data: { club_id: 10, club_section_id: 7, year: 2026, quarter: 2 },
+    });
+
+    await expect(
+      store.delegate.create({
+        data: { club_id: 10, club_section_id: 7, year: 2026, quarter: 2 },
+      }),
+    ).rejects.toMatchObject({ code: 'P2002' });
+  });
+
+  it('a missing section answers 404 QUARTERLY_REPORT_SECTION_NOT_FOUND', async () => {
+    const { service, data } = build();
+    data.getSection.mockImplementation(async (_id: number, code: ErrorCode) => {
+      throw Object.assign(new Error('nf'), { code });
+    });
+
+    await expect(service.getOrCreateDraft(99, 2026, 2)).rejects.toMatchObject({
+      code: ErrorCode.QUARTERLY_REPORT_SECTION_NOT_FOUND,
     });
   });
 });
@@ -188,7 +330,7 @@ describe('QuarterlyReportsService lifecycle', () => {
   describe('refreshDraft / getReport', () => {
     it('recomputes a draft on read and writes only while it is still a draft', async () => {
       const { service, store } = build();
-      await service.getOrCreateDraft(10, 2026, 2);
+      await service.getOrCreateDraft(7, 2026, 2);
 
       await service.getReport(1);
 
@@ -206,6 +348,7 @@ describe('QuarterlyReportsService lifecycle', () => {
       store.rows.push({
         quarterly_report_id: 1,
         club_id: 10,
+        club_section_id: 7,
         year: 2026,
         quarter: 1,
         status: 'finalized',
@@ -221,7 +364,7 @@ describe('QuarterlyReportsService lifecycle', () => {
 
     it('a concurrent freeze is never overwritten by a stale refresh', async () => {
       const { service, store, data } = build();
-      await service.getOrCreateDraft(10, 2026, 2);
+      await service.getOrCreateDraft(7, 2026, 2);
       // The freeze lands while the refresh is computing.
       data.compute.mockImplementationOnce(async () => {
         Object.assign(store.rows[0], {
@@ -248,7 +391,7 @@ describe('QuarterlyReportsService lifecycle', () => {
   describe('freezeReport', () => {
     it('finalizes a draft with no finalizer (automatic)', async () => {
       const { service, store } = build();
-      await service.getOrCreateDraft(10, 2026, 1);
+      await service.getOrCreateDraft(7, 2026, 1);
 
       await expect(service.freezeReport(1)).resolves.toBe(true);
 
@@ -267,7 +410,7 @@ describe('QuarterlyReportsService lifecycle', () => {
 
     it('is idempotent: a second freeze changes nothing', async () => {
       const { service, store, data } = build();
-      await service.getOrCreateDraft(10, 2026, 1);
+      await service.getOrCreateDraft(7, 2026, 1);
       await service.freezeReport(1);
       const snapshot = { ...store.rows[0] };
       data.compute.mockClear();
@@ -280,7 +423,7 @@ describe('QuarterlyReportsService lifecycle', () => {
 
     it('does not report a freeze it lost to a concurrent one', async () => {
       const { service, store, data } = build();
-      await service.getOrCreateDraft(10, 2026, 1);
+      await service.getOrCreateDraft(7, 2026, 1);
       data.compute.mockImplementationOnce(async () => {
         Object.assign(store.rows[0], { status: 'finalized' });
         return baseData();
@@ -296,6 +439,7 @@ describe('QuarterlyReportsService lifecycle', () => {
       store.rows.push({
         quarterly_report_id: 1,
         club_id: 10,
+        club_section_id: 7,
         year: 2026,
         quarter: 1,
         status: 'finalized',
@@ -316,7 +460,7 @@ describe('QuarterlyReportsService lifecycle', () => {
 
     it('keeps a draft a draft', async () => {
       const { service, store } = build();
-      await service.getOrCreateDraft(10, 2026, 2);
+      await service.getOrCreateDraft(7, 2026, 2);
 
       await service.regenerate(1);
 
@@ -325,7 +469,7 @@ describe('QuarterlyReportsService lifecycle', () => {
 
     it('retries once when a draft was frozen while it computed', async () => {
       const { service, store, data } = build();
-      await service.getOrCreateDraft(10, 2026, 2);
+      await service.getOrCreateDraft(7, 2026, 2);
       data.compute.mockImplementationOnce(async () => {
         Object.assign(store.rows[0], { status: 'finalized' });
         return baseData();
@@ -350,7 +494,7 @@ describe('QuarterlyReportsService lifecycle', () => {
       at('2026-05-10T12:00:00Z');
       const { service, store } = build();
 
-      const report = await service.generateOnDemand(10, 2026, 2);
+      const report = await service.generateOnDemand(7, 2026, 2);
 
       expect(store.rows).toHaveLength(1);
       expect(report.status).toBe('draft');
@@ -361,7 +505,7 @@ describe('QuarterlyReportsService lifecycle', () => {
       at('2026-07-10T12:00:00Z');
       const { service } = build({ grace: 15 });
 
-      const report = await service.generateOnDemand(10, 2026, 2);
+      const report = await service.generateOnDemand(7, 2026, 2);
 
       expect(report.status).toBe('draft');
     });
@@ -370,7 +514,7 @@ describe('QuarterlyReportsService lifecycle', () => {
       at('2026-07-20T12:00:00Z');
       const { service } = build({ grace: 15 });
 
-      const report = await service.generateOnDemand(10, 2026, 2);
+      const report = await service.generateOnDemand(7, 2026, 2);
 
       expect(report.status).toBe('finalized');
       expect(report.finalized_by).toBeNull();
@@ -379,9 +523,9 @@ describe('QuarterlyReportsService lifecycle', () => {
     it('freezes an existing stale draft of a period past grace', async () => {
       at('2026-08-01T12:00:00Z');
       const { service, store } = build();
-      await service.getOrCreateDraft(10, 2026, 2);
+      await service.getOrCreateDraft(7, 2026, 2);
 
-      const report = await service.generateOnDemand(10, 2026, 2);
+      const report = await service.generateOnDemand(7, 2026, 2);
 
       expect(store.rows).toHaveLength(1);
       expect(report.status).toBe('finalized');
@@ -393,13 +537,14 @@ describe('QuarterlyReportsService lifecycle', () => {
       store.rows.push({
         quarterly_report_id: 1,
         club_id: 10,
+        club_section_id: 7,
         year: 2026,
         quarter: 2,
         status: 'finalized',
         computed_data: { frozen: true },
       });
 
-      await service.generateOnDemand(10, 2026, 2);
+      await service.generateOnDemand(7, 2026, 2);
 
       expect(data.compute).not.toHaveBeenCalled();
       expect(store.rows[0].computed_data).toEqual({ frozen: true });
@@ -414,6 +559,7 @@ describe('QuarterlyReportsService lifecycle', () => {
         store.rows.push({
           quarterly_report_id: 1,
           club_id: 10,
+          club_section_id: 7,
           year: 2026,
           quarter: 2,
           status: 'draft',
@@ -423,46 +569,62 @@ describe('QuarterlyReportsService lifecycle', () => {
       });
       store.delegate.findUnique.mockImplementation(realFind);
 
-      await expect(
-        service.generateOnDemand(10, 2026, 2),
-      ).resolves.toMatchObject({
-        quarterly_report_id: 1,
-      });
+      await expect(service.generateOnDemand(7, 2026, 2)).resolves.toMatchObject(
+        {
+          quarterly_report_id: 1,
+        },
+      );
       expect(store.rows).toHaveLength(1);
     });
 
     it('rejects a quarter that starts after today', async () => {
       at('2026-05-10T12:00:00Z');
       const { service } = build();
-      await expect(service.generateOnDemand(10, 2026, 3)).rejects.toMatchObject(
-        {
-          code: ErrorCode.REPORT_PERIOD_IN_FUTURE,
-        },
-      );
+      await expect(service.generateOnDemand(7, 2026, 3)).rejects.toMatchObject({
+        code: ErrorCode.REPORT_PERIOD_IN_FUTURE,
+      });
     });
 
     it('uses the Mexico City calendar day at the quarter boundary', async () => {
       // 03:00Z on Oct 1 is still Sep 30 evening in Mexico City.
       at('2026-10-01T03:00:00Z');
       const { service } = build();
-      await expect(service.generateOnDemand(10, 2026, 4)).rejects.toMatchObject(
-        {
-          code: ErrorCode.REPORT_PERIOD_IN_FUTURE,
-        },
-      );
+      await expect(service.generateOnDemand(7, 2026, 4)).rejects.toMatchObject({
+        code: ErrorCode.REPORT_PERIOD_IN_FUTURE,
+      });
     });
   });
 });
 
 describe('QuarterlyReportsService.freezeDueReports (daily catch-up)', () => {
-  const clubs = [
-    { club_id: 10, name: 'A', created_at: new Date('2020-01-01T00:00:00Z') },
-    { club_id: 11, name: 'B', created_at: new Date('2020-01-01T00:00:00Z') },
+  const sections = [
+    {
+      club_section_id: 7,
+      active: true,
+      created_at: new Date('2020-01-01T00:00:00Z'),
+      club_types: { name: 'Conquistadores' },
+      clubs: { name: 'A' },
+    },
+    {
+      club_section_id: 8,
+      active: true,
+      created_at: new Date('2020-01-01T00:00:00Z'),
+      club_types: { name: 'Aventureros' },
+      clubs: { name: 'A' },
+    },
   ];
 
   function withCatchUp(opts: Parameters<typeof build>[0] = {}) {
     const ctx = build(opts);
-    ctx.prisma.clubs.findMany.mockResolvedValue(clubs);
+    ctx.prisma.club_sections.findMany.mockResolvedValue(sections);
+    ctx.data.getSection.mockImplementation(async (id: number) => ({
+      club_section_id: id,
+      club_id: 10,
+      club_type_id: id,
+      name: `T${id}`,
+      active: true,
+      created_at: null,
+    }));
     // Ecclesiastical years: Oct-Sep. Current = 2025-10-01.., previous = 2024-10-01..
     ctx.prisma.ecclesiastical_years.findFirst.mockImplementation(
       async ({ where }: any) => {
@@ -475,7 +637,7 @@ describe('QuarterlyReportsService.freezeDueReports (daily catch-up)', () => {
     return ctx;
   }
 
-  it('freezes only quarters past grace, from the previous ecclesiastical year on', async () => {
+  it('loops over SECTIONS: one frozen report per section and quarter past grace', async () => {
     const { service, store } = withCatchUp();
 
     // 2026-04-20: Q1 2026 ended Mar 31 (20 days ago > 15) -> due. Q2 still open.
@@ -486,17 +648,19 @@ describe('QuarterlyReportsService.freezeDueReports (daily catch-up)', () => {
 
     const frozen = store.rows
       .filter((r) => r.status === 'finalized')
-      .map((r) => `${r.club_id}:${r.year}Q${r.quarter}`)
+      .map((r) => `${r.club_section_id}:${r.year}Q${r.quarter}`)
       .sort();
-    // Lower bound is 2024-10-01 -> Q4 2024 .. Q1 2026, 2 clubs each.
-    expect(frozen).toContain('10:2026Q1');
-    expect(frozen).toContain('11:2026Q1');
-    expect(frozen).toContain('10:2024Q4');
+    // Lower bound is 2024-10-01 -> Q4 2024 .. Q1 2026, 2 sections each.
+    expect(frozen).toContain('7:2026Q1');
+    expect(frozen).toContain('8:2026Q1');
+    expect(frozen).toContain('7:2024Q4');
     expect(frozen.some((k) => k.includes('2024Q3'))).toBe(false);
     expect(frozen.some((k) => k.includes('2026Q2'))).toBe(false);
     expect(result.success).toBe(frozen.length);
     expect(result.success).toBe(2 * 6);
     expect(result.errors).toBe(0);
+    // The two sections share a club: both rows carry it as derived column.
+    expect(new Set(store.rows.map((r) => r.club_id))).toEqual(new Set([10]));
   });
 
   it('waits out the grace window: a quarter that ended 10 days ago is not frozen yet', async () => {
@@ -541,6 +705,7 @@ describe('QuarterlyReportsService.freezeDueReports (daily catch-up)', () => {
     store.rows.push({
       quarterly_report_id: 100,
       club_id: 10,
+      club_section_id: 7,
       year: 2026,
       quarter: 1,
       status: 'draft',
@@ -555,10 +720,10 @@ describe('QuarterlyReportsService.freezeDueReports (daily catch-up)', () => {
     );
   });
 
-  it('keeps going when one club fails', async () => {
+  it('keeps going when one section fails', async () => {
     const { service, store, data } = withCatchUp();
-    data.compute.mockImplementation(async (clubId: number) => {
-      if (clubId === 10) throw new Error('boom');
+    data.compute.mockImplementation(async (sectionId: number) => {
+      if (sectionId === 7) throw new Error('boom');
       return baseData();
     });
 
@@ -570,24 +735,83 @@ describe('QuarterlyReportsService.freezeDueReports (daily catch-up)', () => {
     expect(result.errors).toBe(6);
     expect(result.success).toBe(6);
     expect(
-      store.rows.filter((r) => r.club_id === 11 && r.status === 'finalized'),
+      store.rows.filter(
+        (r) => r.club_section_id === 8 && r.status === 'finalized',
+      ),
     ).toHaveLength(6);
   });
 
-  it('skips quarters before the club existed', async () => {
-    const { service, store, prisma } = withCatchUp();
-    prisma.clubs.findMany.mockResolvedValue([
-      {
-        club_id: 12,
-        name: 'New',
+  describe('which sections owe a report for a quarter', () => {
+    const run = async (
+      section: Record<string, unknown>,
+      reported: Map<number, Set<string>> = new Map(),
+    ) => {
+      const ctx = withCatchUp();
+      ctx.prisma.club_sections.findMany.mockResolvedValue([
+        {
+          club_section_id: 12,
+          active: true,
+          created_at: new Date('2020-01-01T00:00:00Z'),
+          club_types: { name: 'Guías Mayores' },
+          clubs: { name: 'A' },
+          ...section,
+        },
+      ]);
+      // The real method answers for the period asked: keep only its months.
+      ctx.data.getReportedMonthKeysBySection.mockImplementation(
+        async (period: { months: { year: number; month: number }[] }) =>
+          new Map(
+            [...reported].map(([id, keys]) => [
+              id,
+              new Set(
+                [...keys].filter((key) =>
+                  period.months.some((m) => `${m.year}-${m.month}` === key),
+                ),
+              ),
+            ]),
+          ),
+      );
+      await ctx.service.freezeDueReports(15, new Date('2026-04-20T12:00:00Z'));
+      return ctx.store.rows.map((r) => `${r.year}Q${r.quarter}`);
+    };
+
+    it('skips quarters before the section existed', async () => {
+      const periods = await run({
         created_at: new Date('2026-02-10T00:00:00Z'),
-      },
-    ]);
+      });
+      expect(periods).toEqual(['2026Q1']);
+    });
 
-    await service.freezeDueReports(15, new Date('2026-04-20T12:00:00Z'));
+    it('a section enabled on the last day of a quarter owes only that month', async () => {
+      const periods = await run({
+        created_at: new Date('2026-03-31T18:00:00Z'),
+      });
+      expect(periods).toEqual(['2026Q1']);
+    });
 
-    const periods = store.rows.map((r) => `${r.year}Q${r.quarter}`);
-    expect(periods).toEqual(['2026Q1']);
+    it('an inactive section without monthly reports owes nothing', async () => {
+      expect(await run({ active: false })).toEqual([]);
+    });
+
+    it('an inactive section keeps the quarters where it has monthly reports', async () => {
+      const periods = await run(
+        { active: false },
+        new Map([[12, new Set(['2025-11', '2026-1'])]]),
+      );
+      // keys are `${year}-${month}`: Nov 2025 -> 2025Q4, Jan 2026 -> 2026Q1.
+      expect(periods.sort()).toEqual(['2025Q4', '2026Q1']);
+    });
+
+    it('a report in a month wins over the creation date', async () => {
+      const periods = await run(
+        { created_at: new Date('2026-03-15T00:00:00Z'), active: false },
+        new Map([[12, new Set(['2025-11'])]]),
+      );
+      // Nov 2025 predates the section, but a monthly report exists there.
+      // Q1 2026 has an applicable month (March) but the section is inactive
+      // and reported nothing in it.
+      expect(periods.sort()).toEqual(['2025Q4']);
+    });
   });
 
   it('does nothing when no ecclesiastical year has started', async () => {
@@ -633,6 +857,13 @@ describe('QuarterlyReportsService division scope', () => {
       clubs: {
         findUnique: jest.fn().mockResolvedValue({ club_id: 10, active: true }),
         findFirst: jest.fn().mockResolvedValue(null),
+      },
+      club_sections: {
+        findUnique: jest.fn().mockResolvedValue({
+          club_section_id: 7,
+          active: true,
+          main_club_id: 10,
+        }),
       },
     };
     const auth: any = {
@@ -693,6 +924,46 @@ describe('QuarterlyReportsService division scope', () => {
     expect(prisma.quarterly_reports.count).toHaveBeenCalledWith({ where: {} });
   });
 
+  it('list: the clubSectionId filter narrows to one section', async () => {
+    const { service, prisma } = setup(profile(['super-admin']));
+
+    await service.listForAdmin('admin-user', { clubSectionId: 7 });
+
+    expect(prisma.quarterly_reports.count).toHaveBeenCalledWith({
+      where: { club_section_id: 7 },
+    });
+    expect(prisma.quarterly_reports.findMany.mock.calls[0][0].include).toEqual(
+      expect.objectContaining({
+        club_section: {
+          select: {
+            club_section_id: true,
+            club_types: { select: { name: true } },
+          },
+        },
+      }),
+    );
+  });
+
+  it('list: items expose club_section { club_section_id, club_type { name } }', async () => {
+    const { service, prisma } = setup(profile(['super-admin']));
+    prisma.quarterly_reports.findMany.mockResolvedValue([
+      {
+        quarterly_report_id: 1,
+        club_section: {
+          club_section_id: 7,
+          club_types: { name: 'Conquistadores' },
+        },
+      },
+    ]);
+
+    const { items } = await service.listForAdmin('admin-user', {});
+
+    expect(items[0].club_section).toEqual({
+      club_section_id: 7,
+      club_type: { name: 'Conquistadores' },
+    });
+  });
+
   it('list: a union actor stays on its own union (unchanged)', async () => {
     const { service, prisma } = setup(
       profile(['director-union'], { union: { id: 20, name: 'U' } }),
@@ -746,11 +1017,11 @@ describe('QuarterlyReportsService division scope', () => {
     });
   });
 
-  it('per club: a club outside the division is 403 GUARD_PERMISSION_DENIED', async () => {
+  it('generate: a section whose club is outside the division is 403 GUARD_PERMISSION_DENIED', async () => {
     const { service, prisma } = setup(profile(['director-dia'], DIVISION));
 
     await expect(
-      service.assertClubVisibleToActor('dia-user', 10),
+      service.assertSectionVisibleToActor('dia-user', 7),
     ).rejects.toMatchObject({ code: ErrorCode.GUARD_PERMISSION_DENIED });
 
     expect(prisma.clubs.findFirst).toHaveBeenCalledWith({
@@ -762,20 +1033,259 @@ describe('QuarterlyReportsService division scope', () => {
     });
   });
 
-  it('per club: a club inside the division is allowed', async () => {
+  it('generate: a section inside the division is allowed', async () => {
     const { service, prisma } = setup(profile(['director-dia'], DIVISION));
     prisma.clubs.findFirst.mockResolvedValue({ club_id: 10 });
 
     await expect(
-      service.assertClubVisibleToActor('dia-user', 10),
+      service.assertSectionVisibleToActor('dia-user', 7),
     ).resolves.toBeUndefined();
   });
 
-  it('per club: platform admins skip the territory lookup (unchanged)', async () => {
+  it('generate: platform admins skip the territory lookup (unchanged)', async () => {
     const { service, prisma } = setup(profile(['super-admin']));
 
-    await service.assertClubVisibleToActor('admin-user', 10);
+    await service.assertSectionVisibleToActor('admin-user', 7);
 
     expect(prisma.clubs.findFirst).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['missing', null],
+    ['inactive', { club_section_id: 7, active: false, main_club_id: 10 }],
+    [
+      'without a club',
+      { club_section_id: 7, active: true, main_club_id: null },
+    ],
+  ])('generate: a %s section answers 404', async (_name, row) => {
+    const { service, prisma } = setup(profile(['super-admin']));
+    prisma.club_sections.findUnique.mockResolvedValue(row);
+
+    await expect(
+      service.assertSectionVisibleToActor('admin-user', 7),
+    ).rejects.toMatchObject({
+      code: ErrorCode.QUARTERLY_REPORT_SECTION_NOT_FOUND,
+    });
+  });
+});
+
+describe('QuarterlyReportsService club-role visibility (own sections only)', () => {
+  /** A club director holding current assignments in the given sections. */
+  const clubProfile = (sections: number[], extraRoles: string[] = []) =>
+    ({
+      authorization: {
+        grants: {
+          global_roles: extraRoles.map((role_name) => ({
+            role_name,
+            permissions: [],
+            scope: {},
+          })),
+          club_assignments: sections.map((club_section_id, i) => ({
+            assignment_id: `a${i}`,
+            role_name: 'director',
+            operational: true,
+            section: { club_section_id },
+          })),
+        },
+        active_assignment: { assignment_id: sections.length ? 'a0' : null },
+        effective: { permissions: ['reports:read'], scope: { global: {} } },
+      },
+    }) as any;
+
+  function setup(resolved: any) {
+    const prisma: any = {
+      quarterly_reports: {
+        count: jest.fn().mockResolvedValue(0),
+        findMany: jest.fn().mockResolvedValue([]),
+        findFirst: jest.fn().mockResolvedValue(null),
+      },
+      clubs: {
+        findUnique: jest.fn().mockResolvedValue({ club_id: 10 }),
+        findFirst: jest.fn().mockResolvedValue({ club_id: 10 }),
+      },
+      club_sections: {
+        findUnique: jest.fn().mockResolvedValue({
+          club_section_id: 7,
+          active: true,
+          main_club_id: 10,
+        }),
+      },
+    };
+    const auth: any = {
+      resolveUserAuthorization: jest.fn().mockResolvedValue(resolved),
+    };
+    const service = new QuarterlyReportsService(
+      prisma,
+      auth,
+      undefined,
+      {} as any,
+    );
+    return { service, prisma };
+  }
+
+  it('admin list is filtered to the sections where the actor holds an assignment', async () => {
+    const { service, prisma } = setup(clubProfile([7, 9]));
+
+    await service.listForAdmin('club-user', {});
+
+    expect(prisma.quarterly_reports.count.mock.calls[0][0].where).toEqual({
+      club_section_id: { in: [7, 9] },
+      club: { club_sections: { some: { club_section_id: { in: [7, 9] } } } },
+    });
+  });
+
+  it('a section filter outside the actor sections matches nothing', async () => {
+    const { service, prisma } = setup(clubProfile([7]));
+
+    await service.listForAdmin('club-user', { clubSectionId: 8 });
+
+    expect(prisma.quarterly_reports.count.mock.calls[0][0].where).toMatchObject(
+      { club_section_id: { in: [] } },
+    );
+  });
+
+  it('a section filter inside the actor sections narrows to it', async () => {
+    const { service, prisma } = setup(clubProfile([7, 9]));
+
+    await service.listForAdmin('club-user', { clubSectionId: 9 });
+
+    expect(prisma.quarterly_reports.count.mock.calls[0][0].where).toMatchObject(
+      { club_section_id: 9 },
+    );
+  });
+
+  it('detail of another section of the same club is 404 (like an out-of-scope report)', async () => {
+    const { service, prisma } = setup(clubProfile([7]));
+
+    await expect(
+      service.assertReportVisibleToActor('club-user', 55),
+    ).rejects.toMatchObject({ code: ErrorCode.QUARTERLY_REPORT_NOT_FOUND });
+
+    expect(prisma.quarterly_reports.findFirst.mock.calls[0][0].where).toEqual({
+      quarterly_report_id: 55,
+      club_section_id: { in: [7] },
+      club: { club_sections: { some: { club_section_id: { in: [7] } } } },
+    });
+  });
+
+  it('generate for a section the actor does not hold is 403', async () => {
+    const { service } = setup(clubProfile([8]));
+
+    await expect(
+      service.assertSectionVisibleToActor('club-user', 7),
+    ).rejects.toMatchObject({ code: ErrorCode.GUARD_PERMISSION_DENIED });
+  });
+
+  describe('club routes', () => {
+    it('limits a club role to the sections of its current assignments', async () => {
+      const { service } = setup(clubProfile([7, 9]));
+
+      await expect(
+        service.assertPeriodicReportsAccess('club-user'),
+      ).resolves.toEqual([7, 9]);
+    });
+
+    it('does not limit territorial roles', async () => {
+      const { service } = setup(clubProfile([7], ['director-lf']));
+
+      await expect(
+        service.assertPeriodicReportsAccess('lf-user'),
+      ).resolves.toBeUndefined();
+    });
+
+    it('does not limit the district pastor (pastorDistrictGrant)', async () => {
+      const { service } = setup(clubProfile([], ['pastor']));
+
+      await expect(
+        service.assertPeriodicReportsAccess('pastor', {
+          pastorDistrictGrant: true,
+        }),
+      ).resolves.toBeUndefined();
+    });
+
+    it('still denies coordinator-only actors', async () => {
+      const { service } = setup(clubProfile([], ['coordinator']));
+
+      await expect(
+        service.assertPeriodicReportsAccess('coord'),
+      ).rejects.toMatchObject({ code: ErrorCode.PERIODIC_REPORTS_FORBIDDEN });
+    });
+
+    it('list returns one row per section and narrows by the limit and sectionId', async () => {
+      const { service, prisma } = setup(clubProfile([7, 9]));
+      prisma.quarterly_reports.findMany.mockResolvedValue([
+        {
+          quarterly_report_id: 1,
+          club_section: { club_section_id: 7, club_types: { name: 'C' } },
+        },
+      ]);
+
+      const rows = await service.listForClub(10, {
+        year: 2026,
+        sectionId: 9,
+        sectionLimit: [7, 9],
+      });
+
+      expect(prisma.quarterly_reports.findMany.mock.calls[0][0]).toMatchObject({
+        where: { club_id: 10, club_section_id: 9, year: 2026 },
+        orderBy: [
+          { year: 'desc' },
+          { quarter: 'desc' },
+          { club_section_id: 'asc' },
+        ],
+      });
+      expect(rows[0].club_section.club_type).toEqual({ name: 'C' });
+    });
+
+    it('list without sectionId returns every section the actor may see', async () => {
+      const { service, prisma } = setup(clubProfile([7, 9]));
+
+      await service.listForClub(10, { sectionLimit: [7] });
+
+      expect(prisma.quarterly_reports.findMany.mock.calls[0][0].where).toEqual({
+        club_id: 10,
+        club_section_id: { in: [7] },
+      });
+    });
+
+    it('a territorial list is not narrowed by section', async () => {
+      const { service, prisma } = setup(clubProfile([7], ['director-lf']));
+
+      await service.listForClub(10, {});
+
+      expect(prisma.quarterly_reports.findMany.mock.calls[0][0].where).toEqual({
+        club_id: 10,
+      });
+    });
+
+    it('detail of another section of the club is 404', async () => {
+      const { service, prisma } = setup(clubProfile([7]));
+
+      await expect(
+        service.assertReportBelongsToClub(10, 55, [7]),
+      ).rejects.toMatchObject({ code: ErrorCode.QUARTERLY_REPORT_NOT_FOUND });
+      expect(prisma.quarterly_reports.findFirst).toHaveBeenCalledWith({
+        where: {
+          quarterly_report_id: 55,
+          club_id: 10,
+          club_section_id: { in: [7] },
+        },
+        select: { quarterly_report_id: true },
+      });
+    });
+
+    it('without a limit only the club is checked', async () => {
+      const { service, prisma } = setup(clubProfile([7]));
+      prisma.quarterly_reports.findFirst.mockResolvedValue({
+        quarterly_report_id: 55,
+      });
+
+      await service.assertReportBelongsToClub(10, 55);
+
+      expect(prisma.quarterly_reports.findFirst).toHaveBeenCalledWith({
+        where: { quarterly_report_id: 55, club_id: 10 },
+        select: { quarterly_report_id: true },
+      });
+    });
   });
 });

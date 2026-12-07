@@ -7,6 +7,8 @@ import { ErrorCode } from '../common/errors/error-codes';
 import {
   isCoordinatorOnlyForPeriodicReports,
   canViewPeriodicReports,
+  clubRoleReportSectionLimit,
+  grantedReportSectionIds,
 } from '../common/authorization/periodic-reports-access';
 import {
   resolvePeriodicReportVisibilityScopeForActor,
@@ -80,8 +82,8 @@ describe('periodic report visibility (coordinators are out)', () => {
   it('a coordinator who also holds a club section sees that club section', () => {
     const resolved = profile(['coordinator'], { club: true });
     expect(resolvePeriodicReportVisibilityScopeForActor(resolved, {})).toEqual({
-      access: 'club_section',
-      clubSectionId: 22,
+      access: 'club_sections',
+      clubSectionIds: [22],
     });
     expect(isCoordinatorOnlyForPeriodicReports(resolved)).toBe(false);
   });
@@ -152,7 +154,64 @@ describe('periodic report visibility (coordinators are out)', () => {
         profile([], { club: true }),
         {},
       ),
-    ).toEqual({ access: 'club_section', clubSectionId: 22 });
+    ).toEqual({ access: 'club_sections', clubSectionIds: [22] });
+  });
+
+  it('a club role sees every section where it holds a CURRENT assignment', () => {
+    const resolved = {
+      authorization: {
+        grants: {
+          global_roles: [],
+          club_assignments: [
+            {
+              assignment_id: 'a1',
+              role_name: 'director',
+              operational: true,
+              section: { club_section_id: 22 },
+            },
+            {
+              assignment_id: 'a2',
+              role_name: 'counselor',
+              operational: true,
+              section: { club_section_id: 31 },
+            },
+            // Past year: not a current assignment.
+            {
+              assignment_id: 'a3',
+              role_name: 'director',
+              operational: false,
+              section: { club_section_id: 40 },
+            },
+          ],
+        },
+        active_assignment: { assignment_id: 'a1' },
+        effective: { permissions: ['reports:read'], scope: { global: {} } },
+      },
+    } as any;
+
+    expect(grantedReportSectionIds(resolved)).toEqual([22, 31]);
+    expect(resolvePeriodicReportVisibilityScopeForActor(resolved, {})).toEqual({
+      access: 'club_sections',
+      clubSectionIds: [22, 31],
+    });
+    expect(clubRoleReportSectionLimit(resolved)).toEqual([22, 31]);
+  });
+
+  it.each(['super-admin', 'admin', 'assistant-admin', 'director-lf'])(
+    'territorial role %s has no section limit even with a club grant',
+    (role) => {
+      expect(
+        clubRoleReportSectionLimit(profile([role], { club: true })),
+      ).toBeUndefined();
+    },
+  );
+
+  it('the periodic scope gives a coordinator-less actor with no grant GUARD_PERMISSION_DENIED', () => {
+    expect(() =>
+      resolvePeriodicReportVisibilityScopeForActor(profile([]), {}),
+    ).toThrow(
+      expect.objectContaining({ code: ErrorCode.GUARD_PERMISSION_DENIED }),
+    );
   });
 });
 

@@ -897,6 +897,8 @@ model club_sections {
   camporee_orders                      camporee_orders[]
   camporee_supply_plans                camporee_supply_plans[]
   camporee_supply_payment_docs         camporee_supply_payment_docs[]
+  quarterly_reports                    quarterly_reports[]
+  annual_reports                       annual_reports[]
   @@unique([main_club_id, club_type_id])
   @@index([club_type_id, active], map: "idx_club_sections_club_type_active")
   @@index([main_club_id, active], map: "idx_club_sections_club_active")
@@ -4933,7 +4935,9 @@ model cron_alerts_log {
 
 model quarterly_reports {
   quarterly_report_id Int       @id @default(autoincrement())
+  // Derived from club_sections.main_club_id when the row is created.
   club_id             Int
+  club_section_id     Int
   year                Int
   quarter             Int
   status              String    @default("draft")
@@ -4946,17 +4950,21 @@ model quarterly_reports {
   created_at          DateTime  @default(now()) @db.Timestamptz(6)
   modified_at         DateTime  @default(now()) @updatedAt @db.Timestamptz(6)
 
-  club              clubs  @relation(fields: [club_id], references: [club_id], onDelete: NoAction, onUpdate: NoAction)
-  finalized_by_user users? @relation("quarterly_report_finalizer", fields: [finalized_by], references: [user_id], onDelete: NoAction, onUpdate: NoAction)
+  club              clubs         @relation(fields: [club_id], references: [club_id], onDelete: NoAction, onUpdate: NoAction)
+  club_section      club_sections @relation(fields: [club_section_id], references: [club_section_id], onDelete: NoAction, onUpdate: NoAction, map: "fk_quarterly_reports_club_section")
+  finalized_by_user users?        @relation("quarterly_report_finalizer", fields: [finalized_by], references: [user_id], onDelete: NoAction, onUpdate: NoAction)
 
-  @@unique([club_id, year, quarter])
+  @@unique([club_section_id, year, quarter])
+  @@index([club_id, year, quarter], map: "idx_quarterly_reports_club_period")
   @@index([year, quarter], map: "idx_quarterly_reports_year_quarter")
   @@index([status], map: "idx_quarterly_reports_status")
 }
 
 model annual_reports {
   annual_report_id       Int       @id @default(autoincrement())
+  // Derived from club_sections.main_club_id when the row is created.
   club_id                Int
+  club_section_id        Int
   ecclesiastical_year_id Int
   status                 String    @default("draft")
   auto_generated_at      DateTime? @db.Timestamptz(6)
@@ -4969,10 +4977,12 @@ model annual_reports {
   modified_at            DateTime  @default(now()) @updatedAt @db.Timestamptz(6)
 
   club                clubs                @relation(fields: [club_id], references: [club_id], onDelete: NoAction, onUpdate: NoAction)
+  club_section        club_sections        @relation(fields: [club_section_id], references: [club_section_id], onDelete: NoAction, onUpdate: NoAction, map: "fk_annual_reports_club_section")
   ecclesiastical_year ecclesiastical_years @relation(fields: [ecclesiastical_year_id], references: [year_id], onDelete: NoAction, onUpdate: NoAction)
   finalized_by_user   users?               @relation("annual_report_finalizer", fields: [finalized_by], references: [user_id], onDelete: NoAction, onUpdate: NoAction)
 
-  @@unique([club_id, ecclesiastical_year_id])
+  @@unique([club_section_id, ecclesiastical_year_id])
+  @@index([club_id, ecclesiastical_year_id], map: "idx_annual_reports_club_year")
   @@index([status], map: "idx_annual_reports_status")
 }
 

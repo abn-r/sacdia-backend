@@ -46,7 +46,7 @@ describe('AnnualReportsPdfService year label fallback', () => {
 
       await service.generatePdf(1);
 
-      expect(drawHeader.mock.calls[0][4]).toBe('2026');
+      expect(drawHeader.mock.calls[0][5]).toBe('2026');
     } finally {
       process.env.TZ = originalTz;
     }
@@ -97,6 +97,7 @@ function buildRealService(computedOverrides: Record<string, unknown> = {}) {
       honors: { started: 1, completed: 2 },
       activities: { total: 3 },
       finances: {
+        opening_balance: 35,
         income: 10,
         expenses: 5,
         balance: 5,
@@ -113,6 +114,7 @@ function buildRealService(computedOverrides: Record<string, unknown> = {}) {
       churches: { name: 'Iglesia' },
       districts: { name: 'Distrito' },
     },
+    club_section: { club_types: { name: 'Guías Mayores' } },
     ecclesiastical_year: null,
     finalized_by_user: null,
   };
@@ -359,7 +361,7 @@ describe('AnnualReportsPdfService header year label', () => {
     const { service } = buildRealService({ year_label: yearLabel });
     const drawHeader = jest.spyOn(service as any, 'drawHeader');
     await service.generatePdf(1);
-    return drawHeader.mock.calls[0][4];
+    return drawHeader.mock.calls[0][5];
   };
 
   it('shows a single year for reports stored with an equal range', async () => {
@@ -368,5 +370,62 @@ describe('AnnualReportsPdfService header year label', () => {
 
   it('keeps a real range', async () => {
     expect(await headerYear('2025–2026')).toBe('2025–2026');
+  });
+});
+
+describe('AnnualReportsPdfService is one report per section', () => {
+  it('prints the section type in the header and the opening balance', async () => {
+    const { service } = buildRealService();
+
+    const lines = await captureText(() => service.generatePdf(1));
+
+    expect(lines).toEqual(
+      expect.arrayContaining([
+        'annual_reports.header.section: ',
+        'Guías Mayores',
+        'annual_reports.finances.opening_balance',
+        '$35.00',
+      ]),
+    );
+  });
+
+  it('shows the months reported against the months that apply to the section', async () => {
+    const { service } = buildRealService({
+      months_reported: 2,
+      months_applicable: [
+        { year: 2026, month: 9 },
+        { year: 2026, month: 10 },
+        { year: 2026, month: 11 },
+      ],
+    });
+
+    const lines = await captureText(() => service.generatePdf(1));
+
+    expect(lines).toContain('2 / 3');
+  });
+
+  it('names the file after the type of THIS section, not every type of the club', async () => {
+    const prisma = {
+      annual_reports: {
+        findUnique: jest.fn().mockResolvedValue({
+          computed_data: { year_label: '2025-2026' },
+          ecclesiastical_year: null,
+          club: { name: 'Club Orión' },
+          club_section: { club_types: { name: 'Guías Mayores' } },
+        }),
+      },
+    };
+    const service = new AnnualReportsPdfService(
+      prisma as any,
+      { translate: jest.fn() } as any,
+      { getCurrentLocale: () => 'es' } as any,
+    );
+
+    await expect(service.resolveDownloadFilename(1)).resolves.toBe(
+      'informe-anual-Club-Orion-Guias-Mayores-2025-2026.pdf',
+    );
+    expect(prisma.annual_reports.findUnique.mock.calls[0][0].select).toEqual(
+      expect.objectContaining({ club_section: expect.anything() }),
+    );
   });
 });

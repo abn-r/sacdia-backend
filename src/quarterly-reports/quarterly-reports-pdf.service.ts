@@ -61,6 +61,9 @@ export class QuarterlyReportsPdfService {
             districts: { select: { name: true } },
           },
         },
+        club_section: {
+          select: { club_types: { select: { name: true } } },
+        },
       },
     });
 
@@ -89,6 +92,10 @@ export class QuarterlyReportsPdfService {
     const churchName = (club?.churches?.name as string) ?? 'N/A';
     const districtName = (club?.districts?.name as string) ?? 'N/A';
     const clubName = (club?.name as string) ?? 'N/A';
+    const sectionName =
+      (reportData.club_section?.club_types?.name as string | undefined) ??
+      computed.section?.name ??
+      'N/A';
     const quarterLabel = t(`quarter_labels.${report.quarter}`);
 
     const PDFDocument = loadPdfKit();
@@ -102,7 +109,7 @@ export class QuarterlyReportsPdfService {
         right: PAGE_MARGIN,
       },
       info: {
-        Title: `${t('header.title')} - ${clubName} - ${quarterLabel} ${report.year}`,
+        Title: `${t('header.title')} - ${clubName} - ${sectionName} - ${quarterLabel} ${report.year}`,
         Author: 'SACDIA',
         Subject: t('header.title'),
       },
@@ -120,6 +127,7 @@ export class QuarterlyReportsPdfService {
     this.drawHeader(
       doc,
       clubName,
+      sectionName,
       districtName,
       churchName,
       quarterLabel,
@@ -160,13 +168,10 @@ export class QuarterlyReportsPdfService {
       select: {
         year: true,
         quarter: true,
-        club: {
-          select: {
-            name: true,
-            club_sections: {
-              select: { club_types: { select: { name: true } } },
-            },
-          },
+        club: { select: { name: true } },
+        // One report per section: the type of ITS section, not every type of the club.
+        club_section: {
+          select: { club_types: { select: { name: true } } },
         },
       },
     });
@@ -177,9 +182,7 @@ export class QuarterlyReportsPdfService {
 
     return buildQuarterlyReportDownloadFilename({
       clubName: report.club?.name,
-      clubTypes: report.club?.club_sections.map(
-        (section) => section.club_types.name,
-      ),
+      clubTypes: [report.club_section?.club_types?.name],
       quarter: report.quarter,
       year: report.year,
     });
@@ -192,6 +195,7 @@ export class QuarterlyReportsPdfService {
   private drawHeader(
     doc: PDFKit.PDFDocument,
     clubName: string,
+    sectionName: string,
     districtName: string,
     churchName: string,
     quarterLabel: string,
@@ -231,6 +235,12 @@ export class QuarterlyReportsPdfService {
       .font('Helvetica-Bold')
       .text(`${t('header.period')}: `, col2X, y2, { continued: true });
     doc.font('Helvetica').text(`${quarterLabel} ${year}`);
+
+    const y3 = doc.y + 2;
+    doc
+      .font('Helvetica-Bold')
+      .text(`${t('header.section')}: `, col1X, y3, { continued: true });
+    doc.font('Helvetica').text(sectionName);
 
     doc.moveDown(1);
     this.drawHorizontalLine(doc);
@@ -288,13 +298,19 @@ export class QuarterlyReportsPdfService {
       t('summary.member_count'),
       String(computed.member_count ?? 0),
     );
+    const applicable = computed.months_applicable;
     this.drawKeyValue(
       doc,
       t('summary.months_covered'),
       computed.months_in_quarter
-        ?.map((m: number | string) =>
-          typeof m === 'number' ? monthName(m, year, intlLocale) : m,
-        )
+        ?.map((m: number | string) => {
+          if (typeof m !== 'number') return m;
+          const label = monthName(m, year, intlLocale);
+          // Reports computed before the per-section change carry no list.
+          return applicable && !applicable.some((a) => a.month === m)
+            ? `${label} (${t('summary.not_applicable')})`
+            : label;
+        })
         .join(', ') ?? 'N/A',
     );
     if (monthly) {
@@ -402,6 +418,7 @@ export class QuarterlyReportsPdfService {
     doc.fontSize(9).font('Helvetica');
 
     const finances = computed.finances ?? {
+      opening_balance: 0,
       income: 0,
       expenses: 0,
       balance: 0,
@@ -415,6 +432,11 @@ export class QuarterlyReportsPdfService {
     const valueWidth = CONTENT_WIDTH * 0.4;
 
     const rows = [
+      {
+        label: t('finances.opening_balance'),
+        value: fmt(finances.opening_balance ?? 0),
+        bold: false,
+      },
       {
         label: t('finances.total_income'),
         value: fmt(finances.income),

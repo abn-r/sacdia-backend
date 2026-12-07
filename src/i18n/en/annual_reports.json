@@ -1,11 +1,12 @@
 {
   "header": {
-    "title": "ANNUAL CLUB REPORT",
+    "title": "ANNUAL SECTION REPORT",
     "club_type": "{type} Club",
     "district": "District",
     "church": "Church",
     "club": "Club",
-    "year": "Ecclesiastical Year"
+    "year": "Ecclesiastical Year",
+    "section": "Section"
   },
   "section_titles": {
     "summary": "1. ANNUAL SUMMARY",
@@ -32,6 +33,7 @@
     "annual_achievements": "Achievements of the year"
   },
   "finances": {
+    "opening_balance": "Opening balance",
     "total_income": "Total annual income",
     "total_expenses": "Total annual expenses",
     "annual_balance": "Net balance of the year",

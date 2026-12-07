@@ -1,11 +1,12 @@
 {
   "header": {
-    "title": "RELATÓRIO ANUAL DO CLUBE",
+    "title": "RELATÓRIO ANUAL DA SEÇÃO",
     "club_type": "Clube de {type}",
     "district": "Distrito",
     "church": "Igreja",
     "club": "Clube",
-    "year": "Ano eclesiástico"
+    "year": "Ano eclesiástico",
+    "section": "Seção"
   },
   "section_titles": {
     "summary": "1. RESUMO ANUAL",
@@ -32,6 +33,7 @@
     "annual_achievements": "Conquistas do ano"
   },
   "finances": {
+    "opening_balance": "Saldo inicial",
     "total_income": "Total de receitas anuais",
     "total_expenses": "Total de despesas anuais",
     "annual_balance": "Saldo líquido do ano",

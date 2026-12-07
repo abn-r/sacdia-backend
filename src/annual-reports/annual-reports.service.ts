@@ -9,13 +9,26 @@ import {
 } from '../common/errors/app.exception';
 import { ErrorCode } from '../common/errors/error-codes';
 import { AuthorizationContextService } from '../common/services/authorization-context.service';
-import { isCoordinatorOnlyForPeriodicReports } from '../common/authorization/periodic-reports-access';
+import {
+  clubRoleReportSectionLimit,
+  isCoordinatorOnlyForPeriodicReports,
+} from '../common/authorization/periodic-reports-access';
 import {
   buildReportClubWhere,
+  periodicReportSectionFilter,
+  periodicScopeSectionIds,
   resolvePeriodicReportVisibilityScopeForActor,
   type ReportVisibilityFilters,
 } from '../reports/report-visibility-scope';
-import { PeriodicReportDataService } from '../reports/periodic-report-data.service';
+import {
+  PeriodicReportDataService,
+  sectionOwesPeriodicReport,
+  type PeriodicSectionInfo,
+} from '../reports/periodic-report-data.service';
+import {
+  REPORT_SECTION_SELECT,
+  withSectionShape,
+} from '../reports/periodic-report-section';
 import { resolveHistoryLowerBound } from '../reports/periodic-report-history';
 import type { MonthlyTextEntry } from '../reports/periodic-monthly-data';
 import {
@@ -34,7 +47,7 @@ import type { PeriodicReportStatus } from '../quarterly-reports/quarterly-report
 
 /**
  * Figures that used to be typed by hand, now computed from the SUBMITTED
- * monthly reports of the ecclesiastical year (all sections of the club).
+ * monthly reports of the ecclesiastical year (the report's section).
  * Everything but `camporees_attended` is null when no monthly report of the
  * year was submitted (the PDF prints "—").
  */
@@ -61,8 +74,12 @@ export interface AnnualMonthlyData {
 }
 
 export interface AnnualComputedData {
+  /** The section the report belongs to; `name` is its club type name. */
+  section: PeriodicSectionInfo;
   ecclesiastical_year_id: number;
   year_label: string;
+  /** Months of the year that apply to the section (the rest are "not applicable"). */
+  months_applicable: YearMonth[];
   /** Distinct people with a club assignment that overlapped the year. */
   member_count: number;
   /** Distinct months with a monthly report that is not a draft. */
@@ -77,6 +94,8 @@ export interface AnnualComputedData {
     total: number;
   };
   finances: {
+    /** Cash on hand at the start of the year (closing balance minus the year's net). */
+    opening_balance: number;
     income: number;
     expenses: number;
     /** Net of the year (income - expenses). */
@@ -117,25 +136,31 @@ export class AnnualReportsService {
   // GET OR CREATE DRAFT
   // ========================================
 
-  async getOrCreateDraft(clubId: number, ecclesiasticalYearId: number) {
-    await this.validateClubExists(clubId);
+  async getOrCreateDraft(sectionId: number, ecclesiasticalYearId: number) {
+    const section = await this.data.getSection(
+      sectionId,
+      ErrorCode.ANNUAL_REPORT_SECTION_NOT_FOUND,
+    );
     await this.validateEcclesiasticalYearExists(ecclesiasticalYearId);
+    const key = {
+      club_section_id_ecclesiastical_year_id: {
+        club_section_id: sectionId,
+        ecclesiastical_year_id: ecclesiasticalYearId,
+      },
+    };
 
     const existing = await this.prisma.annual_reports.findUnique({
-      where: {
-        club_id_ecclesiastical_year_id: {
-          club_id: clubId,
-          ecclesiastical_year_id: ecclesiasticalYearId,
-        },
-      },
+      where: key,
     });
 
     if (existing) return existing;
 
     try {
       return await this.prisma.annual_reports.create({
+        // club_id is derived: the section never changes club.
         data: {
-          club_id: clubId,
+          club_id: section.club_id,
+          club_section_id: sectionId,
           ecclesiastical_year_id: ecclesiasticalYearId,
           status: 'draft',
         },
@@ -143,14 +168,7 @@ export class AnnualReportsService {
     } catch (error) {
       // Two generate requests for the same year: the loser reads the winner's row.
       if ((error as { code?: string }).code !== 'P2002') throw error;
-      return this.prisma.annual_reports.findUniqueOrThrow({
-        where: {
-          club_id_ecclesiastical_year_id: {
-            club_id: clubId,
-            ecclesiastical_year_id: ecclesiasticalYearId,
-          },
-        },
-      });
+      return this.prisma.annual_reports.findUniqueOrThrow({ where: key });
     }
   }
 
@@ -159,13 +177,13 @@ export class AnnualReportsService {
   // ========================================
 
   /**
-   * Creates the annual report for the club/ecclesiastical year when it does
+   * Creates the annual report for the section/ecclesiastical year when it does
    * not exist. A draft is recomputed live; when the year ended more than the
    * grace period ago the draft is frozen (finalized, `finalized_by` null). A
    * finalized report is returned untouched. Same shape as `getReport`.
-   * Callers must have checked club visibility first.
+   * Callers must have checked section visibility first.
    */
-  async generateOnDemand(clubId: number, ecclesiasticalYearId: number) {
+  async generateOnDemand(sectionId: number, ecclesiasticalYearId: number) {
     const eccYear =
       await this.validateEcclesiasticalYearExists(ecclesiasticalYearId);
 
@@ -175,7 +193,7 @@ export class AnnualReportsService {
       throw new AppBadRequestException(ErrorCode.REPORT_PERIOD_IN_FUTURE);
     }
 
-    const report = await this.getOrCreateDraft(clubId, ecclesiasticalYearId);
+    const report = await this.getOrCreateDraft(sectionId, ecclesiasticalYearId);
 
     if (report.status === 'draft') {
       const graceDays = await this.data.getFreezeGraceDays();
@@ -194,17 +212,16 @@ export class AnnualReportsService {
   // ========================================
 
   async computeData(
-    clubId: number,
+    sectionId: number,
     ecclesiasticalYearId: number,
   ): Promise<AnnualComputedData> {
-    await this.validateClubExists(clubId);
     const eccYear =
       await this.validateEcclesiasticalYearExists(ecclesiasticalYearId);
 
     // The year's own months (DATE columns are UTC midnights), so the finance
     // range covers exactly the ecclesiastical year, whatever its calendar span.
     const period = ecclesiasticalYearPeriod(eccYear);
-    const base = await this.data.compute(clubId, period);
+    const base = await this.data.compute(sectionId, period);
     const monthly = base.monthly;
     const monthsReported = await this.data.countReportedMonths(
       base.sectionIds,
@@ -232,11 +249,13 @@ export class AnnualReportsService {
       .slice(0, 10);
 
     return {
+      section: base.section,
       ecclesiastical_year_id: ecclesiasticalYearId,
       year_label: formatYearLabel(
         eccYear.start_date.getUTCFullYear(),
         eccYear.end_date.getUTCFullYear(),
       ),
+      months_applicable: base.monthsApplicable,
       member_count: base.memberCount,
       months_reported: monthsReported,
       directiva: base.directiva,
@@ -246,6 +265,7 @@ export class AnnualReportsService {
       },
       activities: { total: base.activitiesTotal },
       finances: {
+        opening_balance: base.openingBalance,
         income: base.finance.income,
         expenses: base.finance.expenses,
         balance: base.finance.net,
@@ -281,7 +301,11 @@ export class AnnualReportsService {
   async refreshDraft(reportId: number): Promise<void> {
     const report = await this.prisma.annual_reports.findUnique({
       where: { annual_report_id: reportId },
-      select: { club_id: true, ecclesiastical_year_id: true, status: true },
+      select: {
+        club_section_id: true,
+        ecclesiastical_year_id: true,
+        status: true,
+      },
     });
     if (!report) {
       throw new AppNotFoundException(ErrorCode.ANNUAL_REPORT_NOT_FOUND);
@@ -289,7 +313,7 @@ export class AnnualReportsService {
     if (report.status !== 'draft') return;
 
     const computed = await this.computeData(
-      report.club_id,
+      report.club_section_id,
       report.ecclesiastical_year_id,
     );
     await this.prisma.annual_reports.updateMany({
@@ -309,7 +333,11 @@ export class AnnualReportsService {
   async freezeReport(reportId: number): Promise<boolean> {
     const report = await this.prisma.annual_reports.findUnique({
       where: { annual_report_id: reportId },
-      select: { club_id: true, ecclesiastical_year_id: true, status: true },
+      select: {
+        club_section_id: true,
+        ecclesiastical_year_id: true,
+        status: true,
+      },
     });
     if (!report) {
       throw new AppNotFoundException(ErrorCode.ANNUAL_REPORT_NOT_FOUND);
@@ -317,7 +345,7 @@ export class AnnualReportsService {
     if (report.status !== 'draft') return false;
 
     const computed = await this.computeData(
-      report.club_id,
+      report.club_section_id,
       report.ecclesiastical_year_id,
     );
     const now = new Date();
@@ -350,7 +378,7 @@ export class AnnualReportsService {
       }
 
       const computed = await this.computeData(
-        report.club_id,
+        report.club_section_id,
         report.ecclesiastical_year_id,
       );
       const result = await this.prisma.annual_reports.updateMany({
@@ -370,9 +398,10 @@ export class AnnualReportsService {
   // ========================================
 
   /**
-   * Freezes the annual report of every active club for every ecclesiastical
-   * year whose `end_date` is more than `graceDays` days ago and that has no
-   * finalized report yet. Years are the ecclesiastical ones (they need not
+   * Freezes the annual report of every section that owes one (it has an
+   * applicable month in the year and is active or has monthly reports in it)
+   * for every ecclesiastical year whose `end_date` is more than `graceDays`
+   * days ago and that has no finalized report yet. Years are the ecclesiastical ones (they need not
    * match calendar years); history older than the previous ecclesiastical
    * year is not regenerated. Idempotent.
    */
@@ -396,46 +425,56 @@ export class AnnualReportsService {
     });
     if (years.length === 0) return result;
 
-    const clubs = await this.prisma.clubs.findMany({
-      where: { active: true },
-      select: { club_id: true, name: true, created_at: true },
+    const sections = await this.prisma.club_sections.findMany({
+      where: { main_club_id: { not: null }, clubs: { active: true } },
+      select: {
+        club_section_id: true,
+        active: true,
+        created_at: true,
+        club_types: { select: { name: true } },
+        clubs: { select: { name: true } },
+      },
     });
     const finalized = await this.prisma.annual_reports.findMany({
       where: {
         status: 'finalized',
         ecclesiastical_year_id: { in: years.map((y) => y.year_id) },
       },
-      select: { club_id: true, ecclesiastical_year_id: true },
+      select: { club_section_id: true, ecclesiastical_year_id: true },
     });
     const done = new Set(
-      finalized.map((r) => `${r.club_id}:${r.ecclesiastical_year_id}`),
+      finalized.map((r) => `${r.club_section_id}:${r.ecclesiastical_year_id}`),
     );
 
     for (const year of years) {
       const period = ecclesiasticalYearPeriod(year);
-      for (const club of clubs) {
-        if (done.has(`${club.club_id}:${year.year_id}`)) {
+      const reportedBySection =
+        await this.data.getReportedMonthKeysBySection(period);
+      for (const section of sections) {
+        const sectionId = section.club_section_id;
+        if (done.has(`${sectionId}:${year.year_id}`)) {
           result.skipped += 1;
           continue;
         }
-        // A club created after the year ended has nothing to report for it.
+        // Nothing to report: no applicable month, or an inactive section
+        // that did not work in the year.
         if (
-          club.created_at &&
-          club.created_at.getTime() >= period.endExclusiveInstant.getTime()
+          !sectionOwesPeriodicReport(
+            section,
+            period.months,
+            reportedBySection.get(sectionId) ?? new Set<string>(),
+          )
         ) {
           result.skipped += 1;
           continue;
         }
         try {
-          const report = await this.getOrCreateDraft(
-            club.club_id,
-            year.year_id,
-          );
+          const report = await this.getOrCreateDraft(sectionId, year.year_id);
           const frozen = await this.freezeReport(report.annual_report_id);
           if (frozen) {
             result.success += 1;
             this.logger.log(
-              `Froze annual report for club ${club.name} (year ${year.year_id})`,
+              `Froze annual report for section ${sectionId} (${section.clubs?.name} / ${section.club_types?.name}, year ${year.year_id})`,
             );
           } else {
             result.skipped += 1;
@@ -443,7 +482,7 @@ export class AnnualReportsService {
         } catch (err) {
           result.errors += 1;
           this.logger.error(
-            `Failed to freeze annual report for club ${club.club_id} (year ${year.year_id}): ${err instanceof Error ? err.message : String(err)}`,
+            `Failed to freeze annual report for section ${sectionId} (year ${year.year_id}): ${err instanceof Error ? err.message : String(err)}`,
           );
         }
       }
@@ -472,6 +511,7 @@ export class AnnualReportsService {
             districts: { select: { name: true } },
           },
         },
+        club_section: { select: REPORT_SECTION_SELECT },
         ecclesiastical_year: true,
         finalized_by_user: {
           select: { user_id: true, name: true, paternal_last_name: true },
@@ -483,7 +523,7 @@ export class AnnualReportsService {
       throw new AppNotFoundException(ErrorCode.ANNUAL_REPORT_NOT_FOUND);
     }
 
-    return report;
+    return withSectionShape(report);
   }
 
   // ========================================
@@ -497,17 +537,22 @@ export class AnnualReportsService {
       unionId?: number;
       localFieldId?: number;
       clubId?: number;
+      clubSectionId?: number;
       ecclesiasticalYearId?: number;
       status?: PeriodicReportStatus;
       page?: number;
       limit?: number;
     },
   ) {
-    const clubWhere = await this.actorReportClubWhere(userId, {
+    const { clubWhere, sectionIds } = await this.actorReportScope(userId, {
       divisionId: filters.divisionId,
       unionId: filters.unionId,
       localFieldId: filters.localFieldId,
     });
+    const sectionFilter = periodicReportSectionFilter(
+      sectionIds,
+      filters.clubSectionId,
+    );
 
     const page = filters.page ?? 1;
     const limit = Math.min(filters.limit ?? 25, 100);
@@ -515,6 +560,7 @@ export class AnnualReportsService {
 
     const where: Prisma.annual_reportsWhereInput = {
       ...(filters.clubId !== undefined && { club_id: filters.clubId }),
+      ...(sectionFilter !== undefined && { club_section_id: sectionFilter }),
       ...(filters.ecclesiasticalYearId !== undefined && {
         ecclesiastical_year_id: filters.ecclesiasticalYearId,
       }),
@@ -531,6 +577,7 @@ export class AnnualReportsService {
         orderBy: { ecclesiastical_year_id: 'desc' },
         include: {
           club: { select: { club_id: true, name: true } },
+          club_section: { select: REPORT_SECTION_SELECT },
           ecclesiastical_year: {
             select: { year_id: true, start_date: true, end_date: true },
           },
@@ -541,7 +588,7 @@ export class AnnualReportsService {
       }),
     ]);
 
-    return { total, page, limit, items };
+    return { total, page, limit, items: items.map(withSectionShape) };
   }
 
   // ========================================
@@ -549,45 +596,65 @@ export class AnnualReportsService {
   // ========================================
 
   /**
-   * Territory for territorial roles, the active club section otherwise.
-   * Coordinators (coordinator-only actors) are denied with
-   * PERIODIC_REPORTS_FORBIDDEN: quarterly and annual reports are not for them.
+   * Territory for territorial roles; the sections of their current
+   * assignments for a club role (`sectionIds`). Coordinators (coordinator-only
+   * actors) are denied with PERIODIC_REPORTS_FORBIDDEN: quarterly and annual
+   * reports are not for them.
    */
-  private async actorReportClubWhere(
+  private async actorReportScope(
     userId: string,
     filters: ReportVisibilityFilters = {},
-  ): Promise<Prisma.clubsWhereInput> {
+  ): Promise<{
+    clubWhere: Prisma.clubsWhereInput;
+    sectionIds: number[] | undefined;
+  }> {
     const resolved =
       await this.authorizationContext.resolveUserAuthorization(userId);
     const reportScope = resolvePeriodicReportVisibilityScopeForActor(
       resolved,
       filters,
     );
-    return buildReportClubWhere(reportScope);
+    return {
+      clubWhere: buildReportClubWhere(reportScope),
+      sectionIds: periodicScopeSectionIds(reportScope),
+    };
   }
 
-  /** Club routes: coordinators are denied like on the admin routes. */
-  async assertPeriodicReportsAccess(userId: string): Promise<void> {
+  /**
+   * Club routes: coordinators are denied like on the admin routes. Returns the
+   * sections of the club the actor is limited to (a club role: the sections
+   * of their current assignments), or `undefined` for no limit (territorial
+   * roles and the district pastor, `pastorDistrictGrant`).
+   */
+  async assertPeriodicReportsAccess(
+    userId: string,
+    options: { pastorDistrictGrant?: boolean } = {},
+  ): Promise<number[] | undefined> {
     const resolved =
       await this.authorizationContext.resolveUserAuthorization(userId);
     if (isCoordinatorOnlyForPeriodicReports(resolved)) {
       throw new AppForbiddenException(ErrorCode.PERIODIC_REPORTS_FORBIDDEN);
     }
+    if (options.pastorDistrictGrant === true) return undefined;
+    return clubRoleReportSectionLimit(resolved);
   }
 
   /**
    * Every admin route that takes a report id calls this first. A report that
-   * does not exist and one outside the actor's visibility both answer 404, so
-   * ids outside the scope cannot be probed.
+   * does not exist and one outside the actor's visibility (club scope, or a
+   * section where a club role holds no assignment) both answer 404, so ids
+   * outside the scope cannot be probed.
    */
   async assertReportVisibleToActor(
     userId: string,
     reportId: number,
   ): Promise<void> {
-    const clubWhere = await this.actorReportClubWhere(userId);
+    const { clubWhere, sectionIds } = await this.actorReportScope(userId);
+    const sectionFilter = periodicReportSectionFilter(sectionIds);
     const report = await this.prisma.annual_reports.findFirst({
       where: {
         annual_report_id: reportId,
+        ...(sectionFilter !== undefined && { club_section_id: sectionFilter }),
         ...(Object.keys(clubWhere).length > 0 && { club: clubWhere }),
       },
       select: { annual_report_id: true },
@@ -599,29 +666,33 @@ export class AnnualReportsService {
   }
 
   /**
-   * Admin routes that act on a club (no report id yet) call this first. A
-   * missing or inactive club answers 404; an existing club outside the
-   * actor's scope 403.
+   * Admin routes that act on a section (no report id yet) call this first. A
+   * missing or inactive section answers 404; an existing section outside the
+   * actor's scope (its club, or a section a club role does not hold) 403.
    */
-  async assertClubVisibleToActor(
+  async assertSectionVisibleToActor(
     userId: string,
-    clubId: number,
+    sectionId: number,
   ): Promise<void> {
-    const clubWhere = await this.actorReportClubWhere(userId);
+    const { clubWhere, sectionIds } = await this.actorReportScope(userId);
 
-    const club = await this.prisma.clubs.findUnique({
-      where: { club_id: clubId },
-      select: { club_id: true, active: true },
+    const section = await this.prisma.club_sections.findUnique({
+      where: { club_section_id: sectionId },
+      select: { club_section_id: true, active: true, main_club_id: true },
     });
 
-    if (!club || !club.active) {
-      throw new AppNotFoundException(ErrorCode.ANNUAL_REPORT_CLUB_NOT_FOUND);
+    if (!section || !section.active || section.main_club_id === null) {
+      throw new AppNotFoundException(ErrorCode.ANNUAL_REPORT_SECTION_NOT_FOUND);
+    }
+
+    if (sectionIds !== undefined && !sectionIds.includes(sectionId)) {
+      throw new AppForbiddenException(ErrorCode.GUARD_PERMISSION_DENIED);
     }
 
     if (Object.keys(clubWhere).length === 0) return;
 
     const visible = await this.prisma.clubs.findFirst({
-      where: { club_id: clubId, ...clubWhere },
+      where: { club_id: section.main_club_id, ...clubWhere },
       select: { club_id: true },
     });
 
@@ -630,13 +701,22 @@ export class AnnualReportsService {
     }
   }
 
-  /** Club routes: the report must belong to the club in the path (404 otherwise). */
+  /**
+   * Club routes: the report must belong to the club in the path, and to one
+   * of the sections the actor is limited to when they are (404 otherwise).
+   */
   async assertReportBelongsToClub(
     clubId: number,
     reportId: number,
+    sectionLimit?: number[],
   ): Promise<void> {
+    const sectionFilter = periodicReportSectionFilter(sectionLimit);
     const report = await this.prisma.annual_reports.findFirst({
-      where: { annual_report_id: reportId, club_id: clubId },
+      where: {
+        annual_report_id: reportId,
+        club_id: clubId,
+        ...(sectionFilter !== undefined && { club_section_id: sectionFilter }),
+      },
       select: { annual_report_id: true },
     });
 
@@ -649,13 +729,29 @@ export class AnnualReportsService {
   // LIST FOR CLUB (user-facing)
   // ========================================
 
-  async listForClub(clubId: number) {
+  /**
+   * One row per section of the club and ecclesiastical year. `sectionId`
+   * narrows to one section; `sectionLimit` (club roles) restricts to the
+   * sections the actor holds.
+   */
+  async listForClub(
+    clubId: number,
+    options: { sectionId?: number; sectionLimit?: number[] } = {},
+  ) {
     await this.validateClubExists(clubId);
+    const sectionFilter = periodicReportSectionFilter(
+      options.sectionLimit,
+      options.sectionId,
+    );
 
-    return this.prisma.annual_reports.findMany({
-      where: { club_id: clubId },
-      orderBy: { ecclesiastical_year_id: 'desc' },
+    const reports = await this.prisma.annual_reports.findMany({
+      where: {
+        club_id: clubId,
+        ...(sectionFilter !== undefined && { club_section_id: sectionFilter }),
+      },
+      orderBy: [{ ecclesiastical_year_id: 'desc' }, { club_section_id: 'asc' }],
       include: {
+        club_section: { select: REPORT_SECTION_SELECT },
         ecclesiastical_year: {
           select: { year_id: true, start_date: true, end_date: true },
         },
@@ -664,6 +760,7 @@ export class AnnualReportsService {
         },
       },
     });
+    return reports.map(withSectionShape);
   }
 
   // ========================================
