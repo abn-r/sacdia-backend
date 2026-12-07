@@ -1158,6 +1158,7 @@ export class AuthService {
       emailState,
       pendingClubMembership,
       release,
+      lastClubMembershipOutcome,
     ] = await Promise.all([
       this.resolvePrivateProfilePicture(resolved.profile.user_image),
       // Outside the authorization cache: acceptance must reflect the DB right away.
@@ -1198,6 +1199,11 @@ export class AuthService {
         ? this.loadPendingClubMembership(userId)
         : Promise.resolve(null),
       isReleased ? this.loadReleaseInfo(userId) : Promise.resolve(null),
+      // Outside the authorization cache, like the pending request: only an
+      // account principal with no active club can be back at club selection.
+      !isDevice && !isReleased && !resolved.legacy.club
+        ? this.loadLastClubMembershipOutcome(userId)
+        : Promise.resolve(null),
     ]);
 
     return {
@@ -1218,6 +1224,10 @@ export class AuthService {
         // The dependent's own pending membership request while there is no
         // active club; null for every other principal and state.
         pending_club_membership: pendingClubMembership,
+        // The latest membership request when it ended rejected or expired and
+        // nothing newer exists: the app tells the person at club selection.
+        // Null otherwise. Display only: it grants no authority.
+        last_club_membership_outcome: lastClubMembershipOutcome,
         // `capabilities`, `territory` and `assignable_global_roles` are the
         // per-request summary; the rest is the canonical snapshot.
         authorization: { ...resolved.authorization, ...actorSummary },
@@ -1351,6 +1361,52 @@ export class AuthService {
       club_type_name: pending.club_sections?.club_types?.name ?? null,
       club_section_id: pending.club_section_id,
       requested_at: pending.created_at.toISOString(),
+    };
+  }
+
+  /**
+   * The person's latest membership request, when it ended `rejected` or
+   * `expired`: the club, its type, the reviewer's reason (rejections only) and
+   * when it ended. Null when the latest request is anything else (pending,
+   * active, cancelled) or there is none. No reviewer identity.
+   */
+  private async loadLastClubMembershipOutcome(userId: string): Promise<{
+    status: 'rejected' | 'expired';
+    club_name: string | null;
+    club_type_name: string | null;
+    reason: string | null;
+    decided_at: string;
+  } | null> {
+    const latest = await this.prisma.club_role_assignments.findFirst({
+      where: { user_id: userId, club_section_id: { not: null } },
+      orderBy: { created_at: 'desc' },
+      select: {
+        status: true,
+        rejection_reason: true,
+        modified_at: true,
+        created_at: true,
+        club_sections: {
+          select: {
+            clubs: { select: { name: true } },
+            club_types: { select: { name: true } },
+          },
+        },
+      },
+    });
+    if (
+      !latest ||
+      (latest.status !== 'rejected' && latest.status !== 'expired')
+    ) {
+      return null;
+    }
+    const reason =
+      latest.status === 'rejected' ? latest.rejection_reason : null;
+    return {
+      status: latest.status,
+      club_name: latest.club_sections?.clubs?.name ?? null,
+      club_type_name: latest.club_sections?.club_types?.name ?? null,
+      reason: reason?.trim() ? reason.trim() : null,
+      decided_at: (latest.modified_at ?? latest.created_at).toISOString(),
     };
   }
 

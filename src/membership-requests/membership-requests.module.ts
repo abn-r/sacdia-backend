@@ -10,6 +10,7 @@ import { ConsentGateService } from './consent-gate.service';
 import { ConsentVerificationService } from './consent-verification.service';
 import { ActingForModule } from '../auth/acting-for/acting-for.module';
 import { GuardianshipsModule } from '../guardianships/guardianships.module';
+import { OnboardingModeModule } from '../post-registration/onboarding/onboarding-mode.module';
 
 @Module({
   imports: [
@@ -18,6 +19,7 @@ import { GuardianshipsModule } from '../guardianships/guardianships.module';
     ClubRoleEligibilityModule,
     GuardianshipsModule,
     ActingForModule,
+    OnboardingModeModule,
   ],
   controllers: [MembershipRequestsController],
   providers: [

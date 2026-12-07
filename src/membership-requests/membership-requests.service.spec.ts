@@ -16,6 +16,7 @@ import { AppForbiddenException } from '../common/errors/app.exception';
 import { AuditLogsService } from '../audit-logs/audit-logs.service';
 import { ConsentGateService } from './consent-gate.service';
 import { LINKED_DEVICE_REVOKER } from '../guardianships/linked-device-revoker.port';
+import { OnboardingModeService } from '../post-registration/onboarding/onboarding-mode.service';
 
 describe('MembershipRequestsService', () => {
   let service: MembershipRequestsService;
@@ -40,9 +41,13 @@ describe('MembershipRequestsService', () => {
       findUnique: jest.fn().mockResolvedValue(pendingAssignment),
       updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       updateManyAndReturn: jest.fn().mockResolvedValue([]),
+      // Live (active or pending) assignments left after a rejection or expiry.
+      // One by default: club selection only reopens when a test says so.
+      count: jest.fn().mockResolvedValue(1),
     },
     users_pr: {
       update: jest.fn().mockResolvedValue({}),
+      updateMany: jest.fn().mockResolvedValue({ count: 1 }),
     },
     // Adults are the default: the consent gate is a no-op for them. Minors
     // (dependent profile or under the age of majority) are fed per test.
@@ -110,6 +115,10 @@ describe('MembershipRequestsService', () => {
     bump: jest.fn().mockResolvedValue(undefined),
   };
 
+  const mockOnboardingMode = {
+    resolveModeWithoutPending: jest.fn().mockResolvedValue('club'),
+  };
+
   const mockDeviceRevoker = {
     revokeAllForDependent: jest.fn().mockResolvedValue(0),
     revokeByGuardianship: jest.fn().mockResolvedValue(0),
@@ -147,6 +156,7 @@ describe('MembershipRequestsService', () => {
         { provide: AuditLogsService, useValue: mockAuditLogs },
         { provide: ActingForCache, useValue: mockActingForCache },
         { provide: LINKED_DEVICE_REVOKER, useValue: mockDeviceRevoker },
+        { provide: OnboardingModeService, useValue: mockOnboardingMode },
       ],
     }).compile();
 
@@ -800,6 +810,97 @@ describe('MembershipRequestsService', () => {
         transactionMock.club_role_assignments.updateMany,
       ).not.toHaveBeenCalled();
       expect(transactionMock.users_pr.update).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('club selection after a rejection or expiry (R5-04)', () => {
+    beforeEach(() => {
+      mockPrismaService.club_role_assignments.findUnique.mockResolvedValue(
+        pendingAssignment,
+      );
+      mockOnboardingMode.resolveModeWithoutPending.mockResolvedValue('club');
+    });
+
+    it('reopens club selection when the rejected request was the only one', async () => {
+      transactionMock.club_role_assignments.count.mockResolvedValue(0);
+
+      await service.reject(10, pendingAssignment.assignment_id, actorId, 'x');
+
+      expect(transactionMock.club_role_assignments.count).toHaveBeenCalledWith({
+        where: {
+          user_id: userId,
+          active: true,
+          status: { in: ['active', 'pending'] },
+        },
+      });
+      expect(transactionMock.users_pr.updateMany).toHaveBeenCalledWith({
+        where: { user_id: userId },
+        data: {
+          club_selection_complete: false,
+          complete: false,
+          date_completed: null,
+          active_club_assignment_id: null,
+        },
+      });
+      expect(mockActingForCache.bump).toHaveBeenCalledWith(userId);
+    });
+
+    it('keeps the registration when the person still has a live assignment', async () => {
+      transactionMock.club_role_assignments.count.mockResolvedValue(1);
+
+      await service.reject(10, pendingAssignment.assignment_id, actorId);
+
+      expect(transactionMock.users_pr.updateMany).not.toHaveBeenCalled();
+      expect(mockActingForCache.bump).not.toHaveBeenCalled();
+    });
+
+    it('keeps `complete` for a club_exempt registration', async () => {
+      transactionMock.club_role_assignments.count.mockResolvedValue(0);
+      mockOnboardingMode.resolveModeWithoutPending.mockResolvedValue(
+        'club_exempt',
+      );
+
+      await service.reject(10, pendingAssignment.assignment_id, actorId);
+
+      expect(transactionMock.users_pr.updateMany).toHaveBeenCalledWith({
+        where: { user_id: userId },
+        data: {
+          club_selection_complete: false,
+          active_club_assignment_id: null,
+        },
+      });
+    });
+
+    it('never fails the rejection when reopening fails', async () => {
+      transactionMock.club_role_assignments.count.mockRejectedValue(
+        new Error('db down'),
+      );
+
+      await expect(
+        service.reject(10, pendingAssignment.assignment_id, actorId),
+      ).resolves.toMatchObject({
+        assignment_id: pendingAssignment.assignment_id,
+      });
+    });
+
+    it('reopens club selection for a person whose only request expired', async () => {
+      transactionMock.club_role_assignments.findMany.mockResolvedValue([
+        {
+          assignment_id: 'a1',
+          user_id: userId,
+          created_at: new Date(Date.now() - 9 * 24 * 60 * 60 * 1000),
+        },
+      ]);
+      transactionMock.club_role_assignments.updateManyAndReturn.mockResolvedValue(
+        [{ user_id: userId }],
+      );
+      transactionMock.club_role_assignments.count.mockResolvedValue(0);
+
+      await expect(service.expireStaleRequests()).resolves.toBe(1);
+
+      expect(transactionMock.users_pr.updateMany).toHaveBeenCalledWith(
+        expect.objectContaining({ where: { user_id: userId } }),
+      );
     });
   });
 
