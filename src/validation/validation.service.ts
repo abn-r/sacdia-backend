@@ -67,7 +67,7 @@ export class ValidationService {
       throwLegacyInvestiturePipelineRetired();
     }
 
-    if (action === 'rejected' && !comment) {
+    if (action === 'rejected' && !comment?.trim()) {
       throw new AppBadRequestException(
         ErrorCode.VALIDATION_REJECT_COMMENT_REQUIRED,
       );
