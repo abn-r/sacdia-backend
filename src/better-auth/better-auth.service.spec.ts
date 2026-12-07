@@ -792,6 +792,37 @@ describe('BetterAuthService', () => {
         expect(mockSessionCreate).not.toHaveBeenCalled();
       });
 
+      it('a deactivated account (users.active=false) answers 403 AUTH_ACCOUNT_DISABLED with the right password and creates no session', async () => {
+        const { svc } = buildService();
+        mockSupervisedLoginsFindFirst.mockResolvedValue({
+          user: { ...handleUser, active: false },
+        });
+        mockAccountFindFirst.mockResolvedValue(await realAccount());
+
+        await expect(
+          svc.signInWithIdentifier(HANDLE, 'Password123!'),
+        ).rejects.toMatchObject({
+          code: ErrorCode.AUTH_ACCOUNT_DISABLED,
+          status: 403,
+        });
+        expect(mockSessionCreate).not.toHaveBeenCalled();
+      });
+
+      it('a deactivated account with a WRONG password is the uniform 401 AUTH_INVALID_CREDENTIALS', async () => {
+        const { svc } = buildService();
+        mockSupervisedLoginsFindFirst.mockResolvedValue({
+          user: { ...handleUser, active: false },
+        });
+        mockAccountFindFirst.mockResolvedValue(await realAccount());
+
+        await expect(
+          svc.signInWithIdentifier(HANDLE, 'WrongPassword1!'),
+        ).rejects.toMatchObject({
+          code: ErrorCode.AUTH_INVALID_CREDENTIALS,
+          status: 401,
+        });
+      });
+
       it('a frozen account answers 403 AUTH_ACCOUNT_FROZEN with the right password', async () => {
         const { svc } = buildService();
         mockSupervisedLoginsFindFirst.mockResolvedValue({ user: handleUser });

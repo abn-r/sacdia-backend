@@ -886,6 +886,7 @@
   "AUTH_SUPERVISED_ACCESS_REVOKED": "Seu acesso foi desativado ou alterado. Entre novamente ou fale com seu responsável",
   "AUTH_SUPERVISED_LOGIN_DISABLED": "Seu responsável desativou o login desta conta",
   "AUTH_ACCOUNT_FROZEN": "Esta conta foi removida por não ter um responsável vinculado",
+  "AUTH_ACCOUNT_DISABLED": "Esta conta foi desativada",
   "AUTH_LOGIN_LOCKED": "Muitas tentativas. Tente novamente mais tarde",
   "AUTH_MFA_LOCKED": "Muitos códigos de verificação incorretos. Tente novamente mais tarde",
   "USER_BIRTHDAY_CHANGE_REQUIRES_GUARDIAN": "Para alterar a data de nascimento é necessária a intervenção do seu responsável",

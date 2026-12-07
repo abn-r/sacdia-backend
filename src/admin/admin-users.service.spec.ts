@@ -14,6 +14,7 @@ import { AuthorizationContextService } from '../common/services/authorization-co
 import { CoordinationService } from '../coordination/coordination.service';
 import { FILE_STORAGE_SERVICE } from '../common/services/file-storage.service';
 import { BetterAuthService } from '../better-auth/better-auth.service';
+import { TokenBlacklistService } from '../common/services/token-blacklist.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { AdminListUsersQueryDto, CreateAdminUserDto } from './dto';
 import { AdminUsersService } from './admin-users.service';
@@ -92,6 +93,9 @@ describe('AdminUsersService', () => {
     club_sections: {
       findMany: jest.fn(),
     },
+    session: {
+      deleteMany: jest.fn(),
+    },
     $transaction: jest.fn(),
   };
 
@@ -109,6 +113,11 @@ describe('AdminUsersService', () => {
 
   const mockAuthorizationContextService = {
     resolveUserAuthorization: jest.fn(),
+    invalidateUserAuthorizationCache: jest.fn(),
+  };
+
+  const mockTokenBlacklist = {
+    blacklistAllUserTokens: jest.fn(),
   };
 
   const mockCoordinationService = {
@@ -148,10 +157,17 @@ describe('AdminUsersService', () => {
           useValue: mockCoordinationService,
         },
         { provide: MemberTerritoryScopeService, useValue: mockMemberScope },
+        { provide: TokenBlacklistService, useValue: mockTokenBlacklist },
       ],
     }).compile();
 
     service = module.get<AdminUsersService>(AdminUsersService);
+
+    mockPrismaService.session.deleteMany.mockResolvedValue({ count: 0 });
+    mockTokenBlacklist.blacklistAllUserTokens.mockResolvedValue(undefined);
+    mockAuthorizationContextService.invalidateUserAuthorizationCache.mockResolvedValue(
+      undefined,
+    );
 
     mockBetterAuthService.isAccountActivated.mockResolvedValue(true);
     mockBetterAuthService.getInvitationIssuedAt.mockResolvedValue(null);
@@ -2272,6 +2288,62 @@ describe('AdminUsersService', () => {
         data: dto,
       });
       expect(result).toEqual(expected);
+    });
+
+    it('deactivating (active=false) revokes sessions, blacklists tokens and drops the auth context cache', async () => {
+      mockPrismaService.users.update.mockResolvedValue({
+        user_id: 'user-1',
+        active: false,
+      });
+
+      await service.updateUser('user-1', { active: false });
+
+      expect(mockPrismaService.session.deleteMany).toHaveBeenCalledWith({
+        where: { userId: 'user-1' },
+      });
+      expect(mockTokenBlacklist.blacklistAllUserTokens).toHaveBeenCalledWith(
+        'user-1',
+        28800,
+        { includeCurrentSecond: true },
+      );
+      expect(
+        mockAuthorizationContextService.invalidateUserAuthorizationCache,
+      ).toHaveBeenCalledWith('user-1');
+    });
+
+    it('a failing token blacklist does not fail the deactivation (sessions are already gone)', async () => {
+      mockPrismaService.users.update.mockResolvedValue({ user_id: 'user-1' });
+      mockTokenBlacklist.blacklistAllUserTokens.mockRejectedValue(
+        new Error('redis down'),
+      );
+
+      await expect(
+        service.updateUser('user-1', { active: false }),
+      ).resolves.toBeDefined();
+      expect(mockPrismaService.session.deleteMany).toHaveBeenCalled();
+    });
+
+    it('reactivating (active=true) or editing other fields does not revoke anything', async () => {
+      mockPrismaService.users.update.mockResolvedValue({ user_id: 'user-1' });
+
+      await service.updateUser('user-1', { active: true });
+      await service.updateUser('user-1', { access_panel: true });
+
+      expect(mockPrismaService.session.deleteMany).not.toHaveBeenCalled();
+      expect(mockTokenBlacklist.blacklistAllUserTokens).not.toHaveBeenCalled();
+    });
+
+    it('rejecting a user in the approval flow (active=false) revokes sessions too', async () => {
+      mockPrismaService.users.update.mockResolvedValue({ user_id: 'user-1' });
+
+      await service.updateUserApproval('user-1', {
+        approved: false,
+        rejection_reason: 'x',
+      });
+
+      expect(mockPrismaService.session.deleteMany).toHaveBeenCalledWith({
+        where: { userId: 'user-1' },
+      });
     });
   });
 
