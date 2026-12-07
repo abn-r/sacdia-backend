@@ -43,6 +43,38 @@ const mentionsLaterPermission = (sql: string) =>
   [...permissionsOfLaterMigrations].some((name) => sql.includes(`'${name}'`));
 
 /**
+ * Permissions that existed in the snapshots but whose seed cleanup a LATER
+ * migration changed (it lets one more role keep them). The frozen snapshots
+ * keep the old cleanup, so the parity checks skip these; each later
+ * migration is pinned below and by its own spec.
+ */
+const CLEANUP_CHANGED_LATER: Readonly<Record<string, readonly string[]>> = {
+  // assistant-admin reviews and certifies certifications like admin.
+  '20261207120000_assistant_admin_certifications': [
+    'certifications:review',
+    'certifications:certify',
+  ],
+};
+const permissionsWithLaterCleanup: ReadonlySet<string> = new Set(
+  Object.values(CLEANUP_CHANGED_LATER).flat(),
+);
+const mentionsChangedCleanup = (sql: string) =>
+  [...permissionsWithLaterCleanup].some((name) => sql.includes(`'${name}'`));
+
+describe('seed cleanups changed after the snapshots', () => {
+  it.each(Object.entries(CLEANUP_CHANGED_LATER))(
+    '%s grants the permissions its seed cleanup now keeps',
+    (dir, permissions) => {
+      const sql = collapse(read(`migrations/${dir}/migration.sql`));
+      expect(sql).toContain('INSERT INTO role_permissions');
+      for (const name of permissions) {
+        expect(sql).toContain(`'${name}'`);
+      }
+    },
+  );
+});
+
+/**
  * Offset where the seed last wipes every row of a role. Grants written
  * before it are lost on each seed run.
  */
@@ -256,7 +288,7 @@ describe('seed-only permissions and seed cleanups (2026-11-02)', () => {
   });
 
   it('re-runs every per-permission cleanup of the seed', () => {
-    const cleanups = collapse(SEED)
+    const snapshotCleanups = collapse(SEED)
       .split(';')
       .map((statement) => statement.trim())
       .filter(
@@ -265,7 +297,11 @@ describe('seed-only permissions and seed cleanups (2026-11-02)', () => {
           statement.includes('AND NOT (') &&
           !mentionsLaterPermission(statement),
       );
-    expect(cleanups.length).toBeGreaterThanOrEqual(16);
+    expect(snapshotCleanups.length).toBeGreaterThanOrEqual(16);
+    // Cleanups a later migration changed are pinned in CLEANUP_CHANGED_LATER.
+    const cleanups = snapshotCleanups.filter(
+      (statement) => !mentionsChangedCleanup(statement),
+    );
     for (const cleanup of cleanups) {
       expect(collapsedMigration).toContain(cleanup);
     }
@@ -332,9 +368,12 @@ describe('assistant-admin role migration', () => {
 
     const excluded = migration.match(/p\.permission_name NOT IN \(([^)]*)\)/);
     expect(excluded).not.toBeNull();
+    // A later migration hands some of them back (CLEANUP_CHANGED_LATER).
     const excludedByMigration = [
       ...(excluded?.[1] ?? '').matchAll(/'([a-z_-]+:[a-z_-]+)'/g),
-    ].map((m) => m[1]);
+    ]
+      .map((m) => m[1])
+      .filter((name) => !permissionsWithLaterCleanup.has(name));
 
     expect(reservedBySeed.size).toBeGreaterThan(0);
     expect(excludedByMigration.sort()).toEqual([...reservedBySeed].sort());
