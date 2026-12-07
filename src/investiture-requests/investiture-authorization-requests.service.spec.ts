@@ -1456,6 +1456,35 @@ describe('investiture authorization requests', () => {
     });
   });
 
+  it('lets super-admin reject a person and refuses admin on list and resolve', async () => {
+    const view = await present();
+    const root = snapshot([], ['super-admin']);
+    const personId = view.people[0].person_id;
+    const listed = await service.listForAuthorizer(root, 'root-1', YEAR_ID);
+    expect(listed).toHaveLength(1);
+    await expect(
+      service.listForAuthorizer(snapshot([], ['admin']), 'adm-1', YEAR_ID),
+    ).rejects.toMatchObject({ code: ErrorCode.INVESTITURE_REQUEST_FORBIDDEN });
+    await expect(
+      service.resolve(
+        snapshot([], ['admin']),
+        'adm-1',
+        view.request_id,
+        { reject: [{ person_id: personId, reason: 'motivo' }] },
+        INSIDE,
+      ),
+    ).rejects.toMatchObject({ code: ErrorCode.INVESTITURE_REQUEST_FORBIDDEN });
+    const result = await service.resolve(
+      root,
+      'root-1',
+      view.request_id,
+      { reject: [{ person_id: personId, reason: 'motivo' }] },
+      INSIDE,
+    );
+    expect(result.rejected_by_person).toHaveLength(1);
+    expect(world.people[0].resolved_by_id).toBe('root-1');
+  });
+
   it('marks one section request and keeps can_authorize while pending', async () => {
     const view = await present();
 
@@ -3153,9 +3182,9 @@ describe('investiture authorization requests', () => {
     await expect(attempt(snapshot([], ['admin']))).rejects.toMatchObject({
       code: ErrorCode.INVESTITURE_REQUEST_FORBIDDEN,
     });
-    await expect(attempt(snapshot([], ['super-admin']))).rejects.toMatchObject({
-      code: ErrorCode.INVESTITURE_REQUEST_FORBIDDEN,
-    });
+    await expect(
+      attempt(snapshot([], ['assistant-admin'])),
+    ).rejects.toMatchObject({ code: ErrorCode.INVESTITURE_REQUEST_FORBIDDEN });
     await expect(
       attempt(snapshot([], ['director-union'])),
     ).rejects.toMatchObject({ code: ErrorCode.INVESTITURE_REQUEST_FORBIDDEN });
@@ -3226,6 +3255,21 @@ describe('investiture authorization requests', () => {
     ).rejects.toMatchObject({
       code: ErrorCode.INVESTITURE_REQUEST_REASON_REQUIRED,
     });
+    expect(world.people[0].status).toBe('PENDING');
+    for (const [reason, code] of [
+      ['abcd', ErrorCode.INVESTITURE_REQUEST_REASON_REQUIRED],
+      ['a'.repeat(501), ErrorCode.INVESTITURE_REQUEST_TEXT_TOO_LONG],
+    ] as const) {
+      await expect(
+        service.resolve(
+          fieldDirector(),
+          ACTOR,
+          view.request_id,
+          { reject: [{ person_id: view.people[0].person_id, reason }] },
+          INSIDE,
+        ),
+      ).rejects.toMatchObject({ code });
+    }
     expect(world.people[0].status).toBe('PENDING');
 
     const rejected = await service.resolve(
@@ -3792,7 +3836,7 @@ describe('investiture authorization requests', () => {
     });
   });
 
-  it('BC-5 lets super-admin read the request and forbids present and resolve', async () => {
+  it('BC-5 lets super-admin read and resolve the request and forbids present', async () => {
     const view = await present();
     const root = {
       grants: {
@@ -3814,15 +3858,19 @@ describe('investiture authorization requests', () => {
     await expect(
       service.present(root, 'root-1', SECTION_ID, YEAR_ID, DATE, [901], INSIDE),
     ).rejects.toMatchObject({ code: ErrorCode.INVESTITURE_REQUEST_FORBIDDEN });
-    await expect(
-      service.resolve(
-        root,
-        'root-1',
-        view.request_id,
-        { invest: [{ person_id: view.people[0].person_id }] },
-        INSIDE,
-      ),
-    ).rejects.toMatchObject({ code: ErrorCode.INVESTITURE_REQUEST_FORBIDDEN });
+    const resolved = await service.resolve(
+      root,
+      'root-1',
+      view.request_id,
+      { invest: [{ person_id: view.people[0].person_id }] },
+      INSIDE,
+    );
+    expect(resolved.invested).toHaveLength(1);
+    expect(world.people[0].resolved_by_id).toBe('root-1');
+    const listed = await service.listForAuthorizer(root, 'root-1', YEAR_ID, {
+      includeResolved: true,
+    });
+    expect(listed).toHaveLength(1);
   });
 
   describe('BCR-1, BCR-7 and BCR-8 read paths', () => {
