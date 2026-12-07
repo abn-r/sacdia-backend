@@ -167,6 +167,7 @@ const ACTORS: Array<{
       'honors.review_instructor_proposals',
       'institutional_certificates.review',
       'investiture.assign_district_pastors',
+      'investiture.authorize_requests',
       'investiture.configure_field_window',
       'investiture.consult_field_window',
       'rbac.manage',
@@ -201,7 +202,6 @@ const ACTORS: Array<{
       'annual_progress.configure_national',
       'app.clubless_surface',
       'catalogs.edit',
-      'certificates.review_imports',
       'club_enrollments.validate',
       'club_members.annual_continuations',
       'club_roles.assign_section',
@@ -210,7 +210,6 @@ const ACTORS: Array<{
       'club_sections.manage',
       'coordination.hub_view',
       'coordination.manage',
-      'honors.review_instructor_proposals',
       'investiture.configure_field_window',
       'investiture.consult_field_window',
       'rbac.view_user_roles',
@@ -255,6 +254,7 @@ const ACTORS: Array<{
       'investiture.consult_field_window',
       'reports.view_local_field',
       'scoring_categories.manage',
+      'service_credentials.review',
       'system.config.read',
       'users.create_in_scope',
     ],
@@ -568,9 +568,13 @@ describe('capabilities catalog', () => {
 
     it('super-admin only enters where it is listed', () => {
       expect(byKey('folders.confirm_union')['super-admin']).toBe(false);
-      expect(byKey('investiture.authorize_requests')['super-admin']).toBe(
-        false,
-      );
+    });
+
+    it('lets super-admin authorize investiture requests but not admin', () => {
+      const table = byKey('investiture.authorize_requests');
+      expect(table['super-admin']).toBe(true);
+      expect(table['admin without territory (unconfigured)']).toBe(false);
+      expect(table['assistant-admin scoped to a local field']).toBe(false);
     });
 
     it('lets super-admin assign district pastors, as the route does', () => {
@@ -687,6 +691,34 @@ describe('capabilities catalog', () => {
       expect(caps).not.toContain('honors.review_instructor_proposals');
       expect(caps).toContain('field_payment_orders.review');
       expect(caps).toContain('reports.view_local_field');
+    });
+
+    it('admin and assistant-admin need the profile local field to review imports and proposals; super-admin does not', () => {
+      const keys = [
+        'certificates.review_imports',
+        'honors.review_instructor_proposals',
+      ];
+      for (const role of ['admin', 'assistant-admin']) {
+        const without = computeCapabilities(
+          resolvedFor({ globalRoles: [role], profileLocalFieldId: null }),
+        );
+        const withField = computeCapabilities(
+          resolvedFor({ globalRoles: [role], profileLocalFieldId: 3 }),
+        );
+        for (const key of keys) {
+          expect(without).not.toContain(key);
+          expect(withField).toContain(key);
+        }
+      }
+      const root = computeCapabilities(
+        resolvedFor({
+          globalRoles: ['super-admin'],
+          profileLocalFieldId: null,
+        }),
+      );
+      for (const key of keys) {
+        expect(root).toContain(key);
+      }
     });
 
     it('field_payment_orders.review accepts the field of the active club grant, like resolveOrderActor', () => {
