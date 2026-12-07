@@ -12,6 +12,11 @@ import {
   buildReportClubSectionWhere,
   resolveReportVisibilityScopeForActor,
 } from './report-visibility-scope';
+import { sectionOwesPeriodicReport } from './periodic-report-data.service';
+import {
+  ecclesiasticalYearPeriod,
+  type YearMonth,
+} from './periodic-report-period';
 
 /** Same fallback and bounds as MonthlyReportsService.runAutoGeneration. */
 const DEFAULT_DUE_DAY = 5;
@@ -143,9 +148,12 @@ export function quarterlyPeriods(
  * one ecclesiastical year. Visibility is the SAME as the admin report lists
  * (resolveReportVisibilityScopeForActor): territory for territorial roles,
  * coordinator_assignments for coordinators, the active club section
- * otherwise. Monthly counts use only the sections in that scope; quarterly
- * and annual reports belong to the club, which is in scope when one of its
- * sections is.
+ * otherwise. Monthly counts use only the sections in that scope. Quarterly
+ * and annual reports belong to a SECTION: each section in scope that should
+ * have one for a period (it has an applicable month in it, and it is active,
+ * which the scope already requires) adds one expected report to its club's
+ * counts, matched on `${club_section_id}:${year}-${quarter}` (annual:
+ * `club_section_id`).
  */
 @Injectable()
 export class ReportsComplianceService {
@@ -192,6 +200,7 @@ export class ReportsComplianceService {
       select: {
         club_section_id: true,
         club_type_id: true,
+        created_at: true,
         club_types: { select: { name: true } },
         clubs: {
           select: {
@@ -222,11 +231,16 @@ export class ReportsComplianceService {
       }
     >();
     const clubIdBySection = new Map<number, number>();
+    const createdAtBySection = new Map<number, Date | null>();
 
     for (const section of sections) {
       const club = section.clubs;
       if (!club) continue;
       clubIdBySection.set(section.club_section_id, club.club_id);
+      createdAtBySection.set(
+        section.club_section_id,
+        section.created_at ?? null,
+      );
       const entry = clubs.get(club.club_id) ?? {
         club_id: club.club_id,
         club_name: club.name,
@@ -245,7 +259,6 @@ export class ReportsComplianceService {
       clubs.set(club.club_id, entry);
     }
 
-    const clubIds = [...clubs.keys()];
     const sectionIds = [...clubIdBySection.keys()];
     const { start_date: start, end_date: end } = ecclesiasticalYear;
 
@@ -301,7 +314,22 @@ export class ReportsComplianceService {
       }
     }
 
-    // ── Quarterly (per club) ──
+    // Months with a monthly report (any status) per section over the whole
+    // year: part of the rule that decides which sections owe a report.
+    const yearPeriod = ecclesiasticalYearPeriod(ecclesiasticalYear);
+    const reportedBySection =
+      sectionIds.length > 0
+        ? await this.reportedMonthsBySection(sectionIds, yearPeriod.months)
+        : new Map<number, Set<string>>();
+    const owes = (sectionId: number, periodMonths: YearMonth[]): boolean =>
+      sectionOwesPeriodicReport(
+        // The scope only returns active sections.
+        { active: true, created_at: createdAtBySection.get(sectionId) ?? null },
+        periodMonths,
+        reportedBySection.get(sectionId) ?? new Set<string>(),
+      );
+
+    // ── Quarterly (per section) ──
     const quarters = quarterlyPeriods(start, end, dueDay).filter(
       (period) =>
         (filters.quarter === undefined || period.index === filters.quarter) &&
@@ -315,28 +343,39 @@ export class ReportsComplianceService {
       ]),
     );
 
-    if (clubIds.length > 0 && quarters.length > 0) {
+    if (sectionIds.length > 0 && quarters.length > 0) {
       const rows = await this.prisma.quarterly_reports.findMany({
         where: {
-          club_id: { in: clubIds },
+          club_section_id: { in: sectionIds },
           OR: quarters.map((period) => ({
             year: period.year,
             quarter: period.index,
           })),
         },
-        select: { club_id: true, year: true, quarter: true, status: true },
+        select: {
+          club_section_id: true,
+          year: true,
+          quarter: true,
+          status: true,
+        },
       });
       const submitted = new Set(
         rows
           .filter((row) => CLUB_REPORT_SUBMITTED_STATUSES.has(row.status))
-          .map((row) => `${row.club_id}:${row.year}-${row.quarter}`),
+          .map((row) => `${row.club_section_id}:${row.year}-${row.quarter}`),
       );
-      for (const club of clubs.values()) {
+      for (const sectionId of sectionIds) {
+        const club = clubs.get(clubIdBySection.get(sectionId)!)!;
         for (const period of quarters) {
           const key = `${period.year}-${period.index}`;
+          const quarterMonths = [2, 1, 0].map((back) => ({
+            year: period.year,
+            month: period.index * 3 - back,
+          }));
+          if (!owes(sectionId, quarterMonths)) continue;
           const outcome = classifyPeriod(
             period,
-            submitted.has(`${club.club_id}:${key}`),
+            submitted.has(`${sectionId}:${key}`),
             now,
           );
           addOutcome(club.quarterly, outcome);
@@ -346,10 +385,10 @@ export class ReportsComplianceService {
       }
     }
 
-    // ── Annual (per club, the whole ecclesiastical year) ──
+    // ── Annual (per section, the whole ecclesiastical year) ──
     const annualTotals = emptyCounts();
-    if (clubIds.length > 0) {
-      const yearPeriod = {
+    if (sectionIds.length > 0) {
+      const annualPeriod = {
         // end_date is a DATE: the year closes when that day is over.
         endsAt: new Date(
           Date.UTC(
@@ -362,20 +401,22 @@ export class ReportsComplianceService {
       };
       const rows = await this.prisma.annual_reports.findMany({
         where: {
-          club_id: { in: clubIds },
+          club_section_id: { in: sectionIds },
           ecclesiastical_year_id: ecclesiasticalYear.year_id,
         },
-        select: { club_id: true, status: true },
+        select: { club_section_id: true, status: true },
       });
       const submitted = new Set(
         rows
           .filter((row) => CLUB_REPORT_SUBMITTED_STATUSES.has(row.status))
-          .map((row) => row.club_id),
+          .map((row) => row.club_section_id),
       );
-      for (const club of clubs.values()) {
+      for (const sectionId of sectionIds) {
+        if (!owes(sectionId, yearPeriod.months)) continue;
+        const club = clubs.get(clubIdBySection.get(sectionId)!)!;
         const outcome = classifyPeriod(
-          yearPeriod,
-          submitted.has(club.club_id),
+          annualPeriod,
+          submitted.has(sectionId),
           now,
         );
         addOutcome(club.annual, outcome);
@@ -453,6 +494,33 @@ export class ReportsComplianceService {
         ErrorCode.QUARTERLY_REPORT_INVALID_QUARTER,
       );
     }
+  }
+
+  /** `year-month` keys with a monthly report (any status), per section. */
+  private async reportedMonthsBySection(
+    sectionIds: number[],
+    months: YearMonth[],
+  ): Promise<Map<number, Set<string>>> {
+    const reports = await this.prisma.monthly_reports.findMany({
+      where: {
+        club_enrollment: { club_section_id: { in: sectionIds } },
+        OR: months.map(({ year, month }) => ({ year, month })),
+      },
+      select: {
+        year: true,
+        month: true,
+        club_enrollment: { select: { club_section_id: true } },
+      },
+    });
+    const bySection = new Map<number, Set<string>>();
+    for (const report of reports) {
+      const sectionId = report.club_enrollment?.club_section_id;
+      if (sectionId == null) continue;
+      const keys = bySection.get(sectionId) ?? new Set<string>();
+      keys.add(`${report.year}-${report.month}`);
+      bySection.set(sectionId, keys);
+    }
+    return bySection;
   }
 
   private async resolveEcclesiasticalYear(yearId?: number) {

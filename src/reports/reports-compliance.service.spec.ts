@@ -84,9 +84,11 @@ const section = (
   clubId: number,
   clubName: string,
   clubTypeId = 2,
+  createdAt: Date | null = new Date('2020-01-01T00:00:00.000Z'),
 ) => ({
   club_section_id: clubSectionId,
   club_type_id: clubTypeId,
+  created_at: createdAt,
   club_types: { name: clubTypeId === 2 ? 'Conquistadores' : 'Aventureros' },
   clubs: {
     club_id: clubId,
@@ -103,6 +105,7 @@ function setup({
   enrollments = [] as unknown[],
   quarterly = [] as unknown[],
   annual = [] as unknown[],
+  monthlyReported = [] as unknown[],
   dueDay = '5',
 }: {
   profile?: any;
@@ -111,6 +114,8 @@ function setup({
   enrollments?: unknown[];
   quarterly?: unknown[];
   annual?: unknown[];
+  /** Monthly reports (any status) the compliance rule probes per section. */
+  monthlyReported?: unknown[];
   dueDay?: string | null;
 } = {}) {
   const prisma = {
@@ -125,6 +130,7 @@ function setup({
     },
     club_sections: { findMany: jest.fn().mockResolvedValue(sections) },
     club_enrollments: { findMany: jest.fn().mockResolvedValue(enrollments) },
+    monthly_reports: { findMany: jest.fn().mockResolvedValue(monthlyReported) },
     quarterly_reports: { findMany: jest.fn().mockResolvedValue(quarterly) },
     annual_reports: { findMany: jest.fn().mockResolvedValue(annual) },
   };
@@ -225,12 +231,15 @@ describe('ReportsComplianceService', () => {
     );
     expect(prisma.quarterly_reports.findMany).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: expect.objectContaining({ club_id: { in: [10, 11] } }),
+        where: expect.objectContaining({ club_section_id: { in: [22, 23] } }),
       }),
     );
     expect(prisma.annual_reports.findMany).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: { club_id: { in: [10, 11] }, ecclesiastical_year_id: 1 },
+        where: {
+          club_section_id: { in: [22, 23] },
+          ecclesiastical_year_id: 1,
+        },
       }),
     );
   });
@@ -277,8 +286,8 @@ describe('ReportsComplianceService', () => {
         },
       ],
       quarterly: [
-        { club_id: 10, year: 2026, quarter: 1, status: 'finalized' },
-        { club_id: 11, year: 2026, quarter: 1, status: 'draft' },
+        { club_section_id: 22, year: 2026, quarter: 1, status: 'finalized' },
+        { club_section_id: 23, year: 2026, quarter: 1, status: 'draft' },
       ],
     });
 
@@ -352,7 +361,7 @@ describe('ReportsComplianceService', () => {
 
   it('counts annual reports once the year is over', async () => {
     const { service } = setup({
-      annual: [{ club_id: 10, status: 'archived' }],
+      annual: [{ club_section_id: 22, status: 'archived' }],
     });
 
     const data = await service.getCompliance(
@@ -366,6 +375,125 @@ describe('ReportsComplianceService', () => {
       submitted: 1,
       pending: 0,
       overdue: 1,
+    });
+  });
+
+  describe('quarterly and annual reports are per section', () => {
+    const LATE = new Date('2026-04-10T12:00:00.000Z');
+
+    it('a club with two sections expects one quarterly report per section', async () => {
+      const { service } = setup({
+        profile: adminProfile(),
+        sections: [
+          section(22, 10, 'Amanecer', 2),
+          section(24, 10, 'Amanecer', 3),
+        ],
+        quarterly: [
+          // Only the Conquistadores section delivered; matched on section id.
+          { club_section_id: 22, year: 2026, quarter: 1, status: 'finalized' },
+        ],
+      });
+
+      const data = await service.getCompliance('admin', {}, LATE);
+
+      expect(data.items).toHaveLength(1);
+      expect(data.items[0].quarterly).toEqual({
+        expected: 2,
+        submitted: 1,
+        pending: 0,
+        overdue: 1,
+      });
+      expect(data.totals.quarterly).toMatchObject({
+        expected: 2,
+        submitted: 1,
+      });
+    });
+
+    it('a report of ANOTHER section of the club does not satisfy this one', async () => {
+      const { service } = setup({
+        profile: adminProfile(),
+        sections: [section(22, 10, 'Amanecer')],
+        quarterly: [
+          { club_section_id: 99, year: 2026, quarter: 1, status: 'finalized' },
+        ],
+      });
+
+      const data = await service.getCompliance('admin', {}, LATE);
+
+      expect(data.items[0].quarterly.submitted).toBe(0);
+      expect(data.items[0].quarterly.expected).toBe(1);
+    });
+
+    it('does not expect a quarter before the section existed', async () => {
+      const { service } = setup({
+        profile: adminProfile(),
+        // Created 15 Feb: Q1 still has Feb and Mar -> expected; but a section
+        // created in April owes nothing for Q1.
+        sections: [
+          section(22, 10, 'Amanecer', 2, new Date('2026-04-02T12:00:00.000Z')),
+        ],
+      });
+
+      const data = await service.getCompliance('admin', {}, LATE);
+
+      expect(data.items[0].quarterly.expected).toBe(0);
+    });
+
+    it('a section enabled mid-quarter still owes that quarter', async () => {
+      const { service } = setup({
+        profile: adminProfile(),
+        sections: [
+          section(22, 10, 'Amanecer', 2, new Date('2026-03-31T15:00:00.000Z')),
+        ],
+      });
+
+      const data = await service.getCompliance('admin', {}, LATE);
+
+      expect(data.items[0].quarterly.expected).toBe(1);
+    });
+
+    it('a monthly report in a month the section predates wins (counts the quarter)', async () => {
+      const { service } = setup({
+        profile: adminProfile(),
+        sections: [
+          section(22, 10, 'Amanecer', 2, new Date('2026-04-02T12:00:00.000Z')),
+        ],
+        monthlyReported: [
+          {
+            year: 2026,
+            month: 2,
+            club_enrollment: { club_section_id: 22 },
+          },
+        ],
+      });
+
+      const data = await service.getCompliance('admin', {}, LATE);
+
+      expect(data.items[0].quarterly.expected).toBe(1);
+    });
+
+    it('annual: one expected report per section once the year is over', async () => {
+      const { service } = setup({
+        profile: adminProfile(),
+        sections: [
+          section(22, 10, 'Amanecer', 2),
+          section(24, 10, 'Amanecer', 3),
+        ],
+        annual: [{ club_section_id: 24, status: 'finalized' }],
+      });
+
+      const data = await service.getCompliance(
+        'admin',
+        {},
+        new Date('2027-02-01T00:00:00.000Z'),
+      );
+
+      expect(data.items[0].annual).toEqual({
+        expected: 2,
+        submitted: 1,
+        pending: 0,
+        overdue: 1,
+      });
     });
   });
 

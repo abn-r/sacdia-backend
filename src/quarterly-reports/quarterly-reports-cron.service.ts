@@ -25,7 +25,7 @@ export class QuarterlyReportsCronService {
 
   /**
    * Runs daily at 03:00 UTC as an idempotent catch-up: freezes (finalizes) the
-   * quarterly report of every active club for every quarter that ended more
+   * quarterly report of every club section that owes one, for every quarter that ended more
    * than `reports.periodic_freeze_grace_days` days ago and is not frozen yet,
    * so the last monthly report of the quarter can still be submitted.
    * Feature flag: reports.quarterly_auto_generate_enabled must be 'true'.

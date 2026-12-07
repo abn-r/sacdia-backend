@@ -6,12 +6,13 @@
     "4": "4ème Trimestre"
   },
   "header": {
-    "title": "RAPPORT TRIMESTRIEL DU CLUB",
+    "title": "RAPPORT TRIMESTRIEL DE LA SECTION",
     "club_type": "Club de {type}",
     "district": "District",
     "church": "Église",
     "club": "Club",
-    "period": "Période"
+    "period": "Période",
+    "section": "Section"
   },
   "section_titles": {
     "summary": "1. RÉSUMÉ DU TRIMESTRE",
@@ -36,9 +37,11 @@
     "monthly_basis_none": "Aucun rapport mensuel soumis pendant la période",
     "youth_council_attendance": "Participation au conseil des jeunes",
     "church_board_attendance": "Participation au conseil d'église",
-    "participation": "Participation"
+    "participation": "Participation",
+    "not_applicable": "Non applicable"
   },
   "finances": {
+    "opening_balance": "Solde d'ouverture",
     "total_income": "Total des recettes",
     "total_expenses": "Total des dépenses",
     "quarter_balance": "Solde net du trimestre",

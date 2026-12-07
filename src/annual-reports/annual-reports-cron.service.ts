@@ -25,7 +25,7 @@ export class AnnualReportsCronService {
 
   /**
    * Runs daily at 03:30 UTC as an idempotent catch-up: freezes (finalizes) the
-   * annual report of every active club for every ecclesiastical year
+   * annual report of every club section that owes one, for every ecclesiastical year
    * that ended more than `reports.periodic_freeze_grace_days` days ago and is not frozen yet,
    * so the last monthly report of the year can still be submitted.
    * Feature flag: reports.annual_auto_generate_enabled must be 'true'.

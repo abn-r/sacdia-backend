@@ -64,6 +64,7 @@ const baseReport = (overrides: Record<string, unknown> = {}) => ({
     churches: { name: 'Iglesia' },
     districts: { name: 'Distrito' },
   },
+  club_section: { club_types: { name: 'Guías Mayores' } },
   finalized_by_user: null,
   computed_data: {
     member_count: 10,
@@ -72,6 +73,7 @@ const baseReport = (overrides: Record<string, unknown> = {}) => ({
     honors: { started: 1, completed: 2 },
     activities: { total: 3 },
     finances: {
+      opening_balance: 35,
       income: 10,
       expenses: 5,
       balance: 5,
@@ -341,5 +343,49 @@ describe('QuarterlyReportsPdfService labels', () => {
     ]) {
       expect(text).not.toContain(hardCoded);
     }
+  });
+});
+
+describe('QuarterlyReportsPdfService is one report per section', () => {
+  it('prints the section type in the header and the opening balance', async () => {
+    const { service } = buildService(baseReport());
+
+    const lines = await captureText(() => service.generatePdf(1));
+
+    expect(lines).toEqual(
+      expect.arrayContaining([
+        'quarterly_reports.header.section: ',
+        'Guías Mayores',
+        'quarterly_reports.finances.opening_balance',
+        '$35.00',
+      ]),
+    );
+  });
+
+  it('marks the months of the quarter that do not apply to the section', async () => {
+    const report = baseReport();
+    (report.computed_data as any).months_applicable = [
+      { year: 2026, month: 3 },
+    ];
+    const { service } = buildService(report);
+
+    const lines = await captureText(() => service.generatePdf(1));
+
+    expect(lines).toContain(
+      'Enero (quarterly_reports.summary.not_applicable), Febrero (quarterly_reports.summary.not_applicable), Marzo',
+    );
+  });
+
+  it('names the file after the type of THIS section, not every type of the club', async () => {
+    const { service } = buildService({
+      year: 2026,
+      quarter: 3,
+      club: { name: 'Club Orión' },
+      club_section: { club_types: { name: 'Guías Mayores' } },
+    });
+
+    await expect(service.resolveDownloadFilename(1)).resolves.toBe(
+      'informe-trimestral-Club-Orion-Guias-Mayores-3er-trimestre-2026.pdf',
+    );
   });
 });

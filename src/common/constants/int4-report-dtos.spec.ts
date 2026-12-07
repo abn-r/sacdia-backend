@@ -39,38 +39,38 @@ function intFields(
 
 describe('int4 range validation on report DTOs', () => {
   describe('generate DTOs', () => {
-    it('rejects an out-of-range club_id / ecclesiastical_year_id (annual)', async () => {
+    it('rejects an out-of-range club_section_id / ecclesiastical_year_id (annual)', async () => {
       expect(
         await failingProps(GenerateAnnualReportDto, {
-          club_id: OVERFLOW,
+          club_section_id: OVERFLOW,
           ecclesiastical_year_id: OVERFLOW,
         }),
-      ).toEqual(['club_id', 'ecclesiastical_year_id']);
+      ).toEqual(['club_section_id', 'ecclesiastical_year_id']);
     });
 
     it('accepts the int4 maximum (annual)', async () => {
       expect(
         await failingProps(GenerateAnnualReportDto, {
-          club_id: INT4_MAX,
+          club_section_id: INT4_MAX,
           ecclesiastical_year_id: INT4_MAX,
         }),
       ).toEqual([]);
     });
 
-    it('rejects an out-of-range club_id (quarterly)', async () => {
+    it('rejects an out-of-range club_section_id (quarterly)', async () => {
       expect(
         await failingProps(GenerateQuarterlyReportDto, {
-          club_id: OVERFLOW,
+          club_section_id: OVERFLOW,
           year: 2026,
           quarter: 2,
         }),
-      ).toEqual(['club_id']);
+      ).toEqual(['club_section_id']);
     });
 
     it('accepts the int4 maximum (quarterly)', async () => {
       expect(
         await failingProps(GenerateQuarterlyReportDto, {
-          club_id: INT4_MAX,
+          club_section_id: INT4_MAX,
           year: 2026,
           quarter: 2,
         }),

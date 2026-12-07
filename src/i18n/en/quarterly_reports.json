@@ -6,12 +6,13 @@
     "4": "4th Quarter"
   },
   "header": {
-    "title": "QUARTERLY CLUB REPORT",
+    "title": "QUARTERLY SECTION REPORT",
     "club_type": "{type} Club",
     "district": "District",
     "church": "Church",
     "club": "Club",
-    "period": "Period"
+    "period": "Period",
+    "section": "Section"
   },
   "section_titles": {
     "summary": "1. QUARTER SUMMARY",
@@ -36,9 +37,11 @@
     "monthly_basis_none": "No monthly reports submitted in the period",
     "youth_council_attendance": "Youth council attendance",
     "church_board_attendance": "Church board attendance",
-    "participation": "Participation"
+    "participation": "Participation",
+    "not_applicable": "N/A"
   },
   "finances": {
+    "opening_balance": "Opening balance",
     "total_income": "Total income",
     "total_expenses": "Total expenses",
     "quarter_balance": "Net balance of the quarter",

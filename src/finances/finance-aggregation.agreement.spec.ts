@@ -81,6 +81,14 @@ describe('finance totals agree across summary and reports', () => {
     },
     club_sections: {
       findMany: jest.fn().mockResolvedValue([{ club_section_id: 10 }]),
+      findUnique: jest.fn().mockResolvedValue({
+        club_section_id: 10,
+        club_type_id: 2,
+        main_club_id: 1,
+        active: true,
+        created_at: new Date('2020-01-01T00:00:00Z'),
+        club_types: { name: 'Conquistadores' },
+      }),
     },
     ecclesiastical_years: {
       findFirst: jest.fn().mockResolvedValue({
@@ -156,7 +164,7 @@ describe('finance totals agree across summary and reports', () => {
   });
 
   it('a quarter: the quarterly report equals the sum of its three months', async () => {
-    const q = (await quarterly.computeData(1, 2026, 2)).finances;
+    const q = (await quarterly.computeData(10, 2026, 2)).finances;
     const months = await Promise.all(
       [4, 5, 6].map((m) => summaryService.getSummary(1, 2026, m, 10)),
     );
@@ -170,10 +178,14 @@ describe('finance totals agree across summary and reports', () => {
     // Cash on hand at the end of the quarter = balance of its last month.
     expect(q.total_balance).toBe(months[2].balance);
     expect(q.total_balance).toBe(1530);
+    // The opening balance is the cash on hand when the quarter started: it is
+    // the balance at the end of March (1000 from 2025, nothing in Jan-Mar).
+    expect(q.opening_balance).toBe(1000);
+    expect(q.opening_balance + q.balance).toBe(q.total_balance);
   });
 
   it('a year: the annual report equals the year summary and keeps the all-time balance', async () => {
-    const a = (await annual.computeData(1, 3)).finances;
+    const a = (await annual.computeData(10, 3)).finances;
     const year = await summaryService.getSummary(1, 2026, undefined, 10);
 
     expect(a.income).toBe(year.total_income);
@@ -182,6 +194,8 @@ describe('finance totals agree across summary and reports', () => {
     expect(a.total_balance).toBe(year.balance);
     expect(a.income).toBe(1699);
     expect(a.total_balance).toBe(1000 + 1699 - 170);
+    expect(a.opening_balance).toBe(1000);
+    expect(a.opening_balance + a.balance).toBe(a.total_balance);
   });
 
   it('inactive movements and other clubs never leak into any total', async () => {

@@ -6,12 +6,13 @@
     "4": "4º Trimestre"
   },
   "header": {
-    "title": "RELATÓRIO TRIMESTRAL DO CLUBE",
+    "title": "RELATÓRIO TRIMESTRAL DA SEÇÃO",
     "club_type": "Clube de {type}",
     "district": "Distrito",
     "church": "Igreja",
     "club": "Clube",
-    "period": "Período"
+    "period": "Período",
+    "section": "Seção"
   },
   "section_titles": {
     "summary": "1. RESUMO DO TRIMESTRE",
@@ -36,9 +37,11 @@
     "monthly_basis_none": "Nenhum relatório mensal enviado no período",
     "youth_council_attendance": "Frequência ao conselho de jovens",
     "church_board_attendance": "Frequência à junta da igreja",
-    "participation": "Participação"
+    "participation": "Participação",
+    "not_applicable": "Não se aplica"
   },
   "finances": {
+    "opening_balance": "Saldo inicial",
     "total_income": "Total de receitas",
     "total_expenses": "Total de despesas",
     "quarter_balance": "Saldo líquido do trimestre",

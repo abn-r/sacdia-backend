@@ -5,6 +5,7 @@ import { ActorScope } from '../common/authorization/actor-scope';
 import type { ResolvedAuthorizationProfile } from '../common/services/authorization-context.service';
 import {
   activeGrantSectionId,
+  grantedReportSectionIds,
   ADMIN_REPORTS_ROLES,
   COORDINATOR_REPORT_ROLES,
   DIVISION_REPORTS_ROLES,
@@ -207,6 +208,16 @@ export function resolveReportVisibilityScope(
     return { access: 'club_sections', clubSectionIds: coordinatorSectionIds };
   }
 
+  if (options.periodic) {
+    // Quarterly and annual reports are per section: a club role sees only the
+    // sections where it holds a current assignment.
+    const clubSectionIds = grantedReportSectionIds(resolved);
+    if (clubSectionIds.length > 0) {
+      return { access: 'club_sections', clubSectionIds };
+    }
+    throw new AppForbiddenException(ErrorCode.GUARD_PERMISSION_DENIED);
+  }
+
   const activeAssignmentId =
     resolved.authorization.active_assignment.assignment_id;
   const activeGrant = resolved.authorization.grants.club_assignments.find(
@@ -261,6 +272,32 @@ export function buildReportClubWhere(
   }
 
   return where;
+}
+
+/**
+ * Sections a periodic-report scope is limited to: `undefined` for territorial
+ * scopes (no section limit), the granted sections for a club role.
+ */
+export function periodicScopeSectionIds(
+  scope: ReportVisibilityScope,
+): number[] | undefined {
+  if (scope.access === 'club_section') return [scope.clubSectionId];
+  if (scope.access === 'club_sections') return scope.clubSectionIds;
+  return undefined;
+}
+
+/**
+ * `club_section_id` filter of a quarterly / annual report query: the optional
+ * requested section narrowed by the sections the scope allows. Asking for a
+ * section outside the allowed ones matches nothing.
+ */
+export function periodicReportSectionFilter(
+  allowed: number[] | undefined,
+  requested?: number,
+): number | { in: number[] } | undefined {
+  if (allowed === undefined) return requested;
+  if (requested === undefined) return { in: allowed };
+  return allowed.includes(requested) ? requested : { in: [] };
 }
 
 export function buildReportClubSectionWhere(
