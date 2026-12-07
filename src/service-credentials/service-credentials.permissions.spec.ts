@@ -9,6 +9,13 @@ const MIGRATION = readFileSync(
   ),
   'utf8',
 );
+const ASSISTANT_ADMIN_MIGRATION = readFileSync(
+  resolve(
+    ROOT,
+    'prisma/migrations/20261207130000_assistant_admin_service_credentials/migration.sql',
+  ),
+  'utf8',
+);
 const SEED = readFileSync(
   resolve(ROOT, 'prisma/seeds/role-permissions.seed.sql'),
   'utf8',
@@ -44,10 +51,26 @@ function grantedRoles(sql: string, permission: string): string[] {
 }
 
 describe('service credential permissions', () => {
-  it.each([
-    ['service_credentials:review', REVIEW_ROLES],
-    ['role_requirements:manage', ['admin', 'super-admin']],
-  ])(
+  it('service_credentials:review: the seed adds assistant-admin on top of the original migration', () => {
+    expect(grantedRoles(MIGRATION, 'service_credentials:review')).toEqual(
+      REVIEW_ROLES,
+    );
+    expect(grantedRoles(SEED, 'service_credentials:review')).toEqual(
+      [...REVIEW_ROLES, 'assistant-admin'].sort(),
+    );
+  });
+
+  it('assistant-admin gets service_credentials:review like admin (2026-12-07)', () => {
+    expect(ASSISTANT_ADMIN_MIGRATION).toMatch(
+      /r\.role_name = 'assistant-admin'/,
+    );
+    expect(ASSISTANT_ADMIN_MIGRATION).toMatch(
+      /p\.permission_name = 'service_credentials:review'/,
+    );
+    expect(ASSISTANT_ADMIN_MIGRATION).toContain('ON CONFLICT');
+  });
+
+  it.each([['role_requirements:manage', ['admin', 'super-admin']]])(
     '%s is granted to the same roles by migration and seed',
     (permission, roles) => {
       expect(grantedRoles(MIGRATION, permission)).toEqual(roles);
@@ -55,26 +78,32 @@ describe('service credential permissions', () => {
     },
   );
 
-  it('never reaches assistant-admin, union, division or club roles', () => {
+  it('never reaches union, division or club roles', () => {
+    const forbidden = [
+      'director-union',
+      'assistant-union',
+      'director-dia',
+      'assistant-dia',
+      'director',
+      'counselor',
+      'user',
+    ];
     for (const permission of [
       'service_credentials:review',
       'role_requirements:manage',
     ]) {
-      const roles = grantedRoles(MIGRATION, permission);
-      for (const forbidden of [
-        'assistant-admin',
-        'director-union',
-        'assistant-union',
-        'director-dia',
-        'assistant-dia',
-        'director',
-        'counselor',
-        'user',
-      ]) {
-        expect(roles).not.toContain(forbidden);
+      for (const sql of [MIGRATION, SEED]) {
+        const roles = grantedRoles(sql, permission);
+        for (const role of forbidden) {
+          expect(roles).not.toContain(role);
+        }
       }
     }
-    // The seed wildcards hand assistant-admin everything; the cleanup takes it back.
+    // role_requirements:manage stays admin-only, without assistant-admin.
+    expect(grantedRoles(SEED, 'role_requirements:manage')).not.toContain(
+      'assistant-admin',
+    );
+    // The seed wildcards hand these out broadly; the cleanup takes them back.
     expect(SEED).toMatch(
       /p\.permission_name = 'service_credentials:review'\s+AND NOT \(/,
     );

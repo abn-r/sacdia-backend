@@ -2295,7 +2295,7 @@ WHERE rp.permission_id = p.permission_id
   AND rp.role_id = r.role_id
   AND p.permission_name IN ('certifications:review', 'certifications:certify')
   AND NOT (
-    r.role_name IN ('director-lf', 'assistant-lf', 'admin', 'super-admin')
+    r.role_name IN ('director-lf', 'assistant-lf', 'admin', 'assistant-admin', 'super-admin')
     AND r.role_category = 'GLOBAL'
   );
 
@@ -2312,7 +2312,7 @@ SELECT
   true
 FROM roles r
 CROSS JOIN permissions p
-WHERE r.role_name IN ('director-lf', 'assistant-lf', 'admin', 'super-admin')
+WHERE r.role_name IN ('director-lf', 'assistant-lf', 'admin', 'assistant-admin', 'super-admin')
   AND r.role_category = 'GLOBAL'
   AND r.active = true
   AND p.active = true
@@ -3001,9 +3001,9 @@ ON CONFLICT (role_id, permission_id) DO NOTHING;
 -- ============================
 -- The counselor «constancia» review is scoped in the service (Local Field:
 -- clubs of its field; coordinators: their territory; pastors: districts they
--- are assigned to). Never club roles, union/division roles or assistant-admin,
--- even though the wildcard grants above hand it to assistant-admin: the
--- cleanup below takes it back. Migration 20261110130000_service_credentials_permissions.
+-- are assigned to). Never club roles or union/division roles. assistant-admin
+-- reviews like admin (migration 20261207130000_assistant_admin_service_credentials).
+-- Migration 20261110130000_service_credentials_permissions.
 DELETE FROM role_permissions rp
 USING permissions p, roles r
 WHERE rp.permission_id = p.permission_id
@@ -3014,7 +3014,7 @@ WHERE rp.permission_id = p.permission_id
       'director-lf', 'assistant-lf',
       'coordinator', 'zone-coordinator', 'general-coordinator',
       'pastor',
-      'admin', 'super-admin'
+      'admin', 'assistant-admin', 'super-admin'
     )
     AND r.role_category = 'GLOBAL'
   );
@@ -3027,7 +3027,7 @@ WHERE r.role_name IN (
     'director-lf', 'assistant-lf',
     'coordinator', 'zone-coordinator', 'general-coordinator',
     'pastor',
-    'admin', 'super-admin'
+    'admin', 'assistant-admin', 'super-admin'
   )
   AND r.role_category = 'GLOBAL'
   AND r.active = true
