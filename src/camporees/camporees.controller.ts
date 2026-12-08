@@ -78,7 +78,11 @@ export class CamporeesController {
   @ApiQuery({ name: 'limit', required: false, type: Number })
   @RequirePermissions('camporees:read')
   @AuthorizationResource({ type: 'active_assignment' })
-  @ApiResponse({ status: 200, description: 'Lista paginada de camporees' })
+  @ApiResponse({
+    status: 200,
+    description:
+      'Lista paginada de camporees. Cada fila incluye `phase` (calculada): preparation | registration_open | registration_closed | in_progress | finished',
+  })
   async findAll(
     @Request() req: any,
     @Query('active') active?: string,
@@ -117,7 +121,8 @@ export class CamporeesController {
   @AuthorizationResource({ type: 'active_assignment' })
   @ApiResponse({
     status: 200,
-    description: 'Lista paginada de camporees de unión',
+    description:
+      'Lista paginada de camporees de unión. Cada fila incluye `phase` (calculada): preparation | registration_open | registration_closed | in_progress | finished',
   })
   async findAllUnion(
     @Request() req: any,
@@ -148,7 +153,11 @@ export class CamporeesController {
   @ApiParam({ name: 'camporeeId', type: Number })
   @RequirePermissions('camporees:read')
   @AuthorizationResource({ type: 'union_camporee', idParam: 'camporeeId' })
-  @ApiResponse({ status: 200, description: 'Camporee de unión encontrado' })
+  @ApiResponse({
+    status: 200,
+    description:
+      'Camporee de unión encontrado. Incluye `phase` (calculada): preparation | registration_open | registration_closed | in_progress | finished',
+  })
   @ApiResponse({
     status: 404,
     description: 'Camporee de unión no encontrado',
@@ -775,7 +784,11 @@ export class CamporeesController {
   @ApiParam({ name: 'camporeeId', type: Number })
   @RequirePermissions('camporees:read')
   @AuthorizationResource({ type: 'camporee', idParam: 'camporeeId' })
-  @ApiResponse({ status: 200, description: 'Camporee encontrado' })
+  @ApiResponse({
+    status: 200,
+    description:
+      'Camporee encontrado. Incluye `phase` (calculada): preparation | registration_open | registration_closed | in_progress | finished',
+  })
   @ApiResponse({ status: 404, description: 'Camporee no encontrado' })
   async findOne(@Param('camporeeId', ParseIntPipe) camporeeId: number) {
     return this.camporeesService.findOne(camporeeId);

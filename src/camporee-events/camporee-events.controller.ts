@@ -186,7 +186,11 @@ export class CamporeeEventsController {
 
   @Post('union-camporees/:camporeeId/events')
   @RequirePermissions('camporee_events:create')
-  @AuthorizationResource({ type: 'union_camporee', idParam: 'camporeeId' })
+  @AuthorizationResource({
+    type: 'union_camporee',
+    idParam: 'camporeeId',
+    organizerOnly: true,
+  })
   @ApiOperation({ summary: 'Create custom event for a union camporee' })
   @ApiParam({ name: 'camporeeId', type: Number })
   async createUnionEvent(
@@ -205,7 +209,11 @@ export class CamporeeEventsController {
 
   @Post('union-camporees/:camporeeId/events/from-template/:templateId')
   @RequirePermissions('camporee_events:create')
-  @AuthorizationResource({ type: 'union_camporee', idParam: 'camporeeId' })
+  @AuthorizationResource({
+    type: 'union_camporee',
+    idParam: 'camporeeId',
+    organizerOnly: true,
+  })
   @ApiOperation({
     summary: 'Clone a template as an event for a union camporee',
   })

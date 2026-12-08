@@ -1,7 +1,11 @@
 import type { PrismaService } from '../../../../prisma/prisma.service';
 import { AppNotFoundException } from '../../../errors/app.exception';
 import { ErrorCode } from '../../../errors/error-codes';
-import { getRequestValue, getRequiredNumericValue } from '../request-values';
+import {
+  getRequestValue,
+  getRequiredNumericValue,
+  isWriteRequest,
+} from '../request-values';
 import type { PolicyContext, ResourcePolicy } from '../resource-policy';
 import type {
   CamporeeScopeLoader,
@@ -18,6 +22,7 @@ export class CamporeeEventPolicy implements ResourcePolicy<'camporee_event'> {
   ) {}
 
   async resolve({ request, resolved, resource }: PolicyContext) {
+    const write = isWriteRequest(request);
     const eventId = getRequiredNumericValue(
       getRequestValue(request, 'param', resource.idParam ?? 'eventId'),
       'Event ID not found in request',
@@ -39,6 +44,7 @@ export class CamporeeEventPolicy implements ResourcePolicy<'camporee_event'> {
       return this.territory.validateTerritoryScope(
         resolved,
         await this.loader.loadCamporeeScope(event.local_camporee_id),
+        write ? 'write' : 'read',
       );
     }
     // An event belongs to a local or a union camporee; neither id means the
@@ -48,9 +54,15 @@ export class CamporeeEventPolicy implements ResourcePolicy<'camporee_event'> {
         ErrorCode.CAMPOREE_UNION_CAMPOREE_NOT_FOUND,
       );
     }
-    return this.territory.validateUnionCamporeeScope(
-      resolved,
-      await this.loader.loadUnionCamporeeScope(event.union_camporee_id),
+    const unionScope = await this.loader.loadUnionCamporeeScope(
+      event.union_camporee_id,
     );
+    // Event config of a union camporee belongs to the organizer: a
+    // participating local field only reads it.
+    if (write) {
+      this.territory.assertUnionCamporeeOwnerScope(resolved, unionScope);
+      return true;
+    }
+    return this.territory.validateUnionCamporeeScope(resolved, unionScope);
   }
 }

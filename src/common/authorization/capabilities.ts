@@ -11,6 +11,7 @@ import {
 import type { ClubRoleName, GlobalRoleName } from './generated/role-names';
 import {
   ADMIN_SCOPE_ROLES,
+  CAMPOREE_TERRITORY_WRITE_ROLES,
   COORDINATOR_ROLES,
   DIVISION_ROLES,
   FIELD_ADMIN_ROLES,
@@ -311,6 +312,10 @@ export const CAPABILITY_DEFINITIONS: Record<
   'camporee_supplies.deliver': localFieldCamporeeReviewer,
   'camporee_supplies.plan': clubRoleIn(CLUB_BOARD),
   'camporee_supplies.review_payment': localFieldCamporeeReviewer,
+  // Role rule, not territory: admin / assistant-admin / super-admin write every
+  // camporee of their territory; union and division roles do not (they read
+  // local camporees). Same constant as TerritoryScopeValidator.
+  'camporees.manage_territory': globalRoleIn(CAMPOREE_TERRITORY_WRITE_ROLES),
   'catalogs.edit': globalRoleIn(ADMIN_SCOPE_ROLES),
   'catalogs.manage_protected': globalRoleIn(SUPER_ADMIN_ONLY),
   'certificates.review_imports': localFieldReviewer,

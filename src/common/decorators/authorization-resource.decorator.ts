@@ -101,6 +101,13 @@ export type AuthorizationResourceMetadata = {
    * holds `club_roles:read`); the handler must stay a plain read.
    */
   pastorDistrict?: boolean;
+  /**
+   * Opt-in, per route; honored for `union_camporee` only. Non-safe HTTP
+   * methods require the organizing union's hierarchy (owner scope): a
+   * participating local field keeps read access but cannot write organizer
+   * configuration (events, venues, staff, judges).
+   */
+  organizerOnly?: boolean;
   bind?: AuthorizationTenantBinding[];
 };
 

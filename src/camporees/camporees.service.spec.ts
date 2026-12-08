@@ -36,6 +36,7 @@ describe('CamporeesService', () => {
       if (typeof value !== 'string')
         throw new Error('Expected an IANA timezone');
     }),
+    resolve: jest.fn(() => 'registration_open'),
     resolveClubRegistrationDisposition: jest.fn(() => 'open'),
     isAfterDeadline: jest.fn((deadline: Date | null | undefined) =>
       deadline ? new Date() > deadline : false,
@@ -59,6 +60,7 @@ describe('CamporeesService', () => {
       count: jest.fn(),
     },
     camporee_members: {
+      groupBy: jest.fn().mockResolvedValue([]),
       findMany: jest.fn(),
       findFirst: jest.fn(),
       create: jest.fn(),
@@ -66,11 +68,13 @@ describe('CamporeesService', () => {
       count: jest.fn(),
     },
     camporee_payments: {
+      findMany: jest.fn().mockResolvedValue([]),
       findUnique: jest.fn(),
       create: jest.fn(),
       update: jest.fn(),
     },
     camporee_clubs: {
+      groupBy: jest.fn().mockResolvedValue([]),
       count: jest.fn(),
       findFirst: jest.fn(),
       create: jest.fn(),
@@ -1882,7 +1886,15 @@ describe('CamporeesService', () => {
         limit: 20,
       } as unknown as import('../common/dto/pagination.dto').PaginationDto);
 
-      expect(result.data).toEqual(mockCamporees);
+      expect(result.data).toEqual(
+        mockCamporees.map((row) => ({
+          ...row,
+          phase: 'registration_open',
+          enrolled_clubs_count: 0,
+          enrolled_people_count: 0,
+          pending_count: 0,
+        })),
+      );
       expect(result.meta.total).toBe(1);
       expect(mockPrismaService.local_camporees.findMany).toHaveBeenCalled();
     });
@@ -2056,7 +2068,7 @@ describe('CamporeesService', () => {
 
       const result = await service.findOne(1);
 
-      expect(result).toEqual(mockCamporee);
+      expect(result).toEqual({ ...mockCamporee, phase: 'registration_open' });
       expect(mockPrismaService.local_camporees.findUnique).toHaveBeenCalledWith(
         {
           where: { local_camporee_id: 1 },
@@ -2299,6 +2311,111 @@ describe('CamporeesService', () => {
         code: ErrorCode.CAMPOREE_LOCAL_FIELD_ACCESS_DENIED,
       });
       expect(mockPrismaService.local_camporees.create).not.toHaveBeenCalled();
+    });
+
+    describe('assertCanManageLocalField (territory write rule)', () => {
+      const authFor = (
+        roleName: string,
+        scope: { local_field?: number; union?: number; division?: number },
+      ): AuthorizationSnapshot => ({
+        grants: {
+          global_roles: [
+            {
+              role_name: roleName,
+              permissions: ['camporees:create'],
+              scope: {},
+            },
+          ],
+          club_assignments: [],
+        },
+        active_assignment: { assignment_id: null },
+        effective: {
+          permissions: ['camporees:create'],
+          scope: {
+            global: {
+              ...(scope.local_field
+                ? { local_field: { id: scope.local_field, name: 'LF' } }
+                : {}),
+              ...(scope.union ? { union: { id: scope.union, name: 'U' } } : {}),
+              ...(scope.division
+                ? { division: { id: scope.division, name: 'D' } }
+                : {}),
+            },
+            club: null,
+          },
+        },
+      });
+      const dto = {
+        name: 'Camporee',
+        start_date: '2026-07-10',
+        end_date: '2026-07-12',
+        local_field_id: 1,
+        includes_adventurers: true,
+        includes_pathfinders: true,
+        includes_master_guides: false,
+        local_camporee_place: 'Lugar',
+      };
+
+      beforeEach(() => {
+        mockPrismaService.ecclesiastical_years.findFirst.mockResolvedValue({
+          year_id: 1,
+        });
+        mockPrismaService.local_fields.findUnique.mockResolvedValue({
+          local_field_id: 1,
+          union_id: 2,
+          unions: { division_id: 3 },
+        });
+        mockPrismaService.local_camporees.create.mockResolvedValue({
+          local_camporee_id: 1,
+        });
+      });
+
+      it('lets the owning local field create', async () => {
+        await service.create(
+          dto,
+          'u',
+          authFor('director-lf', { local_field: 1 }),
+        );
+        expect(mockPrismaService.local_camporees.create).toHaveBeenCalled();
+      });
+
+      it('lets an unscoped global role (super-admin) create', async () => {
+        await service.create(dto, 'u', authFor('super-admin', {}));
+        expect(mockPrismaService.local_camporees.create).toHaveBeenCalled();
+      });
+
+      it.each([
+        ['admin with the same union', 'admin', { union: 2 }],
+        [
+          'assistant-admin with the same division',
+          'assistant-admin',
+          { division: 3 },
+        ],
+      ])('lets %s create', async (_label, role, scope) => {
+        await service.create(dto, 'u', authFor(role, scope));
+        expect(mockPrismaService.local_camporees.create).toHaveBeenCalled();
+      });
+
+      it('denies an admin whose union does not hold the local field', async () => {
+        await expect(
+          service.create(dto, 'u', authFor('admin', { union: 9 })),
+        ).rejects.toMatchObject({
+          code: ErrorCode.CAMPOREE_LOCAL_FIELD_ACCESS_DENIED,
+        });
+      });
+
+      it.each([
+        ['director-lf of another field', 'director-lf', { local_field: 9 }],
+        ['director-union of the same union', 'director-union', { union: 2 }],
+        ['director-dia of the same division', 'director-dia', { division: 3 }],
+      ])('denies %s', async (_label, role, scope) => {
+        await expect(
+          service.create(dto, 'u', authFor(role, scope)),
+        ).rejects.toMatchObject({
+          code: ErrorCode.CAMPOREE_LOCAL_FIELD_ACCESS_DENIED,
+        });
+        expect(mockPrismaService.local_camporees.create).not.toHaveBeenCalled();
+      });
     });
   });
 

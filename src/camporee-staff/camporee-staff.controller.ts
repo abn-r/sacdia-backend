@@ -106,7 +106,11 @@ export class CamporeeStaffController {
 
   @Post('union-camporees/:camporeeId/staff')
   @RequirePermissions('camporee_events:update')
-  @AuthorizationResource({ type: 'union_camporee', idParam: 'camporeeId' })
+  @AuthorizationResource({
+    type: 'union_camporee',
+    idParam: 'camporeeId',
+    organizerOnly: true,
+  })
   @ApiOperation({ summary: 'Add a staff member to a union camporee roster' })
   @ApiParam({ name: 'camporeeId', type: Number })
   async addUnionStaff(

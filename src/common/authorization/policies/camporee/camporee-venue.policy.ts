@@ -5,7 +5,11 @@ import {
 } from '../../../errors/app.exception';
 import { ErrorCode } from '../../../errors/error-codes';
 import type { InstitutionalHierarchyService } from '../../../services/institutional-hierarchy.service';
-import { getRequestValue, getRequiredNumericValue } from '../request-values';
+import {
+  getRequestValue,
+  getRequiredNumericValue,
+  isWriteRequest,
+} from '../request-values';
 import type { PolicyContext, ResourcePolicy } from '../resource-policy';
 import type {
   ResolvedTerritoryScope,
@@ -44,8 +48,19 @@ export class CamporeeVenuePolicy implements ResourcePolicy<'camporee_venue'> {
   async resolve({ request, resolved, resource }: PolicyContext) {
     const venueScope = await this.resolveCamporeeVenueScope(request, resource);
     if (venueScope.type === 'local_field') {
-      return this.territory.validateTerritoryScope(resolved, venueScope.scope);
+      return this.territory.validateTerritoryScope(
+        resolved,
+        venueScope.scope,
+        isWriteRequest(request) ? 'write' : 'read',
+      );
     } else {
+      if (isWriteRequest(request)) {
+        this.territory.assertUnionCamporeeOwnerScope(
+          resolved,
+          venueScope.scope,
+        );
+        return true;
+      }
       return this.territory.validateUnionCamporeeScope(
         resolved,
         venueScope.scope,

@@ -149,6 +149,7 @@ const ACTORS: Array<{
       'camporee_supplies.configure',
       'camporee_supplies.deliver',
       'camporee_supplies.review_payment',
+      'camporees.manage_territory',
       'catalogs.edit',
       'catalogs.manage_protected',
       'certificates.review_imports',
@@ -201,6 +202,7 @@ const ACTORS: Array<{
       'admin_panel.access',
       'annual_progress.configure_national',
       'app.clubless_surface',
+      'camporees.manage_territory',
       'catalogs.edit',
       'club_enrollments.validate',
       'club_members.annual_continuations',
@@ -241,6 +243,7 @@ const ACTORS: Array<{
       'annual_progress.configure_national',
       'app.clubless_surface',
       'camporee_orders.configure_offering',
+      'camporees.manage_territory',
       'catalogs.edit',
       'certificates.review_imports',
       'club_enrollments.validate',
@@ -528,7 +531,7 @@ describe('capabilities catalog', () => {
       ...CAPABILITY_KEYS,
     ]);
     expect([...CAPABILITY_KEYS]).toEqual(sorted([...CAPABILITY_KEYS]));
-    expect(CAPABILITY_KEYS).toHaveLength(64);
+    expect(CAPABILITY_KEYS).toHaveLength(65);
   });
 
   describe.each(ACTORS)(
@@ -567,6 +570,22 @@ describe('capabilities catalog', () => {
           CAPABILITY_DEFINITIONS[key](buildCapabilityContext(actor.fixture)),
         ]),
       );
+
+    it('camporees.manage_territory is true only for super-admin, admin and assistant-admin', () => {
+      const manage = byKey('camporees.manage_territory');
+      expect(manage['super-admin']).toBe(true);
+      expect(manage['admin without territory (unconfigured)']).toBe(true);
+      expect(manage['assistant-admin scoped to a local field']).toBe(true);
+      for (const name of [
+        'director-lf with a local field',
+        'director-union',
+        'director-dia',
+        'coordinator',
+        'active club director',
+      ]) {
+        expect(manage[name]).toBe(false);
+      }
+    });
 
     it('super-admin only enters where it is listed', () => {
       expect(byKey('folders.confirm_union')['super-admin']).toBe(false);

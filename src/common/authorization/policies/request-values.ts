@@ -28,6 +28,15 @@ export function getRequestValue(
   }
 }
 
+/**
+ * True unless the HTTP method is a safe one. Routes that read through POST
+ * must not rely on this (none do for camporee resources today).
+ */
+export function isWriteRequest(request: any): boolean {
+  const method = String(request?.method ?? 'GET').toUpperCase();
+  return method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS';
+}
+
 export function getRequiredNumericValue(
   value: unknown,
   _errorMessage: string,

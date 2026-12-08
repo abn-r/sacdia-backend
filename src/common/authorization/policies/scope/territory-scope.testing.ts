@@ -23,13 +23,40 @@ export const buildAuthorizationContext = (canAccess: boolean) =>
     canAccessHierarchyScope: jest.fn().mockReturnValue(canAccess),
   }) as any;
 
+/** Resolved profile holding one global role with the given territory ids. */
+export const buildResolvedWithRole = (
+  roleName: string,
+  scope: { local_field?: number; union?: number; division?: number } = {},
+): any => ({
+  authorization: {
+    active_assignment: { assignment_id: null },
+    grants: {
+      club_assignments: [],
+      global_roles: [{ role_name: roleName, permissions: [], scope: {} }],
+    },
+    effective: {
+      scope: {
+        global: {
+          ...(scope.local_field
+            ? { local_field: { id: scope.local_field } }
+            : {}),
+          ...(scope.union ? { union: { id: scope.union } } : {}),
+          ...(scope.division ? { division: { id: scope.division } } : {}),
+        },
+        club: null,
+      },
+    },
+  },
+});
+
 export const buildCtx = (
   resource: PolicyContext['resource'],
   request: any,
+  resolved: any = buildResolved(),
 ): PolicyContext => ({
   userId: 'user-1',
   request,
-  resolved: buildResolved(),
+  resolved,
   requirement: { permissions: ['x:y'], mode: 'all' },
   resource,
 });

@@ -148,7 +148,11 @@ export class CamporeeScoringController {
 
   @Post('union-camporees/:camporeeId/judges')
   @RequirePermissions('camporee_events:update')
-  @AuthorizationResource({ type: 'union_camporee', idParam: 'camporeeId' })
+  @AuthorizationResource({
+    type: 'union_camporee',
+    idParam: 'camporeeId',
+    organizerOnly: true,
+  })
   async addUnionJudge(
     @Param('camporeeId', ParseIntPipe) camporeeId: number,
     @Body() dto: AddCamporeeJudgeDto,
