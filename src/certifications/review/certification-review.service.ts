@@ -140,31 +140,55 @@ export class CertificationReviewService {
   // TRAY
   // ---------------------------------------------------------------------------
 
-  async getTray(
+  /**
+   * `where` of the review tray for one actor; null when the actor has no
+   * scope (the tray is empty). Shared by `getTray` and `countTray`.
+   */
+  private async buildTrayWhere(
     actor: CertificationReviewActor,
-    query: { status?: CertificationRequirementStatus } = {},
-  ): Promise<TrayItem[]> {
+    status?: CertificationRequirementStatus,
+  ): Promise<Prisma.certification_section_progressWhereInput | null> {
     if (!actor.globalAccess && actor.localFieldId == null) {
-      return [];
+      return null;
     }
 
-    const statuses = query.status ? [query.status] : [...REVIEWABLE_STATUSES];
+    const statuses = status ? [status] : [...REVIEWABLE_STATUSES];
 
     const localFieldId = actor.localFieldId as number;
     const effectiveAssignment = actor.globalAccess
       ? undefined
       : await this.memberScope.effectiveAssignmentForLocalField(localFieldId);
 
+    return {
+      status: { in: statuses },
+      active: true,
+      ...(effectiveAssignment
+        ? {
+            users: memberInLocalFieldWhere(localFieldId, effectiveAssignment),
+          }
+        : {}),
+    };
+  }
+
+  /** Requirements the actor sees in the default (SUBMITTED) tray. */
+  async countTray(actor: CertificationReviewActor): Promise<number> {
+    const where = await this.buildTrayWhere(actor);
+    return where
+      ? this.prisma.certification_section_progress.count({ where })
+      : 0;
+  }
+
+  async getTray(
+    actor: CertificationReviewActor,
+    query: { status?: CertificationRequirementStatus } = {},
+  ): Promise<TrayItem[]> {
+    const where = await this.buildTrayWhere(actor, query.status);
+    if (!where) {
+      return [];
+    }
+
     const rows = await this.prisma.certification_section_progress.findMany({
-      where: {
-        status: { in: statuses },
-        active: true,
-        ...(effectiveAssignment
-          ? {
-              users: memberInLocalFieldWhere(localFieldId, effectiveAssignment),
-            }
-          : {}),
-      },
+      where,
       include: TRAY_INCLUDE,
       orderBy: { submitted_at: 'asc' },
     });

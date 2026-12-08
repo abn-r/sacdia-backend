@@ -117,21 +117,17 @@ export class ValidationService {
       return results;
     }
 
-    const scope = await this.actorSectionScope.resolve(
+    const where = await this.buildPendingHonorsWhere(
       actorId,
-      VALIDATION_REVIEW_SCOPE,
+      filters?.club_section_id,
     );
-    if (isActorSectionScopeEmpty(scope)) {
+    if (!where) {
       // Not a reviewer anywhere: nobody else's pending items.
       return results;
     }
 
     results.honors = await this.prisma.users_honors.findMany({
-      where: {
-        validation_status: 'PENDING_REVIEW',
-        active: true,
-        ...this.pendingMemberWhere(scope, filters?.club_section_id),
-      },
+      where,
       include: {
         users: {
           select: {
@@ -152,6 +148,34 @@ export class ValidationService {
     });
 
     return results;
+  }
+
+  /**
+   * `where` of the pending honors list for one reviewer; null when the actor
+   * reviews nowhere. Shared by the list and `countPendingHonors`.
+   */
+  private async buildPendingHonorsWhere(
+    actorId: string,
+    clubSectionId?: number,
+  ): Promise<Prisma.users_honorsWhereInput | null> {
+    const scope = await this.actorSectionScope.resolve(
+      actorId,
+      VALIDATION_REVIEW_SCOPE,
+    );
+    if (isActorSectionScopeEmpty(scope)) {
+      return null;
+    }
+    return {
+      validation_status: 'PENDING_REVIEW',
+      active: true,
+      ...this.pendingMemberWhere(scope, clubSectionId),
+    };
+  }
+
+  /** Pending honors the actor sees in `GET /validation/pending`. */
+  async countPendingHonors(actorId: string): Promise<number> {
+    const where = await this.buildPendingHonorsWhere(actorId);
+    return where ? this.prisma.users_honors.count({ where }) : 0;
   }
 
   private pendingMemberWhere(

@@ -431,11 +431,15 @@ export class RequestsService {
     return result;
   }
 
-  async getTransferRequests(filters: {
+  /**
+   * `where` of the transfer list for one actor. Shared by the list and by
+   * `countPendingVisible` so a queue count can never drift from its list.
+   */
+  private async buildTransferListWhere(filters: {
     userId: string;
     status?: string;
     sectionId?: number;
-  }) {
+  }): Promise<Record<string, unknown>> {
     const where: Record<string, unknown> = {};
 
     if (filters?.status) {
@@ -475,6 +479,16 @@ export class RequestsService {
         ];
       }
     }
+
+    return where;
+  }
+
+  async getTransferRequests(filters: {
+    userId: string;
+    status?: string;
+    sectionId?: number;
+  }) {
+    const where = await this.buildTransferListWhere(filters);
 
     return this.prisma.club_transfer_requests.findMany({
       where,
@@ -1012,11 +1026,12 @@ export class RequestsService {
     return result;
   }
 
-  async getAssignmentRequests(filters: {
+  /** `where` of the assignment list for one actor (shared with the count). */
+  private async buildAssignmentListWhere(filters: {
     actorId: string;
     status?: string;
     sectionId?: number;
-  }) {
+  }): Promise<Prisma.role_assignment_requestsWhereInput> {
     const scope = await this.actorSectionScope.resolve(
       filters.actorId,
       REQUESTS_READ_SCOPE,
@@ -1034,12 +1049,43 @@ export class RequestsService {
           ],
         };
 
+    return {
+      ...visibility,
+      ...(filters.status ? { status: filters.status } : {}),
+      ...(filters.sectionId ? { club_section_id: filters.sectionId } : {}),
+    };
+  }
+
+  /**
+   * Pending transfers and role assignments the actor sees in the two lists
+   * (READ scope, same `where` as `getTransferRequests` /
+   * `getAssignmentRequests` with `status=pending`).
+   */
+  async countPendingVisible(
+    actorId: string,
+  ): Promise<{ transfers: number; role_assignments: number }> {
+    const [transferWhere, assignmentWhere] = await Promise.all([
+      this.buildTransferListWhere({ userId: actorId, status: 'pending' }),
+      this.buildAssignmentListWhere({ actorId, status: 'pending' }),
+    ]);
+    const [transfers, role_assignments] = await Promise.all([
+      this.prisma.club_transfer_requests.count({
+        where: transferWhere,
+      }),
+      this.prisma.role_assignment_requests.count({ where: assignmentWhere }),
+    ]);
+    return { transfers, role_assignments };
+  }
+
+  async getAssignmentRequests(filters: {
+    actorId: string;
+    status?: string;
+    sectionId?: number;
+  }) {
+    const where = await this.buildAssignmentListWhere(filters);
+
     return this.prisma.role_assignment_requests.findMany({
-      where: {
-        ...visibility,
-        ...(filters.status ? { status: filters.status } : {}),
-        ...(filters.sectionId ? { club_section_id: filters.sectionId } : {}),
-      },
+      where,
       include: {
         user: {
           select: {

@@ -79,6 +79,13 @@ const LIVE_REQUESTER_WHERE = {
   },
 } satisfies Prisma.club_role_assignmentsWhereInput;
 
+/** Pending, live requests: the base of every pending-membership query. */
+const PENDING_REQUESTS_WHERE = {
+  status: 'pending',
+  active: true,
+  ...LIVE_REQUESTER_WHERE,
+} satisfies Prisma.club_role_assignmentsWhereInput;
+
 export type PendingMembershipRequestNotificationInput = {
   userId: string;
   clubSectionId: number;
@@ -128,16 +135,144 @@ export class MembershipRequestsService {
     options: { verifyOnly?: boolean } = {},
   ) {
     const requests = await this.prisma.club_role_assignments.findMany({
-      where: {
-        club_section_id: clubSectionId,
-        status: 'pending',
-        active: true,
-        ...LIVE_REQUESTER_WHERE,
-      },
+      where: { club_section_id: clubSectionId, ...PENDING_REQUESTS_WHERE },
       include: PENDING_REQUEST_INCLUDE,
       orderBy: { created_at: 'asc' },
     });
     return this.presentPending(requests, viewerId, options);
+  }
+
+  /**
+   * Pending requests across the sections of `sectionWhere` (null = every
+   * section): what `listPending` returns for each section without
+   * `verifyOnly`, summed. Same base `where` as the list.
+   */
+  async countPendingInSections(
+    sectionWhere: Prisma.club_sectionsWhereInput | null,
+  ): Promise<number> {
+    return this.prisma.club_role_assignments.count({
+      where: {
+        ...PENDING_REQUESTS_WHERE,
+        ...(sectionWhere ? { club_sections: { is: sectionWhere } } : {}),
+      },
+    });
+  }
+
+  /**
+   * `countPendingInSections` broken down by section: the same `where`, grouped
+   * by `club_section_id`. Sections without pending requests are absent.
+   */
+  async countPendingBySection(
+    sectionWhere: Prisma.club_sectionsWhereInput | null,
+  ): Promise<Array<{ club_section_id: number; pending: number }>> {
+    const groups = await this.prisma.club_role_assignments.groupBy({
+      by: ['club_section_id'],
+      where: {
+        ...PENDING_REQUESTS_WHERE,
+        ...(sectionWhere ? { club_sections: { is: sectionWhere } } : {}),
+      },
+      _count: { _all: true },
+    });
+    return groups.flatMap((group) =>
+      group.club_section_id === null
+        ? []
+        : [
+            {
+              club_section_id: group.club_section_id,
+              pending: group._count._all,
+            },
+          ],
+    );
+  }
+
+  /**
+   * `countVerifyWorkAcrossSections` broken down by section: the same
+   * candidates and verify-work lookup, tallied per `club_section_id`.
+   */
+  async countVerifyWorkBySection(
+    clubSectionIds: number[],
+  ): Promise<Array<{ club_section_id: number; pending: number }>> {
+    if (clubSectionIds.length === 0) {
+      return [];
+    }
+    const candidates = await this.prisma.club_role_assignments.findMany({
+      where: {
+        club_section_id: { in: clubSectionIds },
+        ...PENDING_REQUESTS_WHERE,
+      },
+      select: { user_id: true, club_section_id: true },
+    });
+    const waitingSince = await this.consentGate.loadVerifyWorkSince(
+      this.prisma,
+      [...new Set(candidates.map((candidate) => candidate.user_id))],
+    );
+    const tally = new Map<number, number>();
+    for (const candidate of candidates) {
+      if (candidate.club_section_id === null) continue;
+      if (!waitingSince.has(candidate.user_id)) continue;
+      tally.set(
+        candidate.club_section_id,
+        (tally.get(candidate.club_section_id) ?? 0) + 1,
+      );
+    }
+    return [...tally].map(([club_section_id, pending]) => ({
+      club_section_id,
+      pending,
+    }));
+  }
+
+  /** Club and club type names of the given sections, for a picker label. */
+  async sectionNames(
+    clubSectionIds: number[],
+  ): Promise<
+    Map<number, { club_name: string | null; club_type_name: string | null }>
+  > {
+    if (clubSectionIds.length === 0) {
+      return new Map();
+    }
+    const rows = await this.prisma.club_sections.findMany({
+      where: { club_section_id: { in: clubSectionIds } },
+      select: {
+        club_section_id: true,
+        clubs: { select: { name: true } },
+        club_types: { select: { name: true } },
+      },
+    });
+    return new Map(
+      rows.map((row) => [
+        row.club_section_id,
+        {
+          club_name: row.clubs?.name ?? null,
+          club_type_name: row.club_types?.name ?? null,
+        },
+      ]),
+    );
+  }
+
+  /**
+   * Count-only variant of `listVerifyWorkAcrossSections`: the same candidate
+   * read and the same verify-work lookup, without presenting any row. Equals
+   * its `total` (pending REQUESTS, not distinct minors).
+   */
+  async countVerifyWorkAcrossSections(
+    clubSectionIds: number[],
+  ): Promise<number> {
+    if (clubSectionIds.length === 0) {
+      return 0;
+    }
+    const candidates = await this.prisma.club_role_assignments.findMany({
+      where: {
+        club_section_id: { in: clubSectionIds },
+        ...PENDING_REQUESTS_WHERE,
+      },
+      select: { user_id: true },
+    });
+    const waitingSince = await this.consentGate.loadVerifyWorkSince(
+      this.prisma,
+      [...new Set(candidates.map((candidate) => candidate.user_id))],
+    );
+    return candidates.filter((candidate) => waitingSince.has(candidate.user_id))
+      .length;
   }
 
   /**
@@ -175,9 +310,7 @@ export class MembershipRequestsService {
     const candidates = await this.prisma.club_role_assignments.findMany({
       where: {
         club_section_id: { in: clubSectionIds },
-        status: 'pending',
-        active: true,
-        ...LIVE_REQUESTER_WHERE,
+        ...PENDING_REQUESTS_WHERE,
       },
       select: {
         assignment_id: true,

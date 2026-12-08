@@ -70,6 +70,10 @@ function isRedisConfigured(): boolean {
       ? [MasterHonorsRecalculationProcessor]
       : []),
   ],
-  exports: [HonorsService, HonorValidationWorkflowService],
+  exports: [
+    HonorsService,
+    HonorValidationWorkflowService,
+    HonorInstructorProposalsService,
+  ],
 })
 export class HonorsModule {}

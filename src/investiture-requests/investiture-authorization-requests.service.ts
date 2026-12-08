@@ -900,6 +900,32 @@ export class InvestitureAuthorizationRequestService {
     );
   }
 
+  /**
+   * Number of PEOPLE awaiting a decision for one authorizer and year: the sum
+   * of `pending_count` over `listForAuthorizer` (same year and section scope;
+   * the extra list branches only add requests whose own PENDING people are
+   * counted here too). Counts rows; no request view is loaded. Throws
+   * `INVESTITURE_REQUEST_FORBIDDEN` when the actor authorizes no section.
+   */
+  async countPendingPeople(
+    authorization: AuthorizationSnapshot,
+    actorId: string,
+    ecclesiasticalYearId: number,
+  ): Promise<number> {
+    const sectionIds = isSuperAdminSnapshot(authorization)
+      ? null
+      : await this.authorizerSectionIds(authorization, actorId);
+    return this.prisma.investiture_authorization_people.count({
+      where: {
+        status: 'PENDING',
+        request: {
+          ecclesiastical_year_id: ecclesiasticalYearId,
+          ...(sectionIds ? { club_section_id: { in: [...sectionIds] } } : {}),
+        },
+      },
+    });
+  }
+
   async readForAuthorizer(
     authorization: AuthorizationSnapshot,
     actorId: string,

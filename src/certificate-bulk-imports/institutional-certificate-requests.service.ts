@@ -228,6 +228,17 @@ export class InstitutionalCertificateRequestsService {
     return this.toView(request, await this.blockers(request.completed_at));
   }
 
+  /**
+   * Requests awaiting review: what `listForReview` returns for
+   * `status=PENDING_REVIEW` with no other filter (`list` adds `active: true`).
+   */
+  async countPendingReview(reviewerId: string): Promise<number> {
+    await this.assertSuperAdmin(reviewerId);
+    return this.prisma.institutional_certificate_requests.count({
+      where: { status: 'PENDING_REVIEW', active: true },
+    });
+  }
+
   async listForReview(
     reviewerId: string,
     page = 1,
