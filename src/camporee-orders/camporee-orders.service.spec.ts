@@ -725,7 +725,7 @@ describe('CamporeeOrdersService', () => {
     ])('maps review view %s to statuses %j', async (view, statuses) => {
       prisma.camporee_orders.findMany.mockResolvedValue([]);
 
-      await service.reviewQueue(lfReviewer(), view as any);
+      await service.reviewQueue(lfReviewer(), view);
 
       const calls = prisma.camporee_orders.findMany.mock.calls;
       const last = calls[calls.length - 1][0];

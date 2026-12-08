@@ -11,7 +11,7 @@ describe.each([
   ['AuthorizeWithoutProofDto', AuthorizeWithoutProofDto],
 ])('%s reason', (_name, cls) => {
   const run = (reason: unknown) =>
-    validate(plainToInstance(cls, { reason }) as object);
+    validate(plainToInstance<object, object>(cls, { reason }));
 
   it('rejects 4 characters', async () => {
     expect(await run('abcd')).toHaveLength(1);
