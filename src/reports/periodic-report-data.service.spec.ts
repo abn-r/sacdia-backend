@@ -1,8 +1,13 @@
 import {
   PeriodicReportDataService,
   parseFreezeGraceDays,
+  resolveApplicableMonths,
+  sectionOwesPeriodicReport,
 } from './periodic-report-data.service';
-import { quarterPeriod } from './periodic-report-period';
+import {
+  ecclesiasticalYearPeriod,
+  quarterPeriod,
+} from './periodic-report-period';
 
 function build(overrides: Record<string, unknown> = {}) {
   const prisma: any = {
@@ -12,10 +17,19 @@ function build(overrides: Record<string, unknown> = {}) {
     activities: { count: jest.fn().mockResolvedValue(0) },
     monthly_reports: { findMany: jest.fn().mockResolvedValue([]) },
     camporee_clubs: { findMany: jest.fn().mockResolvedValue([]) },
+    club_sections: {
+      findUnique: jest.fn().mockResolvedValue({
+        club_section_id: 7,
+        club_type_id: 3,
+        main_club_id: 10,
+        active: true,
+        created_at: new Date('2020-01-01T00:00:00Z'),
+        club_types: { name: 'Conquistadores' },
+      }),
+    },
     ...overrides,
   };
   const finance: any = {
-    getClubSectionIds: jest.fn().mockResolvedValue([7, 8]),
     aggregate: jest.fn().mockResolvedValue({
       income: 0,
       expenses: 0,
@@ -41,35 +55,236 @@ function membersOnly(prisma: any) {
 describe('PeriodicReportDataService', () => {
   const q2 = quarterPeriod(2026, 2);
 
-  it('feeds EVERY figure the same section set (all sections of the club, active or not)', async () => {
+  it('feeds EVERY figure the same single section ([sectionId]), never the rest of the club', async () => {
     const { prisma, finance, service } = build();
     membersOnly(prisma);
 
-    await service.compute(10, q2);
+    await service.compute(7, q2);
 
-    expect(finance.getClubSectionIds).toHaveBeenCalledTimes(1);
-    expect(finance.getClubSectionIds).toHaveBeenCalledWith(10);
     // members + board
     for (const [args] of prisma.club_role_assignments.findMany.mock.calls) {
-      expect(args.where.club_section_id).toEqual({ in: [7, 8] });
+      expect(args.where.club_section_id).toEqual({ in: [7] });
     }
     expect(
       prisma.activities.count.mock.calls[0][0].where.club_section_id,
-    ).toEqual({ in: [7, 8] });
-    expect(finance.aggregate.mock.calls[0][0]).toEqual([7, 8]);
-    expect(
-      prisma.monthly_reports.findMany.mock.calls[0][0].where.club_enrollment,
-    ).toEqual({ club_section_id: { in: [7, 8] } });
+    ).toEqual({ in: [7] });
+    expect(finance.aggregate.mock.calls[0][0]).toEqual([7]);
+    for (const [args] of prisma.monthly_reports.findMany.mock.calls) {
+      expect(args.where.club_enrollment).toEqual({
+        club_section_id: { in: [7] },
+      });
+    }
     expect(
       prisma.camporee_clubs.findMany.mock.calls[0][0].where.club_section_id,
-    ).toEqual({ in: [7, 8] });
+    ).toEqual({ in: [7] });
+  });
+
+  it('describes the section: id, club type id and the club type name', async () => {
+    const { service } = build();
+
+    const data = await service.compute(7, q2);
+
+    expect(data.section).toEqual({
+      club_section_id: 7,
+      club_type_id: 3,
+      name: 'Conquistadores',
+    });
+  });
+
+  it('a missing section (or one without a club) answers 404', async () => {
+    const { prisma, service } = build();
+    prisma.club_sections.findUnique.mockResolvedValueOnce(null);
+    await expect(service.compute(99, q2)).rejects.toMatchObject({
+      code: 'CLUB_SECTION_NOT_FOUND',
+    });
+    prisma.club_sections.findUnique.mockResolvedValueOnce({
+      club_section_id: 7,
+      club_type_id: 3,
+      main_club_id: null,
+      active: true,
+      created_at: null,
+      club_types: { name: 'X' },
+    });
+    await expect(service.compute(7, q2)).rejects.toMatchObject({
+      code: 'CLUB_SECTION_NOT_FOUND',
+    });
+  });
+
+  describe('opening balance', () => {
+    it('is the closing balance minus the net of the period', async () => {
+      const { finance, service } = build();
+      finance.aggregate.mockResolvedValue({
+        income: 900,
+        expenses: 400,
+        net: 500,
+        movements: 6,
+        balance: 4200,
+      });
+
+      const data = await service.compute(7, q2);
+
+      expect(data.openingBalance).toBe(3700);
+    });
+
+    it('equals the closing balance when the section had no movements before', async () => {
+      const { finance, service } = build();
+      finance.aggregate.mockResolvedValue({
+        income: 300,
+        expenses: 100,
+        net: 200,
+        movements: 2,
+        balance: 200,
+      });
+
+      expect((await service.compute(7, q2)).openingBalance).toBe(0);
+    });
+
+    it('can be negative (a section that started in debt)', async () => {
+      const { finance, service } = build();
+      finance.aggregate.mockResolvedValue({
+        income: 0,
+        expenses: 50,
+        net: -50,
+        movements: 1,
+        balance: -80,
+      });
+
+      expect((await service.compute(7, q2)).openingBalance).toBe(-30);
+    });
+  });
+
+  describe('months_applicable', () => {
+    const sectionCreated = (iso: string, active = true) => ({
+      club_sections: {
+        findUnique: jest.fn().mockResolvedValue({
+          club_section_id: 7,
+          club_type_id: 3,
+          main_club_id: 10,
+          active,
+          created_at: new Date(iso),
+          club_types: { name: 'Guías Mayores' },
+        }),
+      },
+    });
+
+    it('every month applies to a section that existed before the period', async () => {
+      const { service } = build();
+      expect((await service.compute(7, q2)).monthsApplicable).toEqual(
+        q2.months,
+      );
+    });
+
+    it('a section enabled mid-quarter owes its month and the later ones, not the earlier', async () => {
+      // 5 May at midday: May and June apply, April does not.
+      const { service } = build(sectionCreated('2026-05-05T18:00:00Z'));
+      expect((await service.compute(7, q2)).monthsApplicable).toEqual([
+        { year: 2026, month: 5 },
+        { year: 2026, month: 6 },
+      ]);
+    });
+
+    it('a section enabled on 3 September applies only from September (Guías Mayores case)', async () => {
+      const q3 = quarterPeriod(2026, 3);
+      const { service } = build(sectionCreated('2026-09-03T15:00:00Z'));
+      expect((await service.compute(7, q3)).monthsApplicable).toEqual([
+        { year: 2026, month: 9 },
+      ]);
+    });
+
+    it('uses the Mexico City month: 01:00Z on the 1st is still the previous month there', async () => {
+      // 2026-07-01T01:00Z is 2026-06-30 19:00 in Mexico City: June applies.
+      const { service } = build(sectionCreated('2026-07-01T01:00:00Z'));
+      expect((await service.compute(7, q2)).monthsApplicable).toEqual([
+        { year: 2026, month: 6 },
+      ]);
+    });
+
+    it('a monthly report in a month wins over the creation date (any status)', async () => {
+      const { prisma, service } = build(sectionCreated('2026-06-10T00:00:00Z'));
+      prisma.monthly_reports.findMany.mockImplementation(async (args: any) =>
+        args.where.status === 'submitted' ? [] : [{ year: 2026, month: 4 }],
+      );
+
+      expect((await service.compute(7, q2)).monthsApplicable).toEqual([
+        { year: 2026, month: 4 },
+        { year: 2026, month: 6 },
+      ]);
+      // The probe covers every status: it does not filter by status.
+      const probe = prisma.monthly_reports.findMany.mock.calls.find(
+        ([args]: any[]) => args.where.status === undefined,
+      );
+      expect(probe).toBeDefined();
+    });
+
+    it('an annual period spans the ecclesiastical year months', async () => {
+      const year = ecclesiasticalYearPeriod({
+        start_date: new Date('2025-10-01T00:00:00Z'),
+        end_date: new Date('2026-09-30T00:00:00Z'),
+      });
+      const { service } = build(sectionCreated('2026-03-15T00:00:00Z'));
+
+      const months = (await service.compute(7, year)).monthsApplicable;
+
+      expect(months[0]).toEqual({ year: 2026, month: 3 });
+      expect(months).toHaveLength(7);
+    });
+
+    it('resolveApplicableMonths without a creation date applies every month', () => {
+      expect(resolveApplicableMonths(q2.months, new Set(), null)).toEqual(
+        q2.months,
+      );
+    });
+  });
+
+  describe('sectionOwesPeriodicReport (the cron rule)', () => {
+    const created = new Date('2020-01-01T00:00:00Z');
+
+    it('active with an applicable month: yes', () => {
+      expect(
+        sectionOwesPeriodicReport(
+          { active: true, created_at: created },
+          q2.months,
+          new Set(),
+        ),
+      ).toBe(true);
+    });
+
+    it('no applicable month: no, even with an active section', () => {
+      expect(
+        sectionOwesPeriodicReport(
+          { active: true, created_at: new Date('2026-08-01T00:00:00Z') },
+          q2.months,
+          new Set(),
+        ),
+      ).toBe(false);
+    });
+
+    it('inactive without monthly reports in the period: no', () => {
+      expect(
+        sectionOwesPeriodicReport(
+          { active: false, created_at: created },
+          q2.months,
+          new Set(),
+        ),
+      ).toBe(false);
+    });
+
+    it('inactive but with monthly reports in the period: yes', () => {
+      expect(
+        sectionOwesPeriodicReport(
+          { active: false, created_at: created },
+          q2.months,
+          new Set(['2026-5']),
+        ),
+      ).toBe(true);
+    });
   });
 
   it('uses half-open ranges so the last day of the period counts', async () => {
     const { prisma, service } = build();
     membersOnly(prisma);
 
-    await service.compute(10, q2);
+    await service.compute(7, q2);
 
     const members =
       prisma.club_role_assignments.findMany.mock.calls[0][0].where;
@@ -95,7 +310,7 @@ describe('PeriodicReportDataService', () => {
   it('the board of the period does not require an active assignment', async () => {
     const { prisma, service } = build();
 
-    await service.compute(10, q2);
+    await service.compute(7, q2);
 
     const boardWhere = prisma.club_role_assignments.findMany.mock.calls.find(
       ([args]: any[]) => args.where.roles,
@@ -128,7 +343,7 @@ describe('PeriodicReportDataService', () => {
           : [],
     );
 
-    const data = await service.compute(10, q2);
+    const data = await service.compute(7, q2);
 
     expect(data.directiva.map((m) => `${m.role}:${m.user_id}`)).toEqual([
       'director:u1',
@@ -140,7 +355,7 @@ describe('PeriodicReportDataService', () => {
   it('asks only for SUBMITTED monthly reports of the months of the period', async () => {
     const { prisma, service } = build();
 
-    await service.compute(10, q2);
+    await service.compute(7, q2);
 
     const where = prisma.monthly_reports.findMany.mock.calls[0][0].where;
     expect(where.status).toBe('submitted');
@@ -153,7 +368,7 @@ describe('PeriodicReportDataService', () => {
 
   it('aggregates what the monthly reports return and null-fills when there are none', async () => {
     const { prisma, service } = build();
-    expect((await service.compute(10, q2)).monthly.baptized).toBeNull();
+    expect((await service.compute(7, q2)).monthly.baptized).toBeNull();
 
     prisma.monthly_reports.findMany.mockResolvedValue([
       {
@@ -173,7 +388,7 @@ describe('PeriodicReportDataService', () => {
         },
       },
     ]);
-    const data = await service.compute(10, q2);
+    const data = await service.compute(7, q2);
     expect(data.monthly).toMatchObject({
       months_submitted: 1,
       planning_meetings: 2,
@@ -191,7 +406,7 @@ describe('PeriodicReportDataService', () => {
       { camporee_id: null, union_camporee_id: 1 }, // union id 1 is not local id 1
     ]);
 
-    const data = await service.compute(10, q2);
+    const data = await service.compute(7, q2);
 
     expect(data.camporeesAttended).toBe(2);
     const where = prisma.camporee_clubs.findMany.mock.calls[0][0].where;
@@ -210,23 +425,10 @@ describe('PeriodicReportDataService', () => {
     ]);
   });
 
-  it('a club without sections yields zeros and nulls without touching the database', async () => {
-    const { prisma, finance, service } = build();
-    finance.getClubSectionIds.mockResolvedValue([]);
-
-    const data = await service.compute(10, q2);
-
-    expect(data.memberCount).toBe(0);
-    expect(data.camporeesAttended).toBe(0);
-    expect(data.monthly.months_submitted).toBe(0);
-    expect(prisma.club_role_assignments.findMany).not.toHaveBeenCalled();
-    expect(prisma.monthly_reports.findMany).not.toHaveBeenCalled();
-  });
-
   it('finance covers the first to the last month of the period', async () => {
     const { finance, service } = build();
-    await service.compute(10, q2);
-    expect(finance.aggregate).toHaveBeenCalledWith([7, 8], {
+    await service.compute(7, q2);
+    expect(finance.aggregate).toHaveBeenCalledWith([7], {
       from: { year: 2026, month: 4 },
       to: { year: 2026, month: 6 },
     });

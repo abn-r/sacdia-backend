@@ -3,11 +3,15 @@ import { INT4_MAX } from '../../common/constants/int4.constants';
 import { ApiProperty } from '@nestjs/swagger';
 
 export class GenerateQuarterlyReportDto {
-  @ApiProperty({ description: 'ID del club', example: 12, minimum: 1 })
+  @ApiProperty({
+    description: 'ID de la sección del club',
+    example: 12,
+    minimum: 1,
+  })
   @IsInt()
   @Min(1)
   @Max(INT4_MAX)
-  club_id!: number;
+  club_section_id!: number;
 
   @ApiProperty({
     description: 'Año calendario del trimestre',

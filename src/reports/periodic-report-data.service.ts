@@ -11,7 +11,14 @@ import {
   aggregateMonthlyData,
   type PeriodicMonthlyAggregate,
 } from './periodic-monthly-data';
-import type { ReportPeriod } from './periodic-report-period';
+import {
+  PERIODIC_REPORTS_TIMEZONE,
+  type ReportPeriod,
+  type YearMonth,
+} from './periodic-report-period';
+import { calendarDateIn } from '../common/age/age.util';
+import { AppNotFoundException } from '../common/errors/app.exception';
+import { ErrorCode } from '../common/errors/error-codes';
 
 export const FREEZE_GRACE_CONFIG_KEY = 'reports.periodic_freeze_grace_days';
 export const DEFAULT_FREEZE_GRACE_DAYS = 15;
@@ -37,8 +44,75 @@ export interface PeriodicHonorRow {
   };
 }
 
+/** The section a periodic report belongs to (embedded in `computed_data.section`). */
+export interface PeriodicSectionInfo {
+  club_section_id: number;
+  club_type_id: number;
+  /** `club_types.name`. */
+  name: string;
+}
+
+/** Section row the periodic reports need: identity, owner club and start. */
+export interface PeriodicSectionRow extends PeriodicSectionInfo {
+  /** Derived column of the report rows (`club_sections.main_club_id`). */
+  club_id: number;
+  active: boolean;
+  created_at: Date | null;
+}
+
+/**
+ * Months of the period that apply to a section: the section has a monthly
+ * report in the month (any status), or the month is not before the month the
+ * section was created (civil month in the project time zone). A report in the
+ * month always wins. Mirrors `monthly-band.ts` in sacdia-admin.
+ */
+export function resolveApplicableMonths(
+  months: YearMonth[],
+  reportedMonths: ReadonlySet<string>,
+  sectionCreatedAt: Date | null,
+): YearMonth[] {
+  const created = sectionCreatedAt
+    ? calendarDateIn(PERIODIC_REPORTS_TIMEZONE, sectionCreatedAt)
+    : null;
+  const createdKey = created
+    ? created.getUTCFullYear() * 12 + created.getUTCMonth()
+    : null;
+  return months.filter(({ year, month }) => {
+    if (reportedMonths.has(`${year}-${month}`)) return true;
+    return createdKey === null || year * 12 + (month - 1) >= createdKey;
+  });
+}
+
+/**
+ * Whether a section gets a quarterly / annual report for a period: it has at
+ * least one applicable month in the period AND it is active or has monthly
+ * reports (any status) in the period, so a section disabled today keeps the
+ * reports of the periods it worked.
+ */
+export function sectionOwesPeriodicReport(
+  section: { active: boolean; created_at: Date | null },
+  months: YearMonth[],
+  reportedMonths: ReadonlySet<string>,
+): boolean {
+  if (
+    resolveApplicableMonths(months, reportedMonths, section.created_at)
+      .length === 0
+  ) {
+    return false;
+  }
+  return (
+    section.active ||
+    months.some(({ year, month }) => reportedMonths.has(`${year}-${month}`))
+  );
+}
+
 /** The figures both periodic reports share, computed over one period. */
 export interface PeriodicBaseData {
+  section: PeriodicSectionInfo;
+  /** Months of the period that apply to the section. */
+  monthsApplicable: YearMonth[];
+  /** Cash on hand at the start of the period (closing balance minus period net). */
+  openingBalance: number;
   sectionIds: number[];
   memberCount: number;
   directiva: PeriodBoardMember[];
@@ -46,14 +120,14 @@ export interface PeriodicBaseData {
   activitiesTotal: number;
   finance: FinanceTotals;
   monthly: PeriodicMonthlyAggregate;
-  /** Distinct camporees the club's sections were registered in. */
+  /** Distinct camporees the section was registered in. */
   camporeesAttended: number;
 }
 
 /**
- * Computes the figures of quarterly and annual reports. One section set (all
- * sections of the club, active or not, as `FinanceAggregationService`) feeds
- * every figure, and every range is half-open.
+ * Computes the figures of quarterly and annual reports. A report belongs to
+ * ONE club section: that section (`[sectionId]`) feeds every figure, and every
+ * range is half-open.
  */
 @Injectable()
 export class PeriodicReportDataService {
@@ -70,35 +144,83 @@ export class PeriodicReportDataService {
     return parseFreezeGraceDays(config?.config_value);
   }
 
-  getSectionIds(clubId: number): Promise<number[]> {
-    return this.financeAggregation.getClubSectionIds(clubId);
+  /**
+   * The section row a report needs. 404 when it does not exist or has no club
+   * (`main_club_id` is nullable in the schema; a report needs its club).
+   */
+  async getSection(
+    sectionId: number,
+    notFoundCode: ErrorCode = ErrorCode.CLUB_SECTION_NOT_FOUND,
+  ): Promise<PeriodicSectionRow> {
+    const section = await this.prisma.club_sections.findUnique({
+      where: { club_section_id: sectionId },
+      select: {
+        club_section_id: true,
+        club_type_id: true,
+        main_club_id: true,
+        active: true,
+        created_at: true,
+        club_types: { select: { name: true } },
+      },
+    });
+    if (!section || section.main_club_id === null) {
+      throw new AppNotFoundException(notFoundCode);
+    }
+    return {
+      club_section_id: section.club_section_id,
+      club_type_id: section.club_type_id,
+      name: section.club_types?.name ?? '',
+      club_id: section.main_club_id,
+      active: section.active,
+      created_at: section.created_at,
+    };
   }
 
   async compute(
-    clubId: number,
+    sectionId: number,
     period: ReportPeriod,
   ): Promise<PeriodicBaseData> {
-    const sectionIds = await this.getSectionIds(clubId);
+    const section = await this.getSection(sectionId);
+    const sectionIds = [sectionId];
     const range = {
       startDate: period.startDate,
       endExclusiveDate: period.endExclusiveDate,
     };
 
     const memberIds = await findPeriodMemberIds(this.prisma, sectionIds, range);
-    const [directiva, honors, activitiesTotal, finance, monthly, camporees] =
-      await Promise.all([
-        findPeriodBoard(this.prisma, sectionIds, range),
-        this.getHonors(memberIds, period),
-        this.countActivities(sectionIds, period),
-        this.financeAggregation.aggregate(sectionIds, {
-          from: period.months[0],
-          to: period.months[period.months.length - 1],
-        }),
-        this.getMonthlyData(sectionIds, period),
-        this.countCamporees(sectionIds, period),
-      ]);
+    const [
+      directiva,
+      honors,
+      activitiesTotal,
+      finance,
+      monthly,
+      camporees,
+      reportedMonths,
+    ] = await Promise.all([
+      findPeriodBoard(this.prisma, sectionIds, range),
+      this.getHonors(memberIds, period),
+      this.countActivities(sectionIds, period),
+      this.financeAggregation.aggregate(sectionIds, {
+        from: period.months[0],
+        to: period.months[period.months.length - 1],
+      }),
+      this.getMonthlyData(sectionIds, period),
+      this.countCamporees(sectionIds, period),
+      this.getReportedMonthKeys(sectionIds, period),
+    ]);
 
     return {
+      section: {
+        club_section_id: section.club_section_id,
+        club_type_id: section.club_type_id,
+        name: section.name,
+      },
+      monthsApplicable: resolveApplicableMonths(
+        period.months,
+        reportedMonths,
+        section.created_at,
+      ),
+      openingBalance: finance.balance - finance.net,
       sectionIds,
       memberCount: memberIds.length,
       directiva,
@@ -108,6 +230,53 @@ export class PeriodicReportDataService {
       monthly,
       camporeesAttended: camporees,
     };
+  }
+
+  /**
+   * `year-month` keys of the period's months in which the sections have a
+   * monthly report of ANY status (the section existed and was expected to
+   * report, whatever came of it).
+   */
+  async getReportedMonthKeys(
+    sectionIds: number[],
+    period: ReportPeriod,
+  ): Promise<Set<string>> {
+    if (sectionIds.length === 0) return new Set();
+    const reports = await this.prisma.monthly_reports.findMany({
+      where: {
+        club_enrollment: { club_section_id: { in: sectionIds } },
+        OR: period.months.map(({ year, month }) => ({ year, month })),
+      },
+      select: { year: true, month: true },
+    });
+    return new Set(reports.map((r) => `${r.year}-${r.month}`));
+  }
+
+  /**
+   * `year-month` keys of the period's months with a monthly report (any
+   * status), per section, for every section at once (crons, compliance and the
+   * regeneration script).
+   */
+  async getReportedMonthKeysBySection(
+    period: ReportPeriod,
+  ): Promise<Map<number, Set<string>>> {
+    const reports = await this.prisma.monthly_reports.findMany({
+      where: { OR: period.months.map(({ year, month }) => ({ year, month })) },
+      select: {
+        year: true,
+        month: true,
+        club_enrollment: { select: { club_section_id: true } },
+      },
+    });
+    const bySection = new Map<number, Set<string>>();
+    for (const report of reports) {
+      const sectionId = report.club_enrollment?.club_section_id;
+      if (sectionId == null) continue;
+      const keys = bySection.get(sectionId) ?? new Set<string>();
+      keys.add(`${report.year}-${report.month}`);
+      bySection.set(sectionId, keys);
+    }
+    return bySection;
   }
 
   private async getHonors(
@@ -147,7 +316,7 @@ export class PeriodicReportDataService {
     });
   }
 
-  /** Submitted monthly reports of the club's sections for the months of the period. */
+  /** Submitted monthly reports of the section for the months of the period. */
   private async getMonthlyData(
     sectionIds: number[],
     period: ReportPeriod,
@@ -183,7 +352,7 @@ export class PeriodicReportDataService {
 
   /**
    * Distinct months of the period with at least one monthly report that is not
-   * a draft (generated or submitted) in the club's sections.
+   * a draft (generated or submitted) in the section.
    */
   async countReportedMonths(
     sectionIds: number[],
@@ -203,7 +372,7 @@ export class PeriodicReportDataService {
 
   /**
    * Distinct local + union camporees (active) whose start date falls inside
-   * the period and in which one of the club's sections holds an active
+   * the period and in which the section holds an active
    * registration (`registered` or `approved`; rejected and cancelled do not
    * count).
    */

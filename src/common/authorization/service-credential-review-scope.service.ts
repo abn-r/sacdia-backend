@@ -39,7 +39,11 @@ export class ServiceCredentialReviewScopeService extends ReviewerScopeService {
       actorId,
       SERVICE_CREDENTIAL_PERMISSION,
       {
-        everywhere: [GlobalRole.SUPER_ADMIN, GlobalRole.ADMIN],
+        everywhere: [
+          GlobalRole.SUPER_ADMIN,
+          GlobalRole.ADMIN,
+          GlobalRole.ASSISTANT_ADMIN,
+        ],
       },
     );
   }

@@ -104,6 +104,13 @@ describe.each(KINDS)('$name reports: actor visibility', (kind) => {
         findUnique: jest.fn().mockResolvedValue({ club_id: 10, active: true }),
         findFirst: jest.fn().mockResolvedValue({ club_id: 10 }),
       },
+      club_sections: {
+        findUnique: jest.fn().mockResolvedValue({
+          club_section_id: 7,
+          active: true,
+          main_club_id: 10,
+        }),
+      },
     };
     const auth = {
       resolveUserAuthorization: jest.fn().mockResolvedValue(profile),
@@ -138,13 +145,13 @@ describe.each(KINDS)('$name reports: actor visibility', (kind) => {
         expect(prisma[kind.model].findFirst).not.toHaveBeenCalled();
       });
 
-      it('generate (club) is 403 before the club is looked up', async () => {
+      it('generate (section) is 403 before the section is looked up', async () => {
         const { service, prisma } = setup(coordinatorProfile(role), true);
 
         await expect(
-          service.assertClubVisibleToActor('coord-user', 10),
+          service.assertSectionVisibleToActor('coord-user', 7),
         ).rejects.toMatchObject(forbidden);
-        expect(prisma.clubs.findUnique).not.toHaveBeenCalled();
+        expect(prisma.club_sections.findUnique).not.toHaveBeenCalled();
       });
 
       it('club routes (clubs/:clubId/...) apply the same deny', async () => {
@@ -165,11 +172,12 @@ describe.each(KINDS)('$name reports: actor visibility', (kind) => {
     ).resolves.toBeUndefined();
     await expect(
       service.assertPeriodicReportsAccess('coord-user'),
-    ).resolves.toBeUndefined();
+    ).resolves.toEqual([22]);
     expect(prisma[kind.model].findFirst).toHaveBeenCalledWith({
       where: {
         [kind.idField]: 5,
-        club: { club_sections: { some: { club_section_id: 22 } } },
+        club_section_id: { in: [22] },
+        club: { club_sections: { some: { club_section_id: { in: [22] } } } },
       },
       select: { [kind.idField]: true },
     });
@@ -345,10 +353,61 @@ describe.each([
     await controller.listForClub(10, req);
 
     expect(svc.assertPeriodicReportsAccess).toHaveBeenCalledTimes(3);
-    expect(svc.assertPeriodicReportsAccess).toHaveBeenCalledWith('actor');
-    expect(svc.assertReportBelongsToClub).toHaveBeenCalledWith(10, 5);
+    expect(svc.assertPeriodicReportsAccess).toHaveBeenCalledWith('actor', {
+      pastorDistrictGrant: false,
+    });
+    expect(svc.assertReportBelongsToClub).toHaveBeenCalledWith(
+      10,
+      5,
+      undefined,
+    );
     expect(svc.getReport).not.toHaveBeenCalled();
     expect(pdfSvc.generatePdf).not.toHaveBeenCalled();
+  });
+
+  it('club routes hand the section limit of a club role to the lookups and the list', async () => {
+    const svc = service();
+    svc.assertPeriodicReportsAccess.mockResolvedValue([7, 9]);
+    svc.assertReportBelongsToClub.mockResolvedValue(undefined);
+    svc.getReport.mockResolvedValue({});
+    const controller = new Controller(svc as any, pdf() as any);
+
+    await controller.getForClub(10, 5, req);
+    await controller.listForClub(10, req);
+
+    expect(svc.assertReportBelongsToClub).toHaveBeenCalledWith(10, 5, [7, 9]);
+    expect(svc.listForClub).toHaveBeenCalledWith(
+      10,
+      expect.objectContaining({ sectionLimit: [7, 9] }),
+    );
+  });
+
+  it('the district pastor grant lifts the section limit', async () => {
+    const svc = service();
+    const controller = new Controller(svc as any, pdf() as any);
+
+    await controller.listForClub(10, { ...req, pastorDistrictGrant: true });
+
+    expect(svc.assertPeriodicReportsAccess).toHaveBeenCalledWith('actor', {
+      pastorDistrictGrant: true,
+    });
+  });
+
+  it('a club role asking for the PDF of another section of its club gets the 404 and no PDF', async () => {
+    const svc = service();
+    svc.assertPeriodicReportsAccess.mockResolvedValue([7]);
+    const pdfSvc = pdf();
+    const controller = new Controller(svc as any, pdfSvc as any);
+    const res = { set: jest.fn(), end: jest.fn() };
+
+    await expect(
+      controller.downloadPdfUser(10, 5, req, res as any),
+    ).rejects.toMatchObject({ code: 'NF' });
+
+    expect(svc.assertReportBelongsToClub).toHaveBeenCalledWith(10, 5, [7]);
+    expect(svc.refreshDraft).not.toHaveBeenCalled();
+    expect(pdfSvc.generatePdf).not.toHaveBeenCalled();
+    expect(res.end).not.toHaveBeenCalled();
   });
 
   it('a coordinator is stopped on the club routes before anything else runs', async () => {

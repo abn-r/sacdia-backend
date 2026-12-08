@@ -82,6 +82,9 @@ export class AnnualReportsPdfService {
             districts: { select: { name: true } },
           },
         },
+        club_section: {
+          select: { club_types: { select: { name: true } } },
+        },
         ecclesiastical_year: true,
       },
     });
@@ -109,6 +112,10 @@ export class AnnualReportsPdfService {
     const churchName = (club?.churches?.name as string) ?? 'N/A';
     const districtName = (club?.districts?.name as string) ?? 'N/A';
     const clubName = (club?.name as string) ?? 'N/A';
+    const sectionName =
+      (reportData.club_section?.club_types?.name as string | undefined) ??
+      computed.section?.name ??
+      'N/A';
     const yearLabel = computed.year_label
       ? collapseYearLabel(computed.year_label)
       : String(
@@ -126,7 +133,7 @@ export class AnnualReportsPdfService {
         right: PAGE_MARGIN,
       },
       info: {
-        Title: `${t('header.title')} - ${clubName} - ${yearLabel}`,
+        Title: `${t('header.title')} - ${clubName} - ${sectionName} - ${yearLabel}`,
         Author: 'SACDIA',
         Subject: t('header.title'),
       },
@@ -141,7 +148,15 @@ export class AnnualReportsPdfService {
     });
 
     // ── Header ──
-    this.drawHeader(doc, clubName, districtName, churchName, yearLabel, t);
+    this.drawHeader(
+      doc,
+      clubName,
+      sectionName,
+      districtName,
+      churchName,
+      yearLabel,
+      t,
+    );
 
     // ── Section 1: Annual Summary ──
     this.drawSectionTitle(doc, t('section_titles.summary'));
@@ -182,13 +197,10 @@ export class AnnualReportsPdfService {
         ecclesiastical_year: {
           select: { start_date: true, end_date: true },
         },
-        club: {
-          select: {
-            name: true,
-            club_sections: {
-              select: { club_types: { select: { name: true } } },
-            },
-          },
+        club: { select: { name: true } },
+        // One report per section: the type of ITS section, not every type of the club.
+        club_section: {
+          select: { club_types: { select: { name: true } } },
         },
       },
     });
@@ -199,9 +211,7 @@ export class AnnualReportsPdfService {
 
     return buildAnnualReportDownloadFilename({
       clubName: report.club?.name,
-      clubTypes: report.club?.club_sections.map(
-        (section) => section.club_types.name,
-      ),
+      clubTypes: [report.club_section?.club_types?.name],
       yearLabel: annualYearLabel(report),
     });
   }
@@ -213,6 +223,7 @@ export class AnnualReportsPdfService {
   private drawHeader(
     doc: PDFKit.PDFDocument,
     clubName: string,
+    sectionName: string,
     districtName: string,
     churchName: string,
     yearLabel: string,
@@ -251,6 +262,12 @@ export class AnnualReportsPdfService {
       .font('Helvetica-Bold')
       .text(`${t('header.year')}: `, col2X, y2, { continued: true });
     doc.font('Helvetica').text(yearLabel);
+
+    const y3 = doc.y + 2;
+    doc
+      .font('Helvetica-Bold')
+      .text(`${t('header.section')}: `, col1X, y3, { continued: true });
+    doc.font('Helvetica').text(sectionName);
 
     doc.moveDown(1);
     this.drawHorizontalLine(doc);
@@ -310,7 +327,9 @@ export class AnnualReportsPdfService {
     this.drawKeyValue(
       doc,
       t('summary.months_reported'),
-      String(computed.months_reported ?? 0),
+      computed.months_applicable
+        ? `${computed.months_reported ?? 0} / ${computed.months_applicable.length}`
+        : String(computed.months_reported ?? 0),
     );
     if (monthly) {
       this.drawKeyValue(
@@ -402,6 +421,7 @@ export class AnnualReportsPdfService {
     doc.fontSize(9).font('Helvetica');
 
     const finances = computed.finances ?? {
+      opening_balance: 0,
       income: 0,
       expenses: 0,
       balance: 0,
@@ -415,6 +435,11 @@ export class AnnualReportsPdfService {
     const valueWidth = CONTENT_WIDTH * 0.4;
 
     const rows = [
+      {
+        label: t('finances.opening_balance'),
+        value: fmt(finances.opening_balance ?? 0),
+        bold: false,
+      },
       {
         label: t('finances.total_income'),
         value: fmt(finances.income),

@@ -1,15 +1,15 @@
 /**
  * In-memory stand-in for the `quarterly_reports` / `annual_reports` Prisma
  * delegates, with just the semantics the lifecycle code relies on: unique
- * (club, period) rows, `updateMany` conditional on `where` and its count.
+ * (section, period) rows, `updateMany` conditional on `where` and its count.
  */
 export type ReportRow = Record<string, any> & { status: string };
 
 export interface FakeReportStoreOptions {
   idField: string;
-  /** Unique-key fields besides the id, e.g. ['club_id','year','quarter']. */
+  /** Unique-key fields besides the id, e.g. ['club_section_id','year','quarter']. */
   keyFields: string[];
-  /** Name of the compound unique selector, e.g. 'club_id_year_quarter'. */
+  /** Name of the compound unique selector, e.g. 'club_section_id_year_quarter'. */
   compoundName: string;
 }
 
@@ -30,15 +30,27 @@ export function createFakeReportStore(options: FakeReportStoreOptions) {
       return row[key] === value;
     });
 
+  /** The `club_section` include the services read back (relation not modelled). */
+  const withSection = (row: ReportRow | undefined) =>
+    row
+      ? {
+          club_section: {
+            club_section_id: row.club_section_id,
+            club_types: { name: 'Conquistadores' },
+          },
+          ...row,
+        }
+      : null;
+
   const delegate = {
     findUnique: jest.fn(async ({ where }: any) => {
       const compound = where[options.compoundName];
-      return (
+      return withSection(
         rows.find((r) =>
           compound
             ? Object.entries(compound).every(([k, v]) => r[k] === v)
             : r[options.idField] === where[options.idField],
-        ) ?? null
+        ),
       );
     }),
     findUniqueOrThrow: jest.fn(async (args: any) => {
@@ -46,11 +58,11 @@ export function createFakeReportStore(options: FakeReportStoreOptions) {
       if (!row) throw new Error('not found');
       return row;
     }),
-    findFirst: jest.fn(
-      async ({ where }: any) => rows.find((r) => matches(r, where)) ?? null,
+    findFirst: jest.fn(async ({ where }: any) =>
+      withSection(rows.find((r) => matches(r, where))),
     ),
     findMany: jest.fn(async ({ where }: any = {}) =>
-      rows.filter((r) => matches(r, where ?? {})),
+      rows.filter((r) => matches(r, where ?? {})).map(withSection),
     ),
     create: jest.fn(async ({ data }: any) => {
       const dup = rows.find((r) =>

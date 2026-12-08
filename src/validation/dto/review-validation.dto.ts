@@ -1,4 +1,5 @@
-import { IsIn, IsOptional, IsString } from 'class-validator';
+import { IsIn, IsString } from 'class-validator';
+import { ReviewReasonWhen } from '../../common/validation/review-reason.decorator';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 
 export class ReviewValidationDto {
@@ -12,10 +13,12 @@ export class ReviewValidationDto {
   declare action: 'approved' | 'rejected';
 
   @ApiPropertyOptional({
-    description: 'Comentario de la revision (requerido si se rechaza)',
+    description:
+      'Comentario de la revision. Obligatorio (5 a 500 caracteres) si se rechaza.',
+    minLength: 5,
+    maxLength: 500,
     example: 'Falta evidencia del requisito 3',
   })
-  @IsOptional()
-  @IsString()
+  @ReviewReasonWhen<ReviewValidationDto>((dto) => dto.action === 'rejected')
   comment?: string;
 }

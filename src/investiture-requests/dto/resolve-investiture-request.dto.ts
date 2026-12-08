@@ -8,6 +8,11 @@ import {
   ValidateNested,
 } from 'class-validator';
 import { MaxLengthIfString } from '../../common/validation/max-length-if-string.decorator';
+import {
+  REVIEW_REASON_MAX,
+  REVIEW_REASON_MIN,
+  ReviewReason,
+} from '../../common/validation/review-reason.decorator';
 
 export class InvestitureInvestDecisionDto {
   @ApiProperty({ format: 'uuid' })
@@ -26,9 +31,8 @@ export class InvestitureRejectDecisionDto {
   @IsUUID()
   person_id!: string;
 
-  @ApiProperty({ maxLength: 1000 })
-  @IsString()
-  @MaxLengthIfString(1000)
+  @ApiProperty({ minLength: REVIEW_REASON_MIN, maxLength: REVIEW_REASON_MAX })
+  @ReviewReason()
   reason!: string;
 }
 

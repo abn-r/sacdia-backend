@@ -708,6 +708,7 @@
   "QUARTERLY_REPORT_NOT_DRAFT": "Solo los informes trimestrales en estado borrador pueden ser editados o finalizados",
   "QUARTERLY_REPORT_NOT_FINALIZED": "Solo los informes trimestrales finalizados pueden descargarse como PDF",
   "QUARTERLY_REPORT_CLUB_NOT_FOUND": "Club no encontrado",
+  "QUARTERLY_REPORT_SECTION_NOT_FOUND": "Sección del club no encontrada",
   "QUARTERLY_REPORT_INVALID_QUARTER": "El trimestre debe estar entre 1 y 4",
   "QUARTERLY_REPORT_INVALID_YEAR": "El año debe estar entre 2020 y 2100",
   "QUARTERLY_REPORT_PDF_NOT_READY": "El informe trimestral no tiene datos computados. Regenere el informe primero",
@@ -715,6 +716,7 @@
   "ANNUAL_REPORT_NOT_DRAFT": "Solo los informes anuales en estado borrador pueden ser editados o finalizados",
   "ANNUAL_REPORT_NOT_FINALIZED": "Solo los informes anuales finalizados pueden descargarse como PDF",
   "ANNUAL_REPORT_CLUB_NOT_FOUND": "Club no encontrado",
+  "ANNUAL_REPORT_SECTION_NOT_FOUND": "Sección del club no encontrada",
   "ANNUAL_REPORT_YEAR_NOT_FOUND": "Año eclesiástico no encontrado",
   "ANNUAL_REPORT_PDF_NOT_READY": "El informe anual no tiene datos computados. Regenere el informe primero",
   "CRON_ALERT_NOT_FOUND": "Registro de alerta de cron no encontrado.",
@@ -733,6 +735,7 @@
     "password_format": "La contraseña debe incluir: mayúscula, minúscula, número y carácter especial (@$!%*?&)",
     "reject_reason_required": "El motivo del rechazo es obligatorio",
     "reject_reason_max_length": "El motivo del rechazo no puede superar {max} caracteres",
+    "reject_reason_length": "El motivo del rechazo debe tener entre {min} y {max} caracteres",
     "support_title_max_length": "El título no puede superar {max} caracteres",
     "support_description_max_length": "La descripción no puede superar {max} caracteres",
     "constraint": {

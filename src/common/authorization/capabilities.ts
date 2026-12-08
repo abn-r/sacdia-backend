@@ -175,10 +175,16 @@ const some =
   (ctx) =>
     predicates.some((predicate) => predicate(ctx));
 
+// Super-admin reviews everywhere; admin, assistant-admin and the local field
+// roles need the local field anchored on their profile.
 const localFieldReviewer: CapabilityPredicate = some(
-  globalRoleIn(ADMIN_SCOPE_ROLES),
+  globalRoleIn([GlobalRole.SUPER_ADMIN]),
   every(
-    globalRoleIn(LOCAL_FIELD_ROLES),
+    globalRoleIn([
+      GlobalRole.ADMIN,
+      GlobalRole.ASSISTANT_ADMIN,
+      ...LOCAL_FIELD_ROLES,
+    ]),
     ({ profileLocalFieldId }) => profileLocalFieldId !== null,
   ),
 );
@@ -363,6 +369,7 @@ export const CAPABILITY_DEFINITIONS: Record<
     ...LOCAL_FIELD_ROLES,
   ]),
   'investiture.authorize_requests': globalRoleIn([
+    GlobalRole.SUPER_ADMIN,
     ...LOCAL_FIELD_ROLES,
     GlobalRole.PASTOR,
   ]),
@@ -421,11 +428,11 @@ export const CAPABILITY_DEFINITIONS: Record<
     levelIn(...LEVELS_WITH_TERRITORY),
     ({ hasOperationalClubGrant }) => hasOperationalClubGrant,
   ),
-  // Platform admins, Local Field, coordinators and pastors review the
+  // Admin scope roles, Local Field, coordinators and pastors review the
   // counselor «constancia» of the people in their scope; the service decides
-  // which people (assistant-admin does not hold the permission).
+  // which people.
   'service_credentials.review': globalRoleIn([
-    ...PLATFORM_ADMINS,
+    ...ADMIN_SCOPE_ROLES,
     ...LOCAL_FIELD_ROLES,
     ...COORDINATOR_ROLES,
     GlobalRole.PASTOR,

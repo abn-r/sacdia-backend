@@ -6,6 +6,10 @@ import { AchievementsService } from '../achievements/achievements.service';
 import { CLOCK, type Clock } from '../common/clock/clock';
 import { toTerritoryId } from '../common/authorization/actor-territory-scope';
 import { isSuperAdminSnapshot } from '../common/authorization/role-checks';
+import {
+  REVIEW_REASON_MAX,
+  REVIEW_REASON_MIN,
+} from '../common/validation/review-reason.decorator';
 import type { AuthorizationSnapshot } from '../common/services/authorization-context.service';
 import {
   AppBadRequestException,
@@ -79,7 +83,7 @@ const FIELD_AUTHORIZER_ROLES = new Set([
   GlobalRole.ASSISTANT_LF,
 ]);
 const COMMENT_MAX = 500;
-const REASON_MAX = 1000;
+const REASON_MAX = REVIEW_REASON_MAX;
 
 type DecisionStore = PrismaService | Prisma.TransactionClient;
 
@@ -850,11 +854,14 @@ export class InvestitureAuthorizationRequestService {
     ecclesiasticalYearId: number,
     options: { includeResolved?: boolean } = {},
   ): Promise<InvestitureRequestView[]> {
-    const sectionIds = await this.authorizerSectionIds(authorization, actorId);
+    // Super-admin decides investitures with no territory limit.
+    const sectionIds = isSuperAdminSnapshot(authorization)
+      ? null
+      : await this.authorizerSectionIds(authorization, actorId);
     const rows = await this.prisma.investiture_authorization_requests.findMany({
       where: {
         ecclesiastical_year_id: ecclesiasticalYearId,
-        club_section_id: { in: [...sectionIds] },
+        ...(sectionIds ? { club_section_id: { in: [...sectionIds] } } : {}),
         OR: [
           { people: { some: { status: 'PENDING' } } },
           {
@@ -907,9 +914,7 @@ export class InvestitureAuthorizationRequestService {
       this.prisma,
       { validateTimeZone: false },
     );
-    if (!isSuperAdminSnapshot(authorization)) {
-      await this.assertAuthorizer(authorization, actorId, context);
-    }
+    await this.assertAuthorizer(authorization, actorId, context);
     // BCR-7: super-admin gets the authorizer shape (no human rejection reason).
     return this.readRequest(this.prisma, requestId, 'authorizer');
   }
@@ -1095,7 +1100,7 @@ export class InvestitureAuthorizationRequestService {
     }
     for (const item of reject) {
       const reason = item.reason?.trim() ?? '';
-      if (!reason) {
+      if (reason.length < REVIEW_REASON_MIN) {
         throw new AppBadRequestException(
           ErrorCode.INVESTITURE_REQUEST_REASON_REQUIRED,
         );
@@ -1138,6 +1143,7 @@ export class InvestitureAuthorizationRequestService {
         context.yearId,
       );
       if (
+        !isSuperAdminSnapshot(authorization) &&
         !this.fieldAuthorizesSection(authorization, context) &&
         context.districtId
       ) {
@@ -2654,6 +2660,10 @@ export class InvestitureAuthorizationRequestService {
     context: SectionContext,
     store: DecisionStore = this.prisma,
   ): Promise<boolean> {
+    // Super-admin authorizes any section (invest, reject, read, list).
+    if (isSuperAdminSnapshot(authorization)) {
+      return true;
+    }
     if (this.fieldAuthorizesSection(authorization, context)) {
       return true;
     }

@@ -48,6 +48,7 @@
     "benchmark:self-test": "node --test scripts/benchmark-api.test.js",
     "backfill:local-field-timezones": "tsx scripts/backfill-local-field-timezones.ts",
     "reports:backfill-pdfs": "ts-node -T scripts/backfill-monthly-report-pdfs.ts",
+    "reports:regenerate-periodic": "ts-node -T scripts/regenerate-periodic-reports.ts",
     "family:majority-release-dry-run": "ts-node -T scripts/family-profiles/majority-release-dry-run.ts",
     "mfa:encrypt-totp-secrets": "tsx scripts/encrypt-totp-secrets.ts"
   },
