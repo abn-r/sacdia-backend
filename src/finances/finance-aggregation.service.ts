@@ -39,6 +39,18 @@ export interface FinanceCategoryTotal {
   count: number;
 }
 
+/** One calendar month's totals (no running balance). */
+export interface FinanceMonthTotals {
+  year: number;
+  month: number;
+  income: number;
+  expenses: number;
+  /** income - expenses of the month. */
+  net: number;
+  /** Number of active movements in the month. */
+  movements: number;
+}
+
 export interface FinanceMonthlyPoint {
   year: number;
   month: number;
@@ -289,6 +301,75 @@ export class FinanceAggregationService {
     const key = row?.period_key == null ? null : Number(row.period_key);
     if (key == null) return null;
     return { year: Math.floor(key / 100), month: key % 100 };
+  }
+
+  /**
+   * Income, expenses and movement count of each calendar month in the range
+   * (inclusive), zero months included, in one query. Unlike
+   * `aggregateMonthlySeries` it carries the movement count and no running
+   * balance; same rules as `aggregate` (active rows of the sections only), so
+   * the months add up to its totals for the same range.
+   */
+  async aggregateMonthTotals(
+    sectionIds: number[],
+    from: FinanceYearMonth,
+    to: FinanceYearMonth,
+  ): Promise<FinanceMonthTotals[]> {
+    if (sectionIds.length === 0) return [];
+
+    const fromKey = financePeriodKey(from);
+    const toKey = financePeriodKey(to);
+    if (fromKey > toKey) return [];
+
+    const rows = await this.prisma.$queryRaw<
+      {
+        year: number | bigint;
+        month: number | bigint;
+        income: bigint | number | null;
+        expenses: bigint | number | null;
+        movements: bigint | number | null;
+      }[]
+    >`
+      SELECT f.year AS year,
+             f.month AS month,
+             COALESCE(SUM(f.amount) FILTER (WHERE fc.type = 0), 0)::bigint AS income,
+             COALESCE(SUM(f.amount) FILTER (WHERE fc.type <> 0), 0)::bigint AS expenses,
+             COUNT(*)::bigint AS movements
+      FROM finances f
+      JOIN finances_categories fc
+        ON fc.finance_category_id = f.finance_category_id
+      WHERE f.club_section_id IN (${Prisma.join(sectionIds)})
+        AND f.active = true
+        AND (f.year * 100 + f.month) >= ${fromKey}
+        AND (f.year * 100 + f.month) <= ${toKey}
+      GROUP BY f.year, f.month
+    `;
+
+    const byKey = new Map(
+      rows.map((r) => [Number(r.year) * 100 + Number(r.month), r]),
+    );
+    const result: FinanceMonthTotals[] = [];
+    let { year, month } = from;
+    while (year * 100 + month <= toKey) {
+      const row = byKey.get(year * 100 + month);
+      const income = Number(row?.income ?? 0);
+      const expenses = Number(row?.expenses ?? 0);
+      result.push({
+        year,
+        month,
+        income,
+        expenses,
+        net: income - expenses,
+        movements: Number(row?.movements ?? 0),
+      });
+      if (month === 12) {
+        year += 1;
+        month = 1;
+      } else {
+        month += 1;
+      }
+    }
+    return result;
   }
 
   /**

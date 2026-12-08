@@ -23,6 +23,8 @@ import {
 import {
   PeriodicReportDataService,
   sectionOwesPeriodicReport,
+  type PeriodicActivityItem,
+  type PeriodicFinanceMonth,
   type PeriodicSectionInfo,
 } from '../reports/periodic-report-data.service';
 import {
@@ -84,13 +86,23 @@ export interface QuarterlyComputedData {
   /** Distinct people with a club assignment that overlapped the quarter. */
   member_count: number;
   /** Board roles held at any time during the quarter. */
-  directiva: { role: string; user_id: string; name: string }[];
+  directiva: {
+    role: string;
+    user_id: string;
+    name: string;
+    gender: string | null;
+  }[];
+  /** Distinct people holding each role in the section during the quarter. */
+  staff: { counselors: number; instructors: number };
   honors: {
     started: number;
     completed: number;
   };
   activities: {
+    /** Always `items.length`. */
     total: number;
+    /** Own and club-wide activities dated in the quarter, by date then name. Absent in older stored reports. */
+    items: PeriodicActivityItem[];
   };
   finances: {
     /** Cash on hand at the start of the quarter (closing balance minus the quarter's net). */
@@ -102,6 +114,8 @@ export interface QuarterlyComputedData {
     /** Cash on hand: all-time cumulative net up to the end of the quarter. */
     total_balance: number;
     transactions: number;
+    /** One entry per month of the quarter. Absent in older stored reports. */
+    months: PeriodicFinanceMonth[];
   };
   missionary: {
     /** Same value as `monthly_data.baptized_this_quarter`. */
@@ -228,11 +242,15 @@ export class QuarterlyReportsService {
       months_in_quarter: period.months.map((m) => m.month),
       member_count: base.memberCount,
       directiva: base.directiva,
+      staff: base.staff,
       honors: {
         started: base.honors.length,
         completed: base.honors.filter((h) => h.validate).length,
       },
-      activities: { total: base.activitiesTotal },
+      activities: {
+        total: base.activities.length,
+        items: base.activities,
+      },
       finances: {
         opening_balance: base.openingBalance,
         income: base.finance.income,
@@ -240,6 +258,7 @@ export class QuarterlyReportsService {
         balance: base.finance.net,
         total_balance: base.finance.balance,
         transactions: base.finance.movements,
+        months: base.financeMonths,
       },
       missionary: { baptized_this_quarter: monthly.baptized },
       monthly_data: {

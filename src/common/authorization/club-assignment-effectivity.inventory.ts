@@ -60,7 +60,7 @@ const baseline = {
   'common/authorization/actor-section-scope.ts':
     'effectiveWhere|T09|1|38b239a32e23',
   'common/authorization/periodic-report-people.ts':
-    'historicalWhere|allowlist|2|5875ae734ebf',
+    'historicalWhere|allowlist|3|b07902fc4a9a',
   'common/authorization/reviewer-scope.service.ts':
     'effectiveWhere|T08|1|abb390052cb4',
   'common/authorization/section-board-snapshot.service.ts':

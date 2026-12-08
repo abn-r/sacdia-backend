@@ -3,9 +3,11 @@ import { PrismaService } from '../prisma/prisma.service';
 import { FinanceAggregationService } from '../finances/finance-aggregation.service';
 import type { FinanceTotals } from '../finances/finance-aggregation.service';
 import {
+  countPeriodStaff,
   findPeriodBoard,
   findPeriodMemberIds,
   type PeriodBoardMember,
+  type PeriodStaffCount,
 } from '../common/authorization/periodic-report-people';
 import {
   aggregateMonthlyData,
@@ -106,6 +108,29 @@ export function sectionOwesPeriodicReport(
   );
 }
 
+/** One month of the period; figures are null when the section did not apply yet. */
+export interface PeriodicFinanceMonth {
+  year: number;
+  month: number;
+  applicable: boolean;
+  income: number | null;
+  expenses: number | null;
+  net: number | null;
+  transactions: number | null;
+}
+
+/** An activity of the period for the section (own or club-wide). */
+export interface PeriodicActivityItem {
+  activity_id: number;
+  /** `activity_date`, YYYY-MM-DD. */
+  date: string;
+  name: string;
+  /** `activities.is_joint`. */
+  club_wide: boolean;
+  /** Null when the activity has no attendee list. */
+  attendees: number | null;
+}
+
 /** The figures both periodic reports share, computed over one period. */
 export interface PeriodicBaseData {
   section: PeriodicSectionInfo;
@@ -117,7 +142,9 @@ export interface PeriodicBaseData {
   memberCount: number;
   directiva: PeriodBoardMember[];
   honors: PeriodicHonorRow[];
-  activitiesTotal: number;
+  activities: PeriodicActivityItem[];
+  financeMonths: PeriodicFinanceMonth[];
+  staff: PeriodStaffCount;
   finance: FinanceTotals;
   monthly: PeriodicMonthlyAggregate;
   /** Distinct camporees the section was registered in. */
@@ -191,23 +218,57 @@ export class PeriodicReportDataService {
     const [
       directiva,
       honors,
-      activitiesTotal,
+      activities,
       finance,
+      monthTotals,
+      staff,
       monthly,
       camporees,
       reportedMonths,
     ] = await Promise.all([
       findPeriodBoard(this.prisma, sectionIds, range),
       this.getHonors(memberIds, period),
-      this.countActivities(sectionIds, period),
+      this.getActivities(section, new Set(memberIds), period),
       this.financeAggregation.aggregate(sectionIds, {
         from: period.months[0],
         to: period.months[period.months.length - 1],
       }),
+      this.financeAggregation.aggregateMonthTotals(
+        sectionIds,
+        period.months[0],
+        period.months[period.months.length - 1],
+      ),
+      countPeriodStaff(this.prisma, sectionIds, range),
       this.getMonthlyData(sectionIds, period),
       this.countCamporees(sectionIds, period),
       this.getReportedMonthKeys(sectionIds, period),
     ]);
+
+    const monthsApplicable = resolveApplicableMonths(
+      period.months,
+      reportedMonths,
+      section.created_at,
+    );
+    const applicableKeys = new Set(
+      monthsApplicable.map(({ year, month }) => `${year}-${month}`),
+    );
+    const totalsByMonth = new Map(
+      monthTotals.map((t) => [`${t.year}-${t.month}`, t]),
+    );
+    const financeMonths = period.months.map(({ year, month }) => {
+      const key = `${year}-${month}`;
+      const totals = totalsByMonth.get(key);
+      const applicable = applicableKeys.has(key);
+      return {
+        year,
+        month,
+        applicable,
+        income: applicable ? (totals?.income ?? 0) : null,
+        expenses: applicable ? (totals?.expenses ?? 0) : null,
+        net: applicable ? (totals?.net ?? 0) : null,
+        transactions: applicable ? (totals?.movements ?? 0) : null,
+      };
+    });
 
     return {
       section: {
@@ -215,17 +276,15 @@ export class PeriodicReportDataService {
         club_type_id: section.club_type_id,
         name: section.name,
       },
-      monthsApplicable: resolveApplicableMonths(
-        period.months,
-        reportedMonths,
-        section.created_at,
-      ),
+      monthsApplicable,
       openingBalance: finance.balance - finance.net,
       sectionIds,
       memberCount: memberIds.length,
       directiva,
       honors,
-      activitiesTotal,
+      activities,
+      financeMonths,
+      staff,
       finance,
       monthly,
       camporeesAttended: camporees,
@@ -300,19 +359,69 @@ export class PeriodicReportDataService {
     });
   }
 
-  private async countActivities(
-    sectionIds: number[],
+  /**
+   * Active activities dated inside the period (`activity_date` is a DATE
+   * column, so the UTC-midnight date bounds apply): the section's own plus the
+   * club-wide (`is_joint`) ones another section of the same club created.
+   * Recurring activities are already one `activities` row per occurrence
+   * (`activity_series`), and `activity_instances` only records which sections
+   * take part in a joint activity, so reading `activities` lists each event
+   * once. Attendees of another section's club-wide activity are narrowed to
+   * this section's members.
+   */
+  private async getActivities(
+    section: PeriodicSectionRow,
+    sectionMemberIds: ReadonlySet<string>,
     period: ReportPeriod,
-  ): Promise<number> {
-    if (sectionIds.length === 0) return 0;
-    return this.prisma.activities.count({
+  ): Promise<PeriodicActivityItem[]> {
+    const rows = await this.prisma.activities.findMany({
       where: {
-        club_section_id: { in: sectionIds },
-        created_at: {
-          gte: period.startInstant,
-          lt: period.endExclusiveInstant,
-        },
+        active: true,
+        activity_date: { gte: period.startDate, lt: period.endExclusiveDate },
+        OR: [
+          { club_section_id: section.club_section_id },
+          {
+            is_joint: true,
+            club_sections: { is: { main_club_id: section.club_id } },
+          },
+        ],
       },
+      select: {
+        activity_id: true,
+        activity_date: true,
+        name: true,
+        is_joint: true,
+        attendees: true,
+        club_section_id: true,
+      },
+      orderBy: [
+        { activity_date: 'asc' },
+        { name: 'asc' },
+        { activity_id: 'asc' },
+      ],
+    });
+
+    return rows.flatMap((row) => {
+      if (!row.activity_date) return [];
+      const ids = Array.isArray(row.attendees)
+        ? row.attendees.filter(
+            (id): id is string => typeof id === 'string' && id !== '',
+          )
+        : null;
+      const own = row.club_section_id === section.club_section_id;
+      return [
+        {
+          activity_id: row.activity_id,
+          date: row.activity_date.toISOString().slice(0, 10),
+          name: row.name,
+          club_wide: row.is_joint,
+          attendees: ids
+            ? own
+              ? ids.length
+              : ids.filter((id) => sectionMemberIds.has(id)).length
+            : null,
+        },
+      ];
     });
   }
 

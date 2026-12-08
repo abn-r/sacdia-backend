@@ -14,7 +14,7 @@ function build(overrides: Record<string, unknown> = {}) {
     system_config: { findUnique: jest.fn().mockResolvedValue(null) },
     club_role_assignments: { findMany: jest.fn().mockResolvedValue([]) },
     users_honors: { findMany: jest.fn().mockResolvedValue([]) },
-    activities: { count: jest.fn().mockResolvedValue(0) },
+    activities: { findMany: jest.fn().mockResolvedValue([]) },
     monthly_reports: { findMany: jest.fn().mockResolvedValue([]) },
     camporee_clubs: { findMany: jest.fn().mockResolvedValue([]) },
     club_sections: {
@@ -37,6 +37,7 @@ function build(overrides: Record<string, unknown> = {}) {
       movements: 0,
       balance: 0,
     }),
+    aggregateMonthTotals: jest.fn().mockResolvedValue([]),
   };
   return {
     prisma,
@@ -65,9 +66,10 @@ describe('PeriodicReportDataService', () => {
     for (const [args] of prisma.club_role_assignments.findMany.mock.calls) {
       expect(args.where.club_section_id).toEqual({ in: [7] });
     }
-    expect(
-      prisma.activities.count.mock.calls[0][0].where.club_section_id,
-    ).toEqual({ in: [7] });
+    expect(prisma.activities.findMany.mock.calls[0][0].where.OR[0]).toEqual({
+      club_section_id: 7,
+    });
+    expect(finance.aggregateMonthTotals.mock.calls[0][0]).toEqual([7]);
     expect(finance.aggregate.mock.calls[0][0]).toEqual([7]);
     for (const [args] of prisma.monthly_reports.findMany.mock.calls) {
       expect(args.where.club_enrollment).toEqual({
@@ -301,9 +303,12 @@ describe('PeriodicReportDataService', () => {
       gte: new Date('2026-04-01T00:00:00Z'),
       lt: new Date('2026-07-01T00:00:00Z'),
     });
-    expect(prisma.activities.count.mock.calls[0][0].where.created_at).toEqual({
-      gte: new Date('2026-04-01T06:00:00Z'),
-      lt: new Date('2026-07-01T06:00:00Z'),
+    // activity_date is a DATE column: UTC-midnight bounds, last day included.
+    expect(
+      prisma.activities.findMany.mock.calls[0][0].where.activity_date,
+    ).toEqual({
+      gte: new Date('2026-04-01T00:00:00Z'),
+      lt: new Date('2026-07-01T00:00:00Z'),
     });
   });
 
@@ -350,6 +355,234 @@ describe('PeriodicReportDataService', () => {
       'director:u3',
       'secretary:u2',
     ]);
+  });
+
+  describe('finance months', () => {
+    const month = (m: number, income: number, expenses: number, n: number) => ({
+      year: 2026,
+      month: m,
+      income,
+      expenses,
+      net: income - expenses,
+      movements: n,
+    });
+
+    it('nulls the months before the section existed and adds up to the totals otherwise', async () => {
+      // Created 5 May: May and June apply, April does not.
+      const { finance, service } = build({
+        club_sections: {
+          findUnique: jest.fn().mockResolvedValue({
+            club_section_id: 7,
+            club_type_id: 3,
+            main_club_id: 10,
+            active: true,
+            created_at: new Date('2026-05-05T18:00:00Z'),
+            club_types: { name: 'Conquistadores' },
+          }),
+        },
+      });
+      finance.aggregateMonthTotals.mockResolvedValue([
+        month(4, 0, 0, 0),
+        month(5, 300, 100, 3),
+        month(6, 200, 50, 2),
+      ]);
+      finance.aggregate.mockResolvedValue({
+        income: 500,
+        expenses: 150,
+        net: 350,
+        movements: 5,
+        balance: 350,
+      });
+
+      const data = await service.compute(7, q2);
+
+      expect(data.financeMonths).toEqual([
+        {
+          year: 2026,
+          month: 4,
+          applicable: false,
+          income: null,
+          expenses: null,
+          net: null,
+          transactions: null,
+        },
+        {
+          year: 2026,
+          month: 5,
+          applicable: true,
+          income: 300,
+          expenses: 100,
+          net: 200,
+          transactions: 3,
+        },
+        {
+          year: 2026,
+          month: 6,
+          applicable: true,
+          income: 200,
+          expenses: 50,
+          net: 150,
+          transactions: 2,
+        },
+      ]);
+      const applicable = data.financeMonths.filter((m) => m.applicable);
+      const sum = (pick: (m: (typeof applicable)[number]) => number | null) =>
+        applicable.reduce((acc, m) => acc + (pick(m) ?? 0), 0);
+      expect(sum((m) => m.income)).toBe(data.finance.income);
+      expect(sum((m) => m.expenses)).toBe(data.finance.expenses);
+      expect(sum((m) => m.net)).toBe(data.finance.net);
+      expect(sum((m) => m.transactions)).toBe(data.finance.movements);
+      expect(finance.aggregateMonthTotals).toHaveBeenCalledWith(
+        [7],
+        { year: 2026, month: 4 },
+        { year: 2026, month: 6 },
+      );
+    });
+
+    it('an applicable month without movements is zero, not null', async () => {
+      const { service } = build();
+      const data = await service.compute(7, q2);
+      expect(data.financeMonths).toHaveLength(3);
+      expect(data.financeMonths[0]).toMatchObject({
+        applicable: true,
+        income: 0,
+        expenses: 0,
+        net: 0,
+        transactions: 0,
+      });
+    });
+  });
+
+  describe('activities of the period', () => {
+    const row = (over: Record<string, unknown>) => ({
+      activity_id: 1,
+      activity_date: new Date('2026-05-10T00:00:00Z'),
+      name: 'Campamento',
+      is_joint: false,
+      attendees: null,
+      club_section_id: 7,
+      ...over,
+    });
+
+    it('asks for active own or same-club joint activities by activity_date', async () => {
+      const { prisma, service } = build();
+
+      await service.compute(7, q2);
+
+      const where = prisma.activities.findMany.mock.calls[0][0].where;
+      expect(where.active).toBe(true);
+      expect(where.OR).toEqual([
+        { club_section_id: 7 },
+        { is_joint: true, club_sections: { is: { main_club_id: 10 } } },
+      ]);
+      expect(prisma.activities.findMany.mock.calls[0][0].orderBy[0]).toEqual({
+        activity_date: 'asc',
+      });
+    });
+
+    it('counts own attendees as listed and narrows club-wide ones to this section members', async () => {
+      const { prisma, service } = build();
+      membersOnly(prisma); // the only member is u1
+      prisma.activities.findMany.mockResolvedValue([
+        row({ activity_id: 1, attendees: ['u1', 'x1', 'x2'] }),
+        row({
+          activity_id: 2,
+          name: 'Gran evento',
+          is_joint: true,
+          club_section_id: 8,
+          attendees: ['u1', 'x1', 'x2'],
+        }),
+        row({ activity_id: 3, is_joint: true, club_section_id: 8 }),
+        row({ activity_id: 4, attendees: { not: 'an array' } }),
+      ]);
+
+      const data = await service.compute(7, q2);
+
+      expect(data.activities).toEqual([
+        {
+          activity_id: 1,
+          date: '2026-05-10',
+          name: 'Campamento',
+          club_wide: false,
+          attendees: 3,
+        },
+        {
+          activity_id: 2,
+          date: '2026-05-10',
+          name: 'Gran evento',
+          club_wide: true,
+          attendees: 1,
+        },
+        {
+          activity_id: 3,
+          date: '2026-05-10',
+          name: 'Campamento',
+          club_wide: true,
+          attendees: null,
+        },
+        {
+          activity_id: 4,
+          date: '2026-05-10',
+          name: 'Campamento',
+          club_wide: false,
+          attendees: null,
+        },
+      ]);
+    });
+  });
+
+  it('counts distinct counselors and instructors of the period', async () => {
+    const { prisma, service } = build();
+    prisma.club_role_assignments.findMany.mockImplementation(
+      async (args: any) =>
+        args.where.roles?.role_name?.in?.includes('counselor')
+          ? [
+              { user_id: 'a', roles: { role_name: 'counselor' } },
+              { user_id: 'a', roles: { role_name: 'counselor' } },
+              { user_id: 'b', roles: { role_name: 'counselor' } },
+              { user_id: 'a', roles: { role_name: 'instructor' } },
+            ]
+          : [],
+    );
+
+    const data = await service.compute(7, q2);
+
+    expect(data.staff).toEqual({ counselors: 2, instructors: 1 });
+  });
+
+  it('carries the gender of each board member', async () => {
+    const { prisma, service } = build();
+    prisma.club_role_assignments.findMany.mockImplementation(
+      async (args: any) =>
+        args.where.roles?.role_name?.in?.includes('director')
+          ? [
+              {
+                users: {
+                  user_id: 'u1',
+                  name: 'Ana',
+                  paternal_last_name: 'X',
+                  maternal_last_name: null,
+                  gender: 'F',
+                },
+                roles: { role_name: 'director' },
+              },
+              {
+                users: {
+                  user_id: 'u2',
+                  name: 'Beto',
+                  paternal_last_name: 'X',
+                  maternal_last_name: null,
+                  gender: null,
+                },
+                roles: { role_name: 'secretary' },
+              },
+            ]
+          : [],
+    );
+
+    const data = await service.compute(7, q2);
+
+    expect(data.directiva.map((m) => m.gender)).toEqual(['F', null]);
   });
 
   it('asks only for SUBMITTED monthly reports of the months of the period', async () => {
