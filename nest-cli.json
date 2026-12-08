@@ -18,6 +18,10 @@
         "outDir": "dist"
       },
       {
+        "include": "common/pdf/assets/fonts/*",
+        "outDir": "dist"
+      },
+      {
         "include": "../prisma/scripts/authorization-p0-preflight.sql",
         "outDir": "dist"
       }

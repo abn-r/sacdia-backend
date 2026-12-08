@@ -1,0 +1,148 @@
+{
+  "brand": {
+    "tagline_1": "Sistema de Administración",
+    "tagline_2": "de Clubes JA"
+  },
+  "kind": {
+    "quarterly": "Informe trimestral",
+    "annual": "Informe anual"
+  },
+  "quarter_ordinal": {
+    "1": "primer",
+    "2": "segundo",
+    "3": "tercer",
+    "4": "cuarto"
+  },
+  "subtitle": {
+    "quarterly": "Informe trimestral · {ordinal} trimestre de {year} · {from} a {to}",
+    "annual": "Informe anual · año eclesiástico {label} · {from} a {to}",
+    "month_year": "{month} de {year}"
+  },
+  "short": {
+    "quarterly": "Informe trimestral T{quarter} {year}",
+    "annual": "Informe anual {label}"
+  },
+  "status": {
+    "finalized": "Cerrado",
+    "draft": "En curso",
+    "calculated": "Calculado el {date}"
+  },
+  "info": {
+    "club": "Club",
+    "church": "Iglesia",
+    "district": "Distrito",
+    "local_field": "Campo local",
+    "section_director": "Director/a de la sección",
+    "section_director_m": "Director de la sección",
+    "section_director_f": "Directora de la sección"
+  },
+  "summary": {
+    "title_quarterly": "Resumen del trimestre",
+    "title_annual": "Resumen del año",
+    "members": "Miembros activos",
+    "activities": "Actividades realizadas",
+    "of": "de {total}",
+    "baptized_target": "Bautizados del blanco de almas",
+    "baptized_quarter": "Bautizados en el trimestre",
+    "baptized_year": "Bautizados en el año",
+    "honors": "Especialidades completadas",
+    "closing_balance": "Saldo al cierre",
+    "month_report": "Informe de {month}",
+    "delivered": "Entregado",
+    "missing": "Sin enviar",
+    "current": "Mes en curso",
+    "upcoming": "Por venir",
+    "not_applicable": "No aplica",
+    "months_range": "{from} a {to}",
+    "partial_note": "{section} se habilitó el {date}; este informe cubre solo {months}."
+  },
+  "finances": {
+    "title": "Finanzas",
+    "section_only": "solo movimientos de {section}",
+    "month": "Mes",
+    "income": "Ingresos",
+    "expenses": "Egresos",
+    "net": "Neto",
+    "transactions": "Mov.",
+    "not_enabled": "Sin habilitar",
+    "total_quarterly": "Trimestre",
+    "total_annual": "Año",
+    "opening": "Saldo inicial",
+    "result": "Resultado",
+    "closing": "Saldo al {date}"
+  },
+  "board": {
+    "title": "Directiva",
+    "unassigned": "Sin asignar",
+    "counselors": "Consejeros",
+    "instructors": "Instructores",
+    "assigned_one": "1 asignado",
+    "assigned": "{count} asignados",
+    "roles": {
+      "director": {
+        "m": "Director",
+        "f": "Directora"
+      },
+      "deputy-director": {
+        "m": "Subdirector",
+        "f": "Subdirectora"
+      },
+      "secretary": {
+        "m": "Secretario",
+        "f": "Secretaria"
+      },
+      "treasurer": {
+        "m": "Tesorero",
+        "f": "Tesorera"
+      },
+      "secretary-treasurer": {
+        "m": "Secretario tesorero",
+        "f": "Secretaria tesorera"
+      }
+    }
+  },
+  "meetings": {
+    "title": "Reuniones y participación",
+    "planning": "Reuniones de planeación",
+    "parents": "Reuniones con padres",
+    "youth_council": "Asistencia al consejo juvenil",
+    "church_board": "Asistencia a la junta de iglesia",
+    "camporees": "Camporees",
+    "certificates": "Certificados entregados",
+    "total_baptized": "Bautizados en total",
+    "months_reported": "Informes mensuales entregados",
+    "investitures": "Investiduras completas",
+    "not_applicable": "No aplica",
+    "yes": "Sí",
+    "no": "No",
+    "of": "{count} de {total}"
+  },
+  "activities": {
+    "title_quarterly": "Actividades del trimestre",
+    "title_annual": "Actividades del año",
+    "count_one": "1 registrada",
+    "count": "{count} registradas",
+    "legacy": "Este informe se calculó antes de guardar la lista de actividades: {count} en el periodo.",
+    "none": "Sin actividades registradas en el periodo.",
+    "date": "Fecha",
+    "name": "Actividad",
+    "attendees": "Asistentes de la sección",
+    "club_wide": "Con todo el club"
+  },
+  "top": {
+    "title": "Quienes más especialidades completaron",
+    "honors_one": "1 especialidad",
+    "honors": "{count} especialidades"
+  },
+  "stories": {
+    "title": "Lo que hizo la sección",
+    "empty": "Los informes mensuales del periodo no traen textos.",
+    "participation": "Participación de la sección",
+    "community_service": "Servicio comunitario",
+    "achievements": "Logros del año"
+  },
+  "footer": {
+    "generated": "Generado con SACDIA el {date}",
+    "page": "Página {current} de {total}"
+  }
+}
