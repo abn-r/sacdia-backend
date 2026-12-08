@@ -134,7 +134,7 @@ const baseReport = (overrides: Record<string, unknown> = {}) => ({
       balance: 5,
       total_balance: 40,
       transactions: 5,
-      months: financeMonths() as unknown,
+      months: financeMonths(),
     } as Record<string, unknown>,
     monthly_data: emptyMonthly(),
   } as Record<string, any>,

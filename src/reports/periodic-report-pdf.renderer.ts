@@ -5,6 +5,7 @@ import {
   type SectionKind,
 } from '../common/pdf/brand-logos';
 import { registerPdfFonts, type PdfFontWeight } from '../common/pdf/pdf-fonts';
+import { ClubRole } from '../common/authorization/roles';
 import { PDF_ICONS, type PdfIconName } from './periodic-report-pdf-icons';
 import { PERIODIC_REPORTS_TIMEZONE } from './periodic-report-period';
 import type {
@@ -536,7 +537,7 @@ class PeriodicReportLayout {
 
   private drawInfo() {
     const input = this.input;
-    const director = this.directorOf('director');
+    const director = this.directorOf(ClubRole.DIRECTOR);
     const directorLabel =
       director === null
         ? this.t('info.section_director')
@@ -1179,18 +1180,18 @@ class PeriodicReportLayout {
         muted: !holder,
       });
     };
-    push('director', true);
-    push('deputy-director', true);
-    const hasSecretary = !!this.directorOf('secretary');
-    const hasTreasurer = !!this.directorOf('treasurer');
-    const hasBoth = !!this.directorOf('secretary-treasurer');
+    push(ClubRole.DIRECTOR, true);
+    push(ClubRole.DEPUTY_DIRECTOR, true);
+    const hasSecretary = !!this.directorOf(ClubRole.SECRETARY);
+    const hasTreasurer = !!this.directorOf(ClubRole.TREASURER);
+    const hasBoth = !!this.directorOf(ClubRole.SECRETARY_TREASURER);
     // One person can hold both posts; then the separate rows are not owed.
     if (hasBoth && !hasSecretary && !hasTreasurer) {
-      push('secretary-treasurer', true);
+      push(ClubRole.SECRETARY_TREASURER, true);
     } else {
-      push('secretary', true);
-      push('treasurer', true);
-      push('secretary-treasurer', false);
+      push(ClubRole.SECRETARY, true);
+      push(ClubRole.TREASURER, true);
+      push(ClubRole.SECRETARY_TREASURER, false);
     }
     const staff = this.input.staff;
     if (staff) {
