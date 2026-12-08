@@ -10,6 +10,11 @@ import {
 } from './audit-request-context';
 import { deriveClubHistory } from './club-history.mapper';
 import type { ClubHistoryDetails } from './club-history.mapper';
+import {
+  deriveUserHistory,
+  USER_HISTORY_HIDDEN_ACTIONS,
+  type UserHistoryDetails,
+} from './user-history.mapper';
 
 export interface RecordEventDto {
   entity_type: string;
@@ -62,6 +67,21 @@ export interface ClubHistoryItem extends AuditLogItem {
 
 export interface ListByClubResult {
   items: ClubHistoryItem[];
+  next_cursor: string | null;
+}
+
+/** One per-user history entry (events whose subject is that user). */
+export interface UserHistoryItem {
+  audit_log_id: string;
+  /** Stable event code the client translates (raw action when unknown). */
+  kind: string;
+  actor: AuditLogItem['actor'];
+  created_at: string;
+  details: UserHistoryDetails;
+}
+
+export interface ListByUserResult {
+  items: UserHistoryItem[];
   next_cursor: string | null;
 }
 
@@ -242,6 +262,84 @@ export class AuditLogsService {
         created_at: r.created_at.toISOString(),
         section_id: d.section_id,
         kind: d.kind,
+        details,
+      };
+    });
+
+    const lastItem = items[items.length - 1];
+    const next_cursor =
+      hasMore && lastItem ? lastItem.audit_log_id.toString() : null;
+
+    return { items: result, next_cursor };
+  }
+
+  /**
+   * Returns the domain events about a user (`target_user_id` = the user,
+   * `source: 'service'` only), cursor-paginated descending by audit_log_id.
+   * Scope/role checks are the caller's job. Whitelisted shape only: no raw
+   * `changes`, request context or scopes.
+   */
+  async listByUser(
+    userId: string,
+    opts: { limit?: number; cursor?: bigint },
+  ): Promise<ListByUserResult> {
+    const limit = Math.min(Math.max(opts.limit ?? 50, 1), 100);
+
+    const rows = await this.prisma.audit_logs.findMany({
+      where: {
+        target_user_id: userId,
+        source: 'service',
+        action: { notIn: [...USER_HISTORY_HIDDEN_ACTIONS] },
+        ...(opts.cursor !== undefined
+          ? { audit_log_id: { lt: opts.cursor } }
+          : {}),
+      },
+      orderBy: { audit_log_id: 'desc' },
+      take: limit + 1,
+      select: {
+        audit_log_id: true,
+        entity_type: true,
+        action: true,
+        actor_user_id: true,
+        // Read only to derive `details`; never returned as is.
+        changes: true,
+        target_scope: true,
+        created_at: true,
+      },
+    });
+
+    const hasMore = rows.length > limit;
+    const items = hasMore ? rows.slice(0, limit) : rows;
+    const derived = items.map((r) => deriveUserHistory(r));
+    const usersMap = await this.hydrateActors(
+      items.map((r) => r.actor_user_id),
+    );
+
+    const roleIds = [
+      ...new Set(
+        derived.map((d) => d.role_id).filter((id): id is string => id !== null),
+      ),
+    ];
+    const roleNames = new Map<string, string>();
+    if (roleIds.length > 0) {
+      const roles = await this.prisma.roles.findMany({
+        where: { role_id: { in: roleIds } },
+        select: { role_id: true, role_name: true },
+      });
+      for (const role of roles) roleNames.set(role.role_id, role.role_name);
+    }
+
+    const result: UserHistoryItem[] = items.map((r, i) => {
+      const d = derived[i];
+      const details: UserHistoryDetails = { ...d.details };
+      if (d.role_id !== null) {
+        details.role_name = roleNames.get(d.role_id) ?? null;
+      }
+      return {
+        audit_log_id: r.audit_log_id.toString(),
+        kind: d.kind,
+        actor: this.toActor(r.actor_user_id, usersMap),
+        created_at: r.created_at.toISOString(),
         details,
       };
     });

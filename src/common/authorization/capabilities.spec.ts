@@ -257,6 +257,8 @@ const ACTORS: Array<{
       'scoring_categories.manage',
       'system.config.read',
       'users.create_in_scope',
+      'users.manage_in_scope',
+      'users.update_admin_fields',
     ],
   },
   {
