@@ -193,6 +193,7 @@ describe('CamporeeScoringService', () => {
         findUnique: jest.fn().mockResolvedValue({
           local_camporee_id: 10,
           local_field_id: 5,
+          local_fields: { union_id: 3, unions: { division_id: 1 } },
           club_registration_closed_at: new Date('2026-07-01T00:00:00.000Z'),
         }),
       },
@@ -200,6 +201,7 @@ describe('CamporeeScoringService', () => {
         findUnique: jest.fn().mockResolvedValue({
           union_camporee_id: 20,
           union_id: 3,
+          unions: { division_id: 1 },
           club_registration_closed_at: new Date('2026-07-01T00:00:00.000Z'),
         }),
       },
@@ -1675,7 +1677,10 @@ describe('CamporeeScoringService', () => {
 
     const result = await service.getCamporeeLeaderboard(
       { type: 'local', camporeeId: 10 },
-      leaderboardSnapshot({ globalRoles: ['director-lf'] }),
+      leaderboardSnapshot({
+        globalRoles: ['director-lf'],
+        territory: { local_field: 5 },
+      }),
     );
 
     expect(result.visibility).toBe('full');
@@ -1734,20 +1739,96 @@ describe('CamporeeScoringService', () => {
       ]);
 
     it.each([
-      'super-admin',
-      'admin',
-      'assistant-admin',
-      'assistant-lf',
-      'director-union',
-    ])('%s sees the full ranking with positions', async (role) => {
+      ['super-admin', {}],
+      ['admin', { union: 3 }],
+      ['assistant-admin', { local_field: 5 }],
+      ['assistant-lf', { local_field: 5 }],
+      ['director-union', { union: 3 }],
+      ['director-dia', { division: 1 }],
+    ])(
+      '%s whose territory owns the camporee sees the full ranking with positions',
+      async (role, territory) => {
+        twoSections();
+        const result = await service.getCamporeeLeaderboard(
+          { type: 'local', camporeeId: 10 },
+          leaderboardSnapshot({
+            globalRoles: [role],
+            clubSectionIds: [8],
+            territory,
+          }),
+        );
+        expect(result.visibility).toBe('full');
+        expect(result.rows.map((row) => row.rank)).toEqual([1, 2, 3]);
+        expect(result.rows[0]).not.toHaveProperty('district_id');
+      },
+    );
+
+    it('a union role sees the full ranking of its union camporee', async () => {
       twoSections();
       const result = await service.getCamporeeLeaderboard(
-        { type: 'local', camporeeId: 10 },
-        leaderboardSnapshot({ globalRoles: [role], clubSectionIds: [8] }),
+        { type: 'union', camporeeId: 20 },
+        leaderboardSnapshot({
+          globalRoles: ['assistant-union'],
+          territory: { union: 3 },
+        }),
       );
       expect(result.visibility).toBe('full');
-      expect(result.rows.map((row) => row.rank)).toEqual([1, 2, 3]);
-      expect(result.rows[0]).not.toHaveProperty('district_id');
+      expect(result.rows).toHaveLength(3);
+    });
+
+    it('a local field in its union camporee sees only its sections, without position', async () => {
+      twoSections();
+      prisma.club_sections = {
+        findMany: jest.fn().mockResolvedValue([{ club_section_id: 7 }]),
+      };
+      const result = await service.getCamporeeLeaderboard(
+        { type: 'union', camporeeId: 20 },
+        leaderboardSnapshot({
+          globalRoles: ['director-lf'],
+          territory: { local_field: 5 },
+        }),
+      );
+      expect(prisma.club_sections.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: {
+            club_section_id: { in: [7, 8, 9] },
+            clubs: { local_field_id: 5 },
+          },
+        }),
+      );
+      expect(result.visibility).toBe('own');
+      expect(result.rows.map((row) => [row.club_section_id, row.rank])).toEqual(
+        [[7, null]],
+      );
+    });
+
+    it("an admin anchored to another union does not get the camporee's full ranking", async () => {
+      twoSections();
+      prisma.club_sections = { findMany: jest.fn().mockResolvedValue([]) };
+      const result = await service.getCamporeeLeaderboard(
+        { type: 'local', camporeeId: 10 },
+        leaderboardSnapshot({
+          globalRoles: ['admin'],
+          territory: { union: 4 },
+        }),
+      );
+      expect(result).toEqual(
+        expect.objectContaining({ visibility: 'own', rows: [] }),
+      );
+    });
+
+    it('an admin without an anchor keeps only their own sections', async () => {
+      twoSections();
+      prisma.club_sections = { findMany: jest.fn() };
+      const result = await service.getCamporeeLeaderboard(
+        { type: 'local', camporeeId: 10 },
+        leaderboardSnapshot({ globalRoles: ['admin'], clubSectionIds: [8] }),
+      );
+      expect(prisma.club_sections.findMany).not.toHaveBeenCalled();
+      expect(result.visibility).toBe('own');
+      expect(result.rows.map((row) => [row.club_section_id, row.rank])).toEqual(
+        [[8, null]],
+      );
     });
 
     it('a pastor sees only the clubs of their districts, ranked among themselves', async () => {
@@ -1956,6 +2037,41 @@ describe('CamporeeScoringService', () => {
       });
     });
 
+    it('a local field reads only its own sections in its union camporee', async () => {
+      prisma.camporee_events.findUnique.mockResolvedValue({
+        ...event,
+        local_camporee_id: null,
+        union_camporee_id: 20,
+        local_camporee: null,
+        union_camporee: { union_id: 3, ecclesiastical_year: 2026 },
+      });
+      prisma.club_sections.findMany = jest.fn(async ({ where }: any) =>
+        where.club_section_id.in.includes(8) ? [{ club_section_id: 8 }] : [],
+      );
+      auth.resolveUserAuthorization.mockResolvedValue(
+        readerProfile(['director-lf'], []),
+      );
+      prisma.camporee_event_section_results.findFirst.mockResolvedValue(
+        officialResult(),
+      );
+
+      await expect(service.getOfficialScore(1, 8, 'lf-user')).resolves.toEqual(
+        expect.objectContaining({ total_awarded_points: 430 }),
+      );
+      await expect(
+        service.getOfficialScore(1, 9, 'lf-user'),
+      ).rejects.toMatchObject({
+        response: expect.objectContaining({
+          code: ErrorCode.CAMPOREE_SCORING_FORBIDDEN,
+        }),
+      });
+      expect(prisma.club_sections.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { club_section_id: { in: [9] }, clubs: { local_field_id: 5 } },
+        }),
+      );
+    });
+
     it('an assigned judge reads any section it scores', async () => {
       auth.resolveUserAuthorization.mockResolvedValue(noAuthProfile);
       prisma.camporee_event_judge_assignments.findFirst.mockResolvedValue({
@@ -2134,9 +2250,12 @@ describe('CamporeeScoringService', () => {
 function leaderboardSnapshot({
   globalRoles,
   clubSectionIds = [],
+  territory = {},
 }: {
   globalRoles: string[];
   clubSectionIds?: number[];
+  /** Global scope ids, as the guard resolves them. */
+  territory?: { division?: number; union?: number; local_field?: number };
 }): AuthorizationSnapshot {
   return {
     grants: {
@@ -2161,7 +2280,15 @@ function leaderboardSnapshot({
     active_assignment: { assignment_id: null },
     effective: {
       permissions: [],
-      scope: { global: { type: 'global' }, club: null },
+      scope: {
+        global: {
+          type: 'global',
+          ...Object.fromEntries(
+            Object.entries(territory).map(([level, id]) => [level, { id }]),
+          ),
+        },
+        club: null,
+      },
     },
   } as unknown as AuthorizationSnapshot;
 }
