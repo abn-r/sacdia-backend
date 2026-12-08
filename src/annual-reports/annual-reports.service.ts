@@ -23,6 +23,8 @@ import {
 import {
   PeriodicReportDataService,
   sectionOwesPeriodicReport,
+  type PeriodicActivityItem,
+  type PeriodicFinanceMonth,
   type PeriodicSectionInfo,
 } from '../reports/periodic-report-data.service';
 import {
@@ -85,13 +87,23 @@ export interface AnnualComputedData {
   /** Distinct months with a monthly report that is not a draft. */
   months_reported: number;
   /** Board roles held at any time during the year. */
-  directiva: { role: string; user_id: string; name: string }[];
+  directiva: {
+    role: string;
+    user_id: string;
+    name: string;
+    gender: string | null;
+  }[];
+  /** Distinct people holding each role in the section during the year. */
+  staff: { counselors: number; instructors: number };
   honors: {
     started: number;
     completed: number;
   };
   activities: {
+    /** Always `items.length`. */
     total: number;
+    /** Own and club-wide activities dated in the year, by date then name. Absent in older stored reports. */
+    items: PeriodicActivityItem[];
   };
   finances: {
     /** Cash on hand at the start of the year (closing balance minus the year's net). */
@@ -103,6 +115,8 @@ export interface AnnualComputedData {
     /** Cash on hand: all-time cumulative net up to the end of the year. */
     total_balance: number;
     transactions: number;
+    /** One entry per month of the year. Absent in older stored reports. */
+    months: PeriodicFinanceMonth[];
   };
   missionary: {
     /** Same value as `monthly_data.baptized_this_year`. */
@@ -259,11 +273,15 @@ export class AnnualReportsService {
       member_count: base.memberCount,
       months_reported: monthsReported,
       directiva: base.directiva,
+      staff: base.staff,
       honors: {
         started: base.honors.length,
         completed: base.honors.filter((h) => h.validate).length,
       },
-      activities: { total: base.activitiesTotal },
+      activities: {
+        total: base.activities.length,
+        items: base.activities,
+      },
       finances: {
         opening_balance: base.openingBalance,
         income: base.finance.income,
@@ -271,6 +289,7 @@ export class AnnualReportsService {
         balance: base.finance.net,
         total_balance: base.finance.balance,
         transactions: base.finance.movements,
+        months: base.financeMonths,
       },
       missionary: { baptized_total: monthly.baptized },
       top_achievers: topAchievers,

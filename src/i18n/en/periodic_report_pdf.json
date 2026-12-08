@@ -1,0 +1,148 @@
+{
+  "brand": {
+    "tagline_1": "Management System",
+    "tagline_2": "for Youth Ministry Clubs"
+  },
+  "kind": {
+    "quarterly": "Quarterly report",
+    "annual": "Annual report"
+  },
+  "quarter_ordinal": {
+    "1": "first",
+    "2": "second",
+    "3": "third",
+    "4": "fourth"
+  },
+  "subtitle": {
+    "quarterly": "Quarterly report · {ordinal} quarter of {year} · {from} to {to}",
+    "annual": "Annual report · church year {label} · {from} to {to}",
+    "month_year": "{month} {year}"
+  },
+  "short": {
+    "quarterly": "Quarterly report Q{quarter} {year}",
+    "annual": "Annual report {label}"
+  },
+  "status": {
+    "finalized": "Closed",
+    "draft": "In progress",
+    "calculated": "Calculated on {date}"
+  },
+  "info": {
+    "club": "Club",
+    "church": "Church",
+    "district": "District",
+    "local_field": "Local field",
+    "section_director": "Section director",
+    "section_director_m": "Section director",
+    "section_director_f": "Section director"
+  },
+  "summary": {
+    "title_quarterly": "Quarter summary",
+    "title_annual": "Year summary",
+    "members": "Active members",
+    "activities": "Activities held",
+    "of": "of {total}",
+    "baptized_target": "Baptized of the soul-winning goal",
+    "baptized_quarter": "Baptized this quarter",
+    "baptized_year": "Baptized this year",
+    "honors": "Honors completed",
+    "closing_balance": "Closing balance",
+    "month_report": "{month} report",
+    "delivered": "Submitted",
+    "missing": "Not submitted",
+    "current": "Current month",
+    "upcoming": "Upcoming",
+    "not_applicable": "Not applicable",
+    "months_range": "{from} to {to}",
+    "partial_note": "{section} was enabled on {date}; this report covers {months} only."
+  },
+  "finances": {
+    "title": "Finances",
+    "section_only": "{section} movements only",
+    "month": "Month",
+    "income": "Income",
+    "expenses": "Expenses",
+    "net": "Net",
+    "transactions": "Mov.",
+    "not_enabled": "Not enabled",
+    "total_quarterly": "Quarter",
+    "total_annual": "Year",
+    "opening": "Opening balance",
+    "result": "Result",
+    "closing": "Balance on {date}"
+  },
+  "board": {
+    "title": "Leadership",
+    "unassigned": "Unassigned",
+    "counselors": "Counselors",
+    "instructors": "Instructors",
+    "assigned_one": "1 assigned",
+    "assigned": "{count} assigned",
+    "roles": {
+      "director": {
+        "m": "Director",
+        "f": "Director"
+      },
+      "deputy-director": {
+        "m": "Deputy director",
+        "f": "Deputy director"
+      },
+      "secretary": {
+        "m": "Secretary",
+        "f": "Secretary"
+      },
+      "treasurer": {
+        "m": "Treasurer",
+        "f": "Treasurer"
+      },
+      "secretary-treasurer": {
+        "m": "Secretary-treasurer",
+        "f": "Secretary-treasurer"
+      }
+    }
+  },
+  "meetings": {
+    "title": "Meetings and participation",
+    "planning": "Planning meetings",
+    "parents": "Parent meetings",
+    "youth_council": "Youth council attendance",
+    "church_board": "Church board attendance",
+    "camporees": "Camporees",
+    "certificates": "Certificates delivered",
+    "total_baptized": "Total baptized",
+    "months_reported": "Monthly reports submitted",
+    "investitures": "Investitures completed",
+    "not_applicable": "Not applicable",
+    "yes": "Yes",
+    "no": "No",
+    "of": "{count} of {total}"
+  },
+  "activities": {
+    "title_quarterly": "Activities of the quarter",
+    "title_annual": "Activities of the year",
+    "count_one": "1 recorded",
+    "count": "{count} recorded",
+    "legacy": "This report was calculated before the activity list was stored: {count} in the period.",
+    "none": "No activities recorded in the period.",
+    "date": "Date",
+    "name": "Activity",
+    "attendees": "Section attendees",
+    "club_wide": "Whole club"
+  },
+  "top": {
+    "title": "Most honors completed",
+    "honors_one": "1 honor",
+    "honors": "{count} honors"
+  },
+  "stories": {
+    "title": "What the section did",
+    "empty": "The monthly reports of the period carry no notes.",
+    "participation": "Section participation",
+    "community_service": "Community service",
+    "achievements": "Achievements of the year"
+  },
+  "footer": {
+    "generated": "Generated with SACDIA on {date}",
+    "page": "Page {current} of {total}"
+  }
+}

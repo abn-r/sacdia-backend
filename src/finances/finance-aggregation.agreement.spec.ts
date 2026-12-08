@@ -55,6 +55,24 @@ describe('finance totals agree across summary and reports', () => {
           r.year * 100 + r.month <= toKey,
       );
       const inRange = rows.filter((r) => r.year * 100 + r.month >= fromKey);
+      if (_strings.join('?').includes('GROUP BY f.year, f.month')) {
+        const byMonth = new Map<number, Row[]>();
+        for (const r of inRange) {
+          const key = r.year * 100 + r.month;
+          byMonth.set(key, [...(byMonth.get(key) ?? []), r]);
+        }
+        return [...byMonth.values()].map((list) => ({
+          year: list[0].year,
+          month: list[0].month,
+          income: BigInt(
+            list.filter((r) => r.type === 0).reduce((s, r) => s + r.amount, 0),
+          ),
+          expenses: BigInt(
+            list.filter((r) => r.type === 1).reduce((s, r) => s + r.amount, 0),
+          ),
+          movements: BigInt(list.length),
+        }));
+      }
       const sum = (list: Row[], type: 0 | 1) =>
         list.filter((r) => r.type === type).reduce((s, r) => s + r.amount, 0);
       return [
@@ -106,7 +124,7 @@ describe('finance totals agree across summary and reports', () => {
       count: jest.fn().mockResolvedValue(0),
     },
     users_honors: { findMany: jest.fn().mockResolvedValue([]) },
-    activities: { count: jest.fn().mockResolvedValue(0) },
+    activities: { findMany: jest.fn().mockResolvedValue([]) },
     club_enrollments: { findMany: jest.fn().mockResolvedValue([]) },
     monthly_reports: { findMany: jest.fn().mockResolvedValue([]) },
     camporee_clubs: { findMany: jest.fn().mockResolvedValue([]) },
@@ -182,6 +200,19 @@ describe('finance totals agree across summary and reports', () => {
     // the balance at the end of March (1000 from 2025, nothing in Jan-Mar).
     expect(q.opening_balance).toBe(1000);
     expect(q.opening_balance + q.balance).toBe(q.total_balance);
+  });
+
+  it('a quarter: its per-month figures add up to the quarter totals', async () => {
+    const q = (await quarterly.computeData(10, 2026, 2)).finances;
+
+    expect(q.months.map((m) => m.month)).toEqual([4, 5, 6]);
+    expect(q.months.every((m) => m.applicable)).toBe(true);
+    const sum = (pick: (m: (typeof q.months)[number]) => number | null) =>
+      q.months.reduce((acc, m) => acc + (pick(m) ?? 0), 0);
+    expect(sum((m) => m.income)).toBe(q.income);
+    expect(sum((m) => m.expenses)).toBe(q.expenses);
+    expect(sum((m) => m.net)).toBe(q.balance);
+    expect(sum((m) => m.transactions)).toBe(q.transactions);
   });
 
   it('a year: the annual report equals the year summary and keeps the all-time balance', async () => {

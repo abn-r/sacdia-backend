@@ -1,4 +1,5 @@
 import type { PrismaService } from '../../prisma/prisma.service';
+import { ClubRole } from './roles';
 import {
   CLUB_DIRECTIVA_ROLES,
   directivaRoleOrder,
@@ -19,6 +20,7 @@ export interface PeriodBoardMember {
   role: string;
   user_id: string;
   name: string;
+  gender: string | null;
 }
 
 function overlapWhere(sectionIds: number[], range: PeriodDateRange) {
@@ -70,6 +72,7 @@ export async function findPeriodBoard(
           name: true,
           paternal_last_name: true,
           maternal_last_name: true,
+          gender: true,
         },
       },
       roles: { select: { role_name: true } },
@@ -92,8 +95,42 @@ export async function findPeriodBoard(
       ]
         .filter(Boolean)
         .join(' '),
+      gender: a.users.gender ?? null,
     });
   }
   board.sort((a, b) => directivaRoleOrder(a.role) - directivaRoleOrder(b.role));
   return board;
+}
+
+export interface PeriodStaffCount {
+  counselors: number;
+  instructors: number;
+}
+
+/**
+ * Distinct people who held the counselor / instructor club role at any time
+ * during the period (same overlap rule as the board). Someone holding both
+ * roles counts once in each.
+ */
+export async function countPeriodStaff(
+  prisma: Pick<PrismaService, 'club_role_assignments'>,
+  sectionIds: number[],
+  range: PeriodDateRange,
+): Promise<PeriodStaffCount> {
+  if (sectionIds.length === 0) return { counselors: 0, instructors: 0 };
+  const rows = await prisma.club_role_assignments.findMany({
+    where: {
+      ...overlapWhere(sectionIds, range),
+      roles: { role_name: { in: [ClubRole.COUNSELOR, ClubRole.INSTRUCTOR] } },
+    },
+    select: { user_id: true, roles: { select: { role_name: true } } },
+  });
+  const usersWith = (role: string) =>
+    new Set(
+      rows.filter((r) => r.roles.role_name === role).map((r) => r.user_id),
+    ).size;
+  return {
+    counselors: usersWith(ClubRole.COUNSELOR),
+    instructors: usersWith(ClubRole.INSTRUCTOR),
+  };
 }

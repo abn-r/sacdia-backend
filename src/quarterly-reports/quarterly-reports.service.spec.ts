@@ -14,7 +14,7 @@ const baseData = (over: Partial<PeriodicBaseData> = {}): PeriodicBaseData => ({
   openingBalance: 3700,
   sectionIds: [7],
   memberCount: 3,
-  directiva: [{ role: 'director', user_id: 'u1', name: 'Ana' }],
+  directiva: [{ role: 'director', user_id: 'u1', name: 'Ana', gender: 'F' }],
   honors: [
     {
       user_id: 'u1',
@@ -27,7 +27,57 @@ const baseData = (over: Partial<PeriodicBaseData> = {}): PeriodicBaseData => ({
       users: { user_id: 'u2', name: 'Beto', paternal_last_name: 'Q' },
     },
   ],
-  activitiesTotal: 4,
+  activities: [
+    {
+      activity_id: 0,
+      date: '2026-04-01',
+      name: 'Act 0',
+      club_wide: false,
+      attendees: null,
+    },
+    {
+      activity_id: 1,
+      date: '2026-04-02',
+      name: 'Act 1',
+      club_wide: false,
+      attendees: null,
+    },
+    {
+      activity_id: 2,
+      date: '2026-04-03',
+      name: 'Act 2',
+      club_wide: false,
+      attendees: null,
+    },
+    {
+      activity_id: 3,
+      date: '2026-04-04',
+      name: 'Act 3',
+      club_wide: false,
+      attendees: null,
+    },
+  ],
+  financeMonths: [
+    {
+      year: 2026,
+      month: 4,
+      applicable: true,
+      income: 900,
+      expenses: 400,
+      net: 500,
+      transactions: 6,
+    },
+    {
+      year: 2026,
+      month: 5,
+      applicable: false,
+      income: null,
+      expenses: null,
+      net: null,
+      transactions: null,
+    },
+  ],
+  staff: { counselors: 2, instructors: 1 },
   finance: {
     income: 900,
     expenses: 400,
@@ -179,9 +229,12 @@ describe('QuarterlyReportsService.computeData', () => {
       quarter_label: 'Q2 2026',
       months_in_quarter: [4, 5, 6],
       member_count: 3,
-      directiva: [{ role: 'director', user_id: 'u1', name: 'Ana' }],
+      directiva: [
+        { role: 'director', user_id: 'u1', name: 'Ana', gender: 'F' },
+      ],
       honors: { started: 2, completed: 1 },
-      activities: { total: 4 },
+      activities: { total: 4, items: baseData().activities },
+      staff: { counselors: 2, instructors: 1 },
       finances: {
         opening_balance: 3700,
         income: 900,
@@ -189,6 +242,7 @@ describe('QuarterlyReportsService.computeData', () => {
         balance: 500,
         total_balance: 4200,
         transactions: 6,
+        months: baseData().financeMonths,
       },
       section: { club_section_id: 7, club_type_id: 2, name: 'Conquistadores' },
       months_applicable: [

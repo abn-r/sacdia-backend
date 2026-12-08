@@ -204,6 +204,62 @@ describe('FinanceAggregationService', () => {
     });
   });
 
+  describe('aggregateMonthTotals', () => {
+    it('fills empty months with zeros and carries the movement count', async () => {
+      mockPrisma.$queryRaw.mockResolvedValue([
+        { year: 2025, month: 12, income: 500n, expenses: 200n, movements: 3n },
+        { year: 2026, month: 2, income: 0n, expenses: 40n, movements: 1n },
+      ]);
+
+      await expect(
+        service.aggregateMonthTotals(
+          [1],
+          { year: 2025, month: 12 },
+          { year: 2026, month: 2 },
+        ),
+      ).resolves.toEqual([
+        {
+          year: 2025,
+          month: 12,
+          income: 500,
+          expenses: 200,
+          net: 300,
+          movements: 3,
+        },
+        { year: 2026, month: 1, income: 0, expenses: 0, net: 0, movements: 0 },
+        {
+          year: 2026,
+          month: 2,
+          income: 0,
+          expenses: 40,
+          net: -40,
+          movements: 1,
+        },
+      ]);
+      expect(sqlOf(mockPrisma.$queryRaw.mock.calls[0])).toContain(
+        'f.active = true',
+      );
+    });
+
+    it('skips the query without sections or with an inverted range', async () => {
+      await expect(
+        service.aggregateMonthTotals(
+          [],
+          { year: 2026, month: 1 },
+          { year: 2026, month: 2 },
+        ),
+      ).resolves.toEqual([]);
+      await expect(
+        service.aggregateMonthTotals(
+          [1],
+          { year: 2026, month: 5 },
+          { year: 2026, month: 2 },
+        ),
+      ).resolves.toEqual([]);
+      expect(mockPrisma.$queryRaw).not.toHaveBeenCalled();
+    });
+  });
+
   describe('firstMovementMonth', () => {
     it('decodes the YYYYMM key', async () => {
       mockPrisma.$queryRaw.mockResolvedValue([{ period_key: 202511 }]);

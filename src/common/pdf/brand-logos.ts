@@ -50,3 +50,60 @@ export function loadBrandLogos(): BrandLogos {
   cached ??= readBrandLogos();
   return cached;
 }
+
+/** The three club types; each has its official section logo. */
+export type SectionKind = 'adventurers' | 'pathfinders' | 'master_guides';
+
+const SECTION_FILES: Record<SectionKind, string> = {
+  adventurers: 'section-aventureros.png',
+  pathfinders: 'section-conquistadores.png',
+  master_guides: 'section-guias-mayores.png',
+};
+
+function fold(value: string): string {
+  return value.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
+}
+
+/**
+ * Club type from its name, in any of the app's languages. Ids are not a
+ * contract, so the type is matched by name, as the admin does. Null when the
+ * name matches none of the three.
+ */
+export function resolveSectionKind(
+  clubTypeName: string | null | undefined,
+): SectionKind | null {
+  const name = fold(clubTypeName ?? '');
+  if (!name) return null;
+  if (
+    name.includes('guia') ||
+    name.includes('master') ||
+    name.includes('guide')
+  ) {
+    return 'master_guides';
+  }
+  if (name.includes('aventur') || name.includes('adventur')) {
+    return 'adventurers';
+  }
+  if (
+    name.includes('conquist') ||
+    name.includes('pathfind') ||
+    name.includes('desbrav')
+  ) {
+    return 'pathfinders';
+  }
+  return null;
+}
+
+const sectionCache = new Map<SectionKind, Buffer | null>();
+
+/** The official logo of a club type, read once per process. */
+export function loadSectionLogo(kind: SectionKind | null): Buffer | null {
+  if (!kind) return null;
+  if (!sectionCache.has(kind)) {
+    sectionCache.set(
+      kind,
+      readLogo(resolveBrandAssetsDirectory(), SECTION_FILES[kind]),
+    );
+  }
+  return sectionCache.get(kind) ?? null;
+}
