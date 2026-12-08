@@ -304,8 +304,12 @@ export async function main(args = process.argv.slice(2)): Promise<void> {
     require('../src/reports/periodic-report-data.service') as typeof import('../src/reports/periodic-report-data.service');
   const { PrismaService } =
     require('../src/prisma/prisma.service') as typeof import('../src/prisma/prisma.service');
+  // abortOnError: false so a bootstrap failure (invalid env, missing
+  // provider) reaches the caller and is printed; with the logger off Nest
+  // would otherwise exit(1) without saying why.
   const app = await NestFactory.createApplicationContext(AppModule, {
     logger: false,
+    abortOnError: false,
   });
   try {
     await runRegeneration(
@@ -329,6 +333,8 @@ if (process.argv[1]?.includes('regenerate-periodic-reports')) {
     console.error(
       `periodic reports regeneration aborted: ${errorMessage(error)}`,
     );
-    process.exitCode = 1;
+    // exit, not exitCode: a failed bootstrap leaves connections open and
+    // the process would never end.
+    process.exit(1);
   });
 }

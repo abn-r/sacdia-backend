@@ -106,8 +106,12 @@ async function main(): Promise<void> {
     require('../../src/app.module') as typeof import('../../src/app.module');
   const { FamilyMajorityReleaseCronService } =
     require('../../src/guardianships/family-majority-release-cron.service') as typeof import('../../src/guardianships/family-majority-release-cron.service');
+  // abortOnError: false so a bootstrap failure (invalid env, missing
+  // provider) reaches the caller and is printed; with the logger off Nest
+  // would otherwise exit(1) without saying why.
   const app = await NestFactory.createApplicationContext(AppModule, {
     logger: false,
+    abortOnError: false,
   });
   try {
     const cron = app.get(FamilyMajorityReleaseCronService);
@@ -137,6 +141,8 @@ if (process.argv[1]?.includes('majority-release-dry-run')) {
         error instanceof Error ? error.message : String(error)
       }`,
     );
-    process.exitCode = 1;
+    // exit, not exitCode: a failed bootstrap leaves connections open and
+    // the process would never end.
+    process.exit(1);
   });
 }
