@@ -30,6 +30,7 @@ describe('AdminUsersController', () => {
     getUserById: jest.fn(),
     updateUserApproval: jest.fn(),
     updateUser: jest.fn(),
+    getUserHistory: jest.fn(),
     createAdminUser: jest.fn(),
     assertUserInActorScope: jest.fn(),
     resendInvitation: jest.fn(),
@@ -170,6 +171,40 @@ describe('AdminUsersController', () => {
       ]) {
         expect(Reflect.getMetadata(GLOBAL_ROLES_KEY, handler)).toBeUndefined();
       }
+    });
+  });
+
+  describe('getUserHistory', () => {
+    const handler = AdminUsersController.prototype.getUserHistory;
+
+    it('is admin / assistant-admin / super-admin only: no role override, territory roles are refused by the class fence', () => {
+      expect(Reflect.getMetadata(GLOBAL_ROLES_KEY, handler)).toBeUndefined();
+      expect(
+        Reflect.getMetadata(GLOBAL_ROLES_KEY, AdminUsersController),
+      ).toEqual(['admin', 'super-admin']);
+      expect(Reflect.getMetadata(PERMISSIONS_KEY, handler)).toEqual({
+        permissions: ['users:read_detail'],
+        mode: 'all',
+      });
+    });
+
+    it('delegates with the actor id, limit and cursor and wraps the data', async () => {
+      const data = { items: [], next_cursor: null };
+      mockAdminUsersService.getUserHistory.mockResolvedValue(data);
+
+      const result = await controller.getUserHistory(
+        { user: { sub: 'actor-1' } } as any,
+        'target-1',
+        20,
+        '99',
+      );
+
+      expect(mockAdminUsersService.getUserHistory).toHaveBeenCalledWith(
+        'actor-1',
+        'target-1',
+        { limit: 20, cursor: '99' },
+      );
+      expect(result).toEqual({ status: 'success', data });
     });
   });
 
@@ -425,9 +460,14 @@ describe('AdminUsersController', () => {
       const dto = { approved: true };
       mockAdminUsersService.updateUserApproval.mockResolvedValue(expected);
 
-      const result = await controller.updateUserApproval('target-1', dto);
+      const result = await controller.updateUserApproval(
+        { user: { sub: 'actor-1' } } as any,
+        'target-1',
+        dto,
+      );
 
       expect(mockAdminUsersService.updateUserApproval).toHaveBeenCalledWith(
+        'actor-1',
         'target-1',
         dto,
       );
@@ -450,9 +490,14 @@ describe('AdminUsersController', () => {
       };
       mockAdminUsersService.updateUser.mockResolvedValue(expected);
 
-      const result = await controller.updateUser('target-1', dto);
+      const result = await controller.updateUser(
+        { user: { sub: 'actor-1' } } as any,
+        'target-1',
+        dto,
+      );
 
       expect(mockAdminUsersService.updateUser).toHaveBeenCalledWith(
+        'actor-1',
         'target-1',
         dto,
       );

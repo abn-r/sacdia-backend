@@ -109,8 +109,10 @@ const ADMIN_SCOPE_AND_LOCAL_FIELD: readonly GlobalRoleName[] = [
   ...ADMIN_SCOPE_ROLES,
   ...LOCAL_FIELD_ROLES,
 ];
+// assistant-admin manages users like admin (decision 2026-11-05, see
+// user-role-tiers.ts); the route already admits it through the admin alias.
 const USER_MANAGEMENT_ROLES: readonly GlobalRoleName[] = [
-  ...PLATFORM_ADMINS,
+  ...ADMIN_SCOPE_ROLES,
   ...LOCAL_FIELD_ROLES,
   ...UNION_ROLES,
   ...DIVISION_ROLES,
@@ -446,7 +448,7 @@ export const CAPABILITY_DEFINITIONS: Record<
   'users.create_in_scope': ({ assignableGlobalRoles }) =>
     assignableGlobalRoles.length > 0,
   'users.manage_in_scope': globalRoleIn(USER_MANAGEMENT_ROLES),
-  'users.update_admin_fields': globalRoleIn(PLATFORM_ADMINS),
+  'users.update_admin_fields': globalRoleIn(ADMIN_SCOPE_ROLES),
 };
 
 /** `territory` block of `GET /auth/me`, from `resolveActorTerritoryScope`. */

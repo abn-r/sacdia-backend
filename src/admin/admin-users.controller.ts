@@ -7,6 +7,7 @@ import {
   HttpCode,
   HttpStatus,
   Param,
+  ParseIntPipe,
   Patch,
   Post,
   Query,
@@ -250,6 +251,52 @@ export class AdminUsersController {
     return { status: 'success', data };
   }
 
+  @Get('users/:userId/history')
+  // No @GlobalRoles override: the class-level admin / super-admin fence (admin
+  // alias includes assistant-admin) applies; territory roles get 403.
+  @RequirePermissions('users:read_detail')
+  @ApiOperation({
+    summary: 'Historial de eventos sobre un usuario',
+    description:
+      'Eventos de auditoría de dominio cuyo sujeto es el usuario (roles globales, ' +
+      'activación/aprobación, sesiones, MFA, contraseña, familia). Solo super-admin, admin ' +
+      'y assistant-admin; el usuario debe estar en el alcance del actor. Paginación por ' +
+      'cursor descendente: pasa next_cursor como cursor=. Forma: { items: [{ audit_log_id, ' +
+      'kind, actor: { user_id, name, paternal_last_name } | null, created_at, details }], next_cursor }.',
+  })
+  @ApiParam({ name: 'userId', type: String })
+  @ApiQuery({
+    name: 'limit',
+    required: false,
+    type: Number,
+    description: 'Max items per page (default 50, max 100)',
+  })
+  @ApiQuery({
+    name: 'cursor',
+    required: false,
+    type: String,
+    description: 'next_cursor of the previous page',
+  })
+  @ApiResponse({ status: 400, description: 'VALIDATION_FAILED (cursor)' })
+  @ApiResponse({ status: 403, description: 'Rol sin acceso al historial' })
+  @ApiResponse({
+    status: 404,
+    description: 'ADMIN_USER_NOT_FOUND: inexistente o fuera del alcance',
+  })
+  async getUserHistory(
+    @Request() req: ExpressRequest & { user: { sub: string } },
+    @Param('userId', ParseUuidParamPipe) userId: string,
+    @Query('limit', new ParseIntPipe({ optional: true })) limit?: number,
+    @Query('cursor') cursor?: string,
+  ) {
+    const data = await this.adminUsersService.getUserHistory(
+      this.getActorId(req),
+      userId,
+      { limit, cursor },
+    );
+    return { status: 'success', data };
+  }
+
   @Get('users/:userId/guardianships/:guardianshipId/consent-evidence')
   @GlobalRoles(...USER_MANAGEMENT_ROLES)
   @SensitiveUserSubresource('guardianship', 'read')
@@ -394,14 +441,23 @@ export class AdminUsersController {
   @ApiResponse({ status: 401, description: 'Missing or invalid JWT' })
   @ApiResponse({
     status: 403,
-    description: 'Forbidden — requires admin or super-admin role',
+    description:
+      'Forbidden — actor does not outrank the target (GUARD_PERMISSION_DENIED) or deactivates self (ADMIN_USER_CANNOT_DEACTIVATE_SELF)',
   })
-  @ApiResponse({ status: 404, description: 'Usuario no encontrado' })
+  @ApiResponse({
+    status: 404,
+    description: 'Usuario no encontrado o fuera del alcance del actor',
+  })
   async updateUserApproval(
+    @Request() req: ExpressRequest & { user: { sub: string } },
     @Param('userId', ParseUuidParamPipe) userId: string,
     @Body() dto: UpdateUserApprovalDto,
   ) {
-    const data = await this.adminUsersService.updateUserApproval(userId, dto);
+    const data = await this.adminUsersService.updateUserApproval(
+      this.getActorId(req),
+      userId,
+      dto,
+    );
     return { status: 'success', data };
   }
 
@@ -412,14 +468,23 @@ export class AdminUsersController {
   @ApiResponse({ status: 401, description: 'Missing or invalid JWT' })
   @ApiResponse({
     status: 403,
-    description: 'Forbidden — requires admin or super-admin role',
+    description:
+      'Forbidden — actor does not outrank the target (GUARD_PERMISSION_DENIED) or deactivates self (ADMIN_USER_CANNOT_DEACTIVATE_SELF)',
   })
-  @ApiResponse({ status: 404, description: 'Usuario no encontrado' })
+  @ApiResponse({
+    status: 404,
+    description: 'Usuario no encontrado o fuera del alcance del actor',
+  })
   async updateUser(
+    @Request() req: ExpressRequest & { user: { sub: string } },
     @Param('userId', ParseUuidParamPipe) userId: string,
     @Body() dto: UpdateAdminUserDto,
   ) {
-    const data = await this.adminUsersService.updateUser(userId, dto);
+    const data = await this.adminUsersService.updateUser(
+      this.getActorId(req),
+      userId,
+      dto,
+    );
     return { status: 'success', data };
   }
 

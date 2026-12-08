@@ -15,6 +15,7 @@ import { CoordinationService } from '../coordination/coordination.service';
 import { FILE_STORAGE_SERVICE } from '../common/services/file-storage.service';
 import { BetterAuthService } from '../better-auth/better-auth.service';
 import { TokenBlacklistService } from '../common/services/token-blacklist.service';
+import { AuditLogsService } from '../audit-logs/audit-logs.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { AdminListUsersQueryDto, CreateAdminUserDto } from './dto';
 import { AdminUsersService } from './admin-users.service';
@@ -120,6 +121,29 @@ describe('AdminUsersService', () => {
     blacklistAllUserTokens: jest.fn(),
   };
 
+  const mockAuditLogs = {
+    recordEvent: jest.fn(),
+    listByUser: jest.fn(),
+  };
+
+  /** actor-1 holds `actorRole`; every other user holds `targetRoles`. */
+  const mockTargetRoles = (actorRole: string, targetRoles: string[]) => {
+    mockPrismaService.users.findUnique.mockImplementation(
+      (args: { where: { user_id: string } }) =>
+        Promise.resolve(
+          args.where.user_id === 'actor-1'
+            ? { users_roles: [{ roles: { role_name: actorRole } }] }
+            : {
+                email: 'target@example.com',
+                active: true,
+                users_roles: targetRoles.map((role_name) => ({
+                  roles: { role_name },
+                })),
+              },
+        ),
+    );
+  };
+
   const mockCoordinationService = {
     getEffectiveCoordinatorSectionIds: jest.fn(),
   };
@@ -158,11 +182,13 @@ describe('AdminUsersService', () => {
         },
         { provide: MemberTerritoryScopeService, useValue: mockMemberScope },
         { provide: TokenBlacklistService, useValue: mockTokenBlacklist },
+        { provide: AuditLogsService, useValue: mockAuditLogs },
       ],
     }).compile();
 
     service = module.get<AdminUsersService>(AdminUsersService);
 
+    mockAuditLogs.recordEvent.mockResolvedValue(undefined);
     mockPrismaService.session.deleteMany.mockResolvedValue({ count: 0 });
     mockTokenBlacklist.blacklistAllUserTokens.mockResolvedValue(undefined);
     mockAuthorizationContextService.invalidateUserAuthorizationCache.mockResolvedValue(
@@ -402,6 +428,81 @@ describe('AdminUsersService', () => {
       expect(result.data).toHaveLength(1);
       expect(result.data[0].email).toBeNull();
       expect(result.data[0].is_deleted).toBe(false);
+    });
+
+    it('splits system roles from club roles and carries the current class', async () => {
+      mockAuthorizationContextService.resolveUserAuthorization.mockResolvedValue(
+        buildResolvedAuthorization({
+          roles: ['super-admin'],
+        }),
+      );
+      mockPrismaService.users.findMany.mockResolvedValue([
+        {
+          user_id: 'u-mateo',
+          email: 'mateo@example.com',
+          name: 'Mateo',
+          paternal_last_name: 'Herrera',
+          maternal_last_name: null,
+          user_image: null,
+          active: true,
+          access_app: true,
+          access_panel: false,
+          country_id: 1,
+          union_id: 10,
+          local_field_id: 20,
+          created_at: new Date('2026-01-01'),
+          countries: null,
+          unions: null,
+          local_fields: null,
+          users_roles: [{ roles: { role_name: 'user' } }],
+          club_role_assignments: [
+            {
+              assignment_id: 'a1',
+              status: 'active',
+              roles: { role_name: 'member' },
+              club_sections: {
+                club_types: { name: 'Conquistadores' },
+                clubs: { name: 'Club Orión' },
+              },
+            },
+          ],
+          enrollments: [{ classes: { name: 'Amigo', asset_code: 'AMI' } }],
+          users_pr: null,
+        },
+        {
+          user_id: 'u-sin-clase',
+          email: 'sin.clase@example.com',
+          name: 'Lucía',
+          paternal_last_name: 'Ríos',
+          maternal_last_name: null,
+          user_image: null,
+          active: true,
+          access_app: true,
+          access_panel: false,
+          country_id: 1,
+          union_id: 10,
+          local_field_id: 20,
+          created_at: new Date('2026-01-01'),
+          countries: null,
+          unions: null,
+          local_fields: null,
+          users_roles: [],
+          enrollments: [],
+          users_pr: null,
+        },
+      ]);
+      mockPrismaService.users.count.mockResolvedValue(2);
+
+      const result = await service.listUsers('actor-super', buildListQuery());
+
+      expect(result.data[0].roles).toEqual(['member', 'user']);
+      expect(result.data[0].global_roles).toEqual(['user']);
+      expect(result.data[0].current_class).toEqual({
+        name: 'Amigo',
+        asset_code: 'AMI',
+      });
+      expect(result.data[1].global_roles).toEqual([]);
+      expect(result.data[1].current_class).toBeNull();
     });
 
     it('should allow super-admin with ALL scope', async () => {
@@ -2161,6 +2262,17 @@ describe('AdminUsersService', () => {
   });
 
   describe('updateUserApproval', () => {
+    // Actor 'actor-1' (super-admin) acts on 'user-1' (a pastor) inside scope.
+    beforeEach(() => {
+      mockAuthorizationContextService.resolveUserAuthorization.mockResolvedValue(
+        buildResolvedAuthorization({ roles: ['super-admin'] }),
+      );
+      mockPrismaService.users.findFirst.mockResolvedValue({
+        user_id: 'user-1',
+      });
+      mockTargetRoles('super-admin', ['pastor']);
+    });
+
     it('should approve a user, clear rejection reason, and activate access', async () => {
       const expected = {
         user_id: 'user-1',
@@ -2170,7 +2282,7 @@ describe('AdminUsersService', () => {
       };
       mockPrismaService.users.update.mockResolvedValue(expected);
 
-      const result = await service.updateUserApproval('user-1', {
+      const result = await service.updateUserApproval('actor-1', 'user-1', {
         approved: true,
       });
 
@@ -2194,7 +2306,7 @@ describe('AdminUsersService', () => {
       };
       mockPrismaService.users.update.mockResolvedValue(expected);
 
-      const result = await service.updateUserApproval('user-1', {
+      const result = await service.updateUserApproval('actor-1', 'user-1', {
         approved: false,
         rejection_reason: 'Incomplete profile',
       });
@@ -2226,9 +2338,13 @@ describe('AdminUsersService', () => {
       };
       mockPrismaService.users.update.mockResolvedValue(approvedUser);
 
-      const result = await service.updateUserApproval(pendingUser.user_id, {
-        approved: true,
-      });
+      const result = await service.updateUserApproval(
+        'actor-1',
+        pendingUser.user_id,
+        {
+          approved: true,
+        },
+      );
 
       // Verify the Prisma payload atomically updates both status + active
       expect(mockPrismaService.users.update).toHaveBeenCalledWith({
@@ -2256,7 +2372,7 @@ describe('AdminUsersService', () => {
       const expected = { user_id: 'user-1', ...dto };
       mockPrismaService.users.update.mockResolvedValue(expected);
 
-      await service.updateUser('user-1', dto);
+      await service.updateUser('actor-1', 'user-1', dto);
 
       const firstCallArg = mockPrismaService.users.update.mock.calls[0][0];
       const callData = (firstCallArg as { data: Record<string, unknown> }).data;
@@ -2272,6 +2388,17 @@ describe('AdminUsersService', () => {
   });
 
   describe('updateUser', () => {
+    // Actor 'actor-1' (super-admin) acts on 'user-1' (a pastor) inside scope.
+    beforeEach(() => {
+      mockAuthorizationContextService.resolveUserAuthorization.mockResolvedValue(
+        buildResolvedAuthorization({ roles: ['super-admin'] }),
+      );
+      mockPrismaService.users.findFirst.mockResolvedValue({
+        user_id: 'user-1',
+      });
+      mockTargetRoles('super-admin', ['pastor']);
+    });
+
     it('should forward partial admin updates to prisma', async () => {
       const dto = {
         active: false,
@@ -2281,7 +2408,7 @@ describe('AdminUsersService', () => {
       const expected = { user_id: 'user-1', ...dto };
       mockPrismaService.users.update.mockResolvedValue(expected);
 
-      const result = await service.updateUser('user-1', dto);
+      const result = await service.updateUser('actor-1', 'user-1', dto);
 
       expect(mockPrismaService.users.update).toHaveBeenCalledWith({
         where: { user_id: 'user-1' },
@@ -2296,7 +2423,7 @@ describe('AdminUsersService', () => {
         active: false,
       });
 
-      await service.updateUser('user-1', { active: false });
+      await service.updateUser('actor-1', 'user-1', { active: false });
 
       expect(mockPrismaService.session.deleteMany).toHaveBeenCalledWith({
         where: { userId: 'user-1' },
@@ -2318,7 +2445,7 @@ describe('AdminUsersService', () => {
       );
 
       await expect(
-        service.updateUser('user-1', { active: false }),
+        service.updateUser('actor-1', 'user-1', { active: false }),
       ).resolves.toBeDefined();
       expect(mockPrismaService.session.deleteMany).toHaveBeenCalled();
     });
@@ -2326,8 +2453,8 @@ describe('AdminUsersService', () => {
     it('reactivating (active=true) or editing other fields does not revoke anything', async () => {
       mockPrismaService.users.update.mockResolvedValue({ user_id: 'user-1' });
 
-      await service.updateUser('user-1', { active: true });
-      await service.updateUser('user-1', { access_panel: true });
+      await service.updateUser('actor-1', 'user-1', { active: true });
+      await service.updateUser('actor-1', 'user-1', { access_panel: true });
 
       expect(mockPrismaService.session.deleteMany).not.toHaveBeenCalled();
       expect(mockTokenBlacklist.blacklistAllUserTokens).not.toHaveBeenCalled();
@@ -2336,7 +2463,7 @@ describe('AdminUsersService', () => {
     it('rejecting a user in the approval flow (active=false) revokes sessions too', async () => {
       mockPrismaService.users.update.mockResolvedValue({ user_id: 'user-1' });
 
-      await service.updateUserApproval('user-1', {
+      await service.updateUserApproval('actor-1', 'user-1', {
         approved: false,
         rejection_reason: 'x',
       });
@@ -2344,6 +2471,193 @@ describe('AdminUsersService', () => {
       expect(mockPrismaService.session.deleteMany).toHaveBeenCalledWith({
         where: { userId: 'user-1' },
       });
+    });
+  });
+
+  describe('PATCH /admin/users/:id* actor gates', () => {
+    const ACTOR = 'actor-1';
+    const TARGET = 'user-1';
+
+    beforeEach(() => {
+      mockAuthorizationContextService.resolveUserAuthorization.mockResolvedValue(
+        buildResolvedAuthorization({ roles: ['admin'], unionId: 2 }),
+      );
+      mockPrismaService.users.findFirst.mockResolvedValue({ user_id: TARGET });
+      mockPrismaService.users.update.mockResolvedValue({ user_id: TARGET });
+      mockTargetRoles('admin', ['pastor']);
+    });
+
+    const calls: Array<
+      [string, (actor: string, target: string) => Promise<unknown>]
+    > = [
+      ['updateUser', (a, t) => service.updateUser(a, t, { active: false })],
+      [
+        'updateUserApproval',
+        (a, t) => service.updateUserApproval(a, t, { approved: false }),
+      ],
+    ];
+
+    describe.each(calls)('%s', (_name, run) => {
+      it('applies when the target is in scope and below the actor tier', async () => {
+        await expect(run(ACTOR, TARGET)).resolves.toBeDefined();
+        expect(mockPrismaService.users.update).toHaveBeenCalled();
+      });
+
+      it('answers 404 ADMIN_USER_NOT_FOUND for a target outside the actor scope, writing nothing', async () => {
+        mockPrismaService.users.findFirst.mockResolvedValue(null);
+
+        await expect(run(ACTOR, TARGET)).rejects.toMatchObject({
+          code: ErrorCode.ADMIN_USER_NOT_FOUND,
+        });
+        expect(mockPrismaService.users.update).not.toHaveBeenCalled();
+        expect(mockPrismaService.session.deleteMany).not.toHaveBeenCalled();
+      });
+
+      it.each(['admin', 'assistant-admin', 'super-admin'])(
+        'answers 403 when an admin targets a %s (equal or higher tier)',
+        async (targetRole) => {
+          mockTargetRoles('admin', [targetRole]);
+
+          await expect(run(ACTOR, TARGET)).rejects.toMatchObject({
+            code: ErrorCode.GUARD_PERMISSION_DENIED,
+          });
+          expect(mockPrismaService.users.update).not.toHaveBeenCalled();
+        },
+      );
+
+      it('answers 403 when a local-field director targets a union director', async () => {
+        mockTargetRoles('director-lf', ['director-union']);
+
+        await expect(run(ACTOR, TARGET)).rejects.toMatchObject({
+          code: ErrorCode.GUARD_PERMISSION_DENIED,
+        });
+      });
+
+      it('refuses deactivating or rejecting the actor themselves, even for super-admin', async () => {
+        mockAuthorizationContextService.resolveUserAuthorization.mockResolvedValue(
+          buildResolvedAuthorization({ roles: ['super-admin'] }),
+        );
+        mockPrismaService.users.findFirst.mockResolvedValue({
+          user_id: ACTOR,
+        });
+        mockTargetRoles('super-admin', ['super-admin']);
+
+        await expect(run(ACTOR, ACTOR)).rejects.toMatchObject({
+          code: ErrorCode.ADMIN_USER_CANNOT_DEACTIVATE_SELF,
+        });
+        expect(mockPrismaService.users.update).not.toHaveBeenCalled();
+      });
+    });
+
+    it('treats an assistant-admin like an admin: allowed below, refused on admin', async () => {
+      mockAuthorizationContextService.resolveUserAuthorization.mockResolvedValue(
+        buildResolvedAuthorization({
+          roles: ['assistant-admin'],
+          unionId: 2,
+        }),
+      );
+      mockTargetRoles('assistant-admin', ['director-lf']);
+      await expect(
+        service.updateUser(ACTOR, TARGET, { active: false }),
+      ).resolves.toBeDefined();
+
+      mockTargetRoles('assistant-admin', ['admin']);
+      await expect(
+        service.updateUser(ACTOR, TARGET, { active: false }),
+      ).rejects.toMatchObject({ code: ErrorCode.GUARD_PERMISSION_DENIED });
+    });
+
+    it('super-admin keeps full power over everyone below, including assistant-admin', async () => {
+      mockAuthorizationContextService.resolveUserAuthorization.mockResolvedValue(
+        buildResolvedAuthorization({ roles: ['super-admin'] }),
+      );
+      mockTargetRoles('super-admin', ['assistant-admin']);
+
+      await expect(
+        service.updateUser(ACTOR, TARGET, { active: false }),
+      ).resolves.toBeDefined();
+    });
+
+    it('a non-deactivating self edit is still refused by the tier rule', async () => {
+      mockPrismaService.users.findFirst.mockResolvedValue({ user_id: ACTOR });
+      mockTargetRoles('admin', ['admin']);
+
+      await expect(
+        service.updateUser(ACTOR, ACTOR, { access_app: true }),
+      ).rejects.toMatchObject({ code: ErrorCode.GUARD_PERMISSION_DENIED });
+    });
+
+    it('records a USER_UPDATED event with field names only', async () => {
+      await service.updateUser(ACTOR, TARGET, {
+        active: false,
+        rejection_reason: 'secret reason',
+      });
+
+      expect(mockAuditLogs.recordEvent).toHaveBeenCalledWith({
+        entity_type: 'user',
+        entity_id: TARGET,
+        action: 'USER_UPDATED',
+        actor_user_id: ACTOR,
+        target_user_id: TARGET,
+        changes: { fields: ['active'], active: false },
+      });
+    });
+
+    it('records USER_REJECTED / USER_APPROVED for the approval flow', async () => {
+      await service.updateUserApproval(ACTOR, TARGET, { approved: false });
+      await service.updateUserApproval(ACTOR, TARGET, { approved: true });
+
+      expect(mockAuditLogs.recordEvent).toHaveBeenNthCalledWith(
+        1,
+        expect.objectContaining({ action: 'USER_REJECTED' }),
+      );
+      expect(mockAuditLogs.recordEvent).toHaveBeenNthCalledWith(
+        2,
+        expect.objectContaining({ action: 'USER_APPROVED' }),
+      );
+    });
+  });
+
+  describe('getUserHistory', () => {
+    const page = { items: [], next_cursor: null };
+
+    beforeEach(() => {
+      mockAuthorizationContextService.resolveUserAuthorization.mockResolvedValue(
+        buildResolvedAuthorization({ roles: ['admin'], unionId: 2 }),
+      );
+      mockPrismaService.users.findFirst.mockResolvedValue({
+        user_id: 'user-1',
+      });
+      mockAuditLogs.listByUser.mockResolvedValue(page);
+    });
+
+    it('reads the history of an in-scope user, forwarding limit and a BigInt cursor', async () => {
+      await expect(
+        service.getUserHistory('actor-1', 'user-1', {
+          limit: 10,
+          cursor: '120',
+        }),
+      ).resolves.toBe(page);
+      expect(mockAuditLogs.listByUser).toHaveBeenCalledWith('user-1', {
+        limit: 10,
+        cursor: BigInt(120),
+      });
+    });
+
+    it('answers 404 for a user outside the actor scope without reading the history', async () => {
+      mockPrismaService.users.findFirst.mockResolvedValue(null);
+
+      await expect(
+        service.getUserHistory('actor-1', 'user-1', {}),
+      ).rejects.toMatchObject({ code: ErrorCode.ADMIN_USER_NOT_FOUND });
+      expect(mockAuditLogs.listByUser).not.toHaveBeenCalled();
+    });
+
+    it('answers 400 for a malformed cursor', async () => {
+      await expect(
+        service.getUserHistory('actor-1', 'user-1', { cursor: 'abc' }),
+      ).rejects.toMatchObject({ code: ErrorCode.VALIDATION_FAILED });
+      expect(mockAuditLogs.listByUser).not.toHaveBeenCalled();
     });
   });
 
@@ -2701,6 +3015,55 @@ describe('AdminUsersService', () => {
         expect(detail.invitation_pending).toBe(expected);
       },
     );
+  });
+
+  describe('sign_in_methods in the detail', () => {
+    it.each([
+      [[{ providerId: 'credential' }], ['password']],
+      [[{ providerId: 'google' }], ['google']],
+      [
+        [
+          { providerId: 'google' },
+          { providerId: 'credential' },
+          { providerId: 'apple' },
+        ],
+        ['password', 'apple', 'google'],
+      ],
+      [[], []],
+      [undefined, []],
+    ])('maps %j to %j', async (account, expected) => {
+      mockAuthorizationContextService.resolveUserAuthorization.mockResolvedValue(
+        buildResolvedAuthorization({
+          roles: ['super-admin'],
+          permissions: ['users:read_detail'],
+        }),
+      );
+      mockPrismaService.users.findFirst.mockResolvedValue({
+        ...buildAdminDetailRecord(),
+        account,
+      });
+
+      const detail = await service.getUserById('actor-admin', 'user-1');
+
+      expect(detail.sign_in_methods).toEqual(expected);
+    });
+
+    it('selects only the provider of each sign-in row, never secrets', async () => {
+      mockAuthorizationContextService.resolveUserAuthorization.mockResolvedValue(
+        buildResolvedAuthorization({
+          roles: ['super-admin'],
+          permissions: ['users:read_detail'],
+        }),
+      );
+      mockPrismaService.users.findFirst.mockResolvedValue(
+        buildAdminDetailRecord(),
+      );
+
+      await service.getUserById('actor-admin', 'user-1');
+
+      const select = mockPrismaService.users.findFirst.mock.calls[0][0].select;
+      expect(select.account).toEqual({ select: { providerId: true } });
+    });
   });
 
   describe('resendInvitation', () => {
