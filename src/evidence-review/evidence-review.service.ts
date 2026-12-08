@@ -634,6 +634,21 @@ export class EvidenceReviewService {
     return rows;
   }
 
+  /**
+   * Pending class + honor evidence the actor sees in
+   * `GET /evidence-review/pending` (no type filter): same coordinator-like
+   * section scope, same combined count as the list total. Out-of-scope roles
+   * make the scope resolver throw a 403.
+   */
+  async countPending(actorId: string): Promise<number> {
+    const scopedClubSectionIds =
+      await this.resolveCoordinatorSectionScope(actorId);
+    if (scopedClubSectionIds?.length === 0) {
+      return 0;
+    }
+    return this.getCombinedPendingCount(scopedClubSectionIds);
+  }
+
   private async getCombinedPendingCount(
     scopedClubSectionIds?: number[],
   ): Promise<number> {

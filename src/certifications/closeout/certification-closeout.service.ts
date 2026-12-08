@@ -240,9 +240,15 @@ export class CertificationCloseoutService {
   // REVIEWER: final tray (closeout evidence approval + certify)
   // ===========================================================================
 
-  async getFinalTray(actor: CertificationCloseoutReviewActor) {
+  /**
+   * `where` of the final tray for one actor; null when the actor has no scope.
+   * Shared by `getFinalTray` and `countFinalTray`.
+   */
+  private async buildFinalTrayWhere(
+    actor: CertificationCloseoutReviewActor,
+  ): Promise<Prisma.users_certificationsWhereInput | null> {
     if (!actor.globalAccess && actor.localFieldId == null) {
-      return [];
+      return null;
     }
 
     const effectiveAssignment = actor.globalAccess
@@ -251,21 +257,36 @@ export class CertificationCloseoutService {
           actor.localFieldId as number,
         );
 
+    return {
+      // APPROVED included so Certify action is available after closeout
+      // approval without a separate tray (UI Task 4).
+      status: { in: ['SUBMITTED_FOR_FINAL_REVIEW', 'APPROVED'] },
+      active: true,
+      ...(effectiveAssignment
+        ? {
+            users: memberInLocalFieldWhere(
+              actor.localFieldId as number,
+              effectiveAssignment,
+            ),
+          }
+        : {}),
+    };
+  }
+
+  /** Rows of the final tray the actor sees (same `where` as the list). */
+  async countFinalTray(actor: CertificationCloseoutReviewActor) {
+    const where = await this.buildFinalTrayWhere(actor);
+    return where ? this.prisma.users_certifications.count({ where }) : 0;
+  }
+
+  async getFinalTray(actor: CertificationCloseoutReviewActor) {
+    const where = await this.buildFinalTrayWhere(actor);
+    if (!where) {
+      return [];
+    }
+
     const rows = await this.prisma.users_certifications.findMany({
-      where: {
-        // APPROVED included so Certify action is available after closeout
-        // approval without a separate tray (UI Task 4).
-        status: { in: ['SUBMITTED_FOR_FINAL_REVIEW', 'APPROVED'] },
-        active: true,
-        ...(effectiveAssignment
-          ? {
-              users: memberInLocalFieldWhere(
-                actor.localFieldId as number,
-                effectiveAssignment,
-              ),
-            }
-          : {}),
-      },
+      where,
       include: {
         users: {
           select: { user_id: true, name: true, paternal_last_name: true },

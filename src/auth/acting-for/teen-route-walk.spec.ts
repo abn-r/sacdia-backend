@@ -238,6 +238,10 @@ const TEEN_DENIED: Record<string, string> = {
     'investiture authorization workflow (authorizers)',
   'POST /investiture-requests/:requestId/resolutions':
     'investiture authorization workflow (authorizers)',
+  // ---- Review queue counts: the admin sidebar of reviewers (every key is null
+  // for an actor who reviews nothing).
+  'GET /review-queues/counts': 'admin review queues (reviewers)',
+  'GET /review-queues/membership-sections': 'admin review queues (reviewers)',
   'GET /investiture/pending': 'retired legacy investiture pipeline',
   'POST /enrollments/:enrollmentId/investiture':
     'retired legacy investiture pipeline',

@@ -72,6 +72,8 @@ import { isBullmqWorkerEnabled } from '../config/bullmq-workers.config';
   exports: [
     CertificateBulkImportsService,
     CertificateBulkImportApplicationService,
+    AdminCertificateBulkImportsService,
+    InstitutionalCertificateRequestsService,
   ],
 })
 export class CertificateBulkImportsModule {}

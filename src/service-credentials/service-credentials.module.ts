@@ -25,5 +25,6 @@ import { ServiceCredentialsReviewController } from './service-credentials-review
     ServiceCredentialReviewScopeService,
     ServiceCredentialReviewService,
   ],
+  exports: [ServiceCredentialReviewService],
 })
 export class ServiceCredentialsModule {}

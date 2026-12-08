@@ -89,6 +89,19 @@ export class ServiceCredentialReviewService {
     private readonly zonedTime: ZonedBusinessTimeService,
   ) {}
 
+  /**
+   * Credentials awaiting review that the actor sees in `list` with the
+   * default status: the same channels, the same `visibleWhere`, status
+   * PENDING_REVIEW (this is `meta.counts.pending` with no search).
+   */
+  async countPending(actorId: string): Promise<number> {
+    const channels = await this.scope.resolveChannels(actorId);
+    const base = await this.visibleWhere(actorId, channels);
+    return this.prisma.service_credentials.count({
+      where: { AND: [base, { status: 'PENDING_REVIEW' }] },
+    });
+  }
+
   async list(actorId: string, query: ReviewServiceCredentialsQueryDto) {
     const page = query.page ?? 1;
     const limit = query.limit ?? 20;

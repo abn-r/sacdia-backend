@@ -204,17 +204,22 @@ export class HonorInstructorProposalsService {
   // ADMIN (Campo Local)
   // ========================================
 
-  async list(reviewerId: string, query: ListHonorInstructorProposalsDto) {
+  /**
+   * `where` of the admin queue for one reviewer and status. Shared by `list`
+   * and `countPending` so the count can never drift from the list.
+   */
+  private async buildQueueWhere(
+    reviewerId: string,
+    status: HonorInstructorProposalQueueStatus,
+  ): Promise<Prisma.honor_instructor_proposalsWhereInput> {
     const access = await this.reviewerAccess(reviewerId);
-    const page = Math.max(query.page ?? 1, 1);
-    const limit = Math.min(Math.max(query.limit ?? 20, 1), 100);
     const effectiveAssignment = access.global
       ? undefined
       : await this.memberScope.effectiveAssignmentForLocalField(
           access.localFieldId as number,
         );
-    const where: Prisma.honor_instructor_proposalsWhereInput = {
-      status: query.status ?? HonorInstructorProposalQueueStatus.PENDING,
+    return {
+      status,
       ...(effectiveAssignment
         ? {
             user_honor: {
@@ -226,6 +231,24 @@ export class HonorInstructorProposalsService {
           }
         : {}),
     };
+  }
+
+  /** Pending proposals the reviewer sees in the queue (default status). */
+  async countPending(reviewerId: string): Promise<number> {
+    const where = await this.buildQueueWhere(
+      reviewerId,
+      HonorInstructorProposalQueueStatus.PENDING,
+    );
+    return this.prisma.honor_instructor_proposals.count({ where });
+  }
+
+  async list(reviewerId: string, query: ListHonorInstructorProposalsDto) {
+    const page = Math.max(query.page ?? 1, 1);
+    const limit = Math.min(Math.max(query.limit ?? 20, 1), 100);
+    const where = await this.buildQueueWhere(
+      reviewerId,
+      query.status ?? HonorInstructorProposalQueueStatus.PENDING,
+    );
     const [rows, total] = await Promise.all([
       this.prisma.honor_instructor_proposals.findMany({
         where,

@@ -63,19 +63,36 @@ export class AdminCertificateBulkImportsService {
     private readonly ocrQueue: Pick<Queue, 'getJob'> | null = null,
   ) {}
 
-  async listPending(
+  /**
+   * `where` of the pending-batches queue for one reviewer. Shared by
+   * `listPending` and `countPending`. Throws 403 when the reviewer has no
+   * access.
+   */
+  private async buildPendingBatchesWhere(
     reviewerId: string,
-    query: { page?: number; limit?: number } = {},
-  ) {
+  ): Promise<Prisma.certificate_bulk_import_batchesWhereInput> {
     const access = await this.resolveReviewerAccess(reviewerId);
-    const page = Math.max(query.page ?? 1, 1);
-    const limit = Math.min(Math.max(query.limit ?? 20, 1), 100);
-    const where: Prisma.certificate_bulk_import_batchesWhereInput = {
+    return {
       active: true,
       status: { in: REVIEWABLE_BATCH_STATUSES },
       ...(access.global ? {} : { local_field_id: access.localFieldId }),
       items: { some: this.visibleCommonItemWhere() },
     };
+  }
+
+  /** Pending batches the reviewer sees in `GET .../pending`. */
+  async countPending(reviewerId: string): Promise<number> {
+    const where = await this.buildPendingBatchesWhere(reviewerId);
+    return this.prisma.certificate_bulk_import_batches.count({ where });
+  }
+
+  async listPending(
+    reviewerId: string,
+    query: { page?: number; limit?: number } = {},
+  ) {
+    const page = Math.max(query.page ?? 1, 1);
+    const limit = Math.min(Math.max(query.limit ?? 20, 1), 100);
+    const where = await this.buildPendingBatchesWhere(reviewerId);
 
     const [rows, total] = await Promise.all([
       this.prisma.certificate_bulk_import_batches.findMany({
