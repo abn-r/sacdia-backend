@@ -14,6 +14,10 @@ import {
   AppServiceUnavailableException,
 } from '../common/errors/app.exception';
 import { ErrorCode } from '../common/errors/error-codes';
+import {
+  AuditLogsService,
+  type ListByUserResult,
+} from '../audit-logs/audit-logs.service';
 import { normalizeEmail } from '../common/utils/normalize-email.util';
 import { randomBytes } from 'crypto';
 import { Prisma, role_category, user_approval_status } from '@prisma/client';
@@ -223,6 +227,21 @@ const adminUserListSelect = Prisma.validator<Prisma.usersSelect>()({
       club_selection_complete: true,
     },
   },
+  // Latest active operational enrollment: the class the list shows when the
+  // person holds no club office.
+  enrollments: {
+    where: { active: true, record_kind: 'OPERATIONAL' },
+    orderBy: { enrollment_date: 'desc' },
+    take: 1,
+    select: {
+      classes: {
+        select: {
+          name: true,
+          asset_code: true,
+        },
+      },
+    },
+  },
 });
 
 /**
@@ -253,6 +272,8 @@ const adminUserDetailSelect = Prisma.validator<Prisma.usersSelect>()({
   baptism: true,
   baptism_date: true,
   modified_at: true,
+  // Only the provider of each sign-in row: never the password hash or tokens.
+  account: { select: { providerId: true } },
   users_roles: {
     where: {
       active: true,
@@ -493,6 +514,10 @@ interface AdminUserListItem {
     name: string;
   } | null;
   roles: string[];
+  /** Global (system) roles only; `roles` mixes them with club roles. */
+  global_roles: string[];
+  /** Latest active operational enrollment, or null. */
+  current_class: { name: string; asset_code: string | null } | null;
   club_assignments: Array<{
     assignment_id: string;
     role_name: string;
@@ -644,7 +669,22 @@ interface AdminUserDetail extends AdminUserListItem {
   post_registration: MinimalPostRegistrationBlock | null;
   /** True while the admin invitation has not been accepted (R3.15). */
   invitation_pending: boolean;
+  /**
+   * How the person signs in: `password` (a credential row, the only kind an
+   * admin can reset) first, then each social provider (`google`, `apple`).
+   * Empty for a profile with no account of its own (a dependent).
+   */
+  sign_in_methods: string[];
   scope: ScopeMeta;
+}
+
+/** `credential` becomes `password`; providers are deduplicated, password first. */
+export function toSignInMethods(
+  accounts: ReadonlyArray<{ providerId: string }> | null | undefined,
+): string[] {
+  const providers = new Set((accounts ?? []).map((row) => row.providerId));
+  const social = [...providers].filter((p) => p !== 'credential').sort();
+  return providers.has('credential') ? ['password', ...social] : social;
 }
 
 /** Minimum gap between two invitations for the same user (R3.11). */
@@ -671,6 +711,7 @@ export class AdminUsersService {
     private readonly coordinationService: CoordinationService,
     private readonly memberScope: MemberTerritoryScopeService,
     private readonly tokenBlacklist: TokenBlacklistService,
+    private readonly auditLogs: AuditLogsService,
   ) {}
 
   async listUsers(
@@ -831,6 +872,7 @@ export class AdminUsersService {
         user.active === true &&
         !!user.email &&
         !(await this.betterAuthService.isAccountActivated(user.user_id)),
+      sign_in_methods: toSignInMethods(user.account),
       scope: this.toScopeMeta(scope),
     };
   }
@@ -918,6 +960,26 @@ export class AdminUsersService {
   }
 
   /**
+   * GET /admin/users/:userId/history. Same territorial cut as the detail read
+   * (404 ADMIN_USER_NOT_FOUND outside the actor scope); the role gate (admin,
+   * assistant-admin, super-admin) lives on the route.
+   */
+  async getUserHistory(
+    actorId: string,
+    userId: string,
+    opts: { limit?: number; cursor?: string },
+  ): Promise<ListByUserResult> {
+    if (opts.cursor !== undefined && !/^\d+$/.test(opts.cursor)) {
+      throw new AppBadRequestException(ErrorCode.VALIDATION_FAILED);
+    }
+    await this.assertUserInActorScope(actorId, userId);
+    return this.auditLogs.listByUser(userId, {
+      limit: opts.limit,
+      cursor: opts.cursor !== undefined ? BigInt(opts.cursor) : undefined,
+    });
+  }
+
+  /**
    * Gate for actions on another user's account (resend invitation, set
    * password, reset MFA): the target is in the actor's territory
    * (assertUserInActorScope: 404 otherwise) AND the actor could create every
@@ -932,7 +994,19 @@ export class AdminUsersService {
     userId: string,
   ): Promise<{ email: string | null; active: boolean | null }> {
     await this.assertUserInActorScope(actorId, userId);
+    return this.assertActorOutranksTarget(actorId, userId);
+  }
 
+  /**
+   * Tier half of assertCanManageUserAccount, for callers that already ran the
+   * territorial check: 403 GUARD_PERMISSION_DENIED unless the actor could
+   * create every active global role the target holds (so an equal or higher
+   * tier, and the actor's own account, are refused).
+   */
+  private async assertActorOutranksTarget(
+    actorId: string,
+    userId: string,
+  ): Promise<{ email: string | null; active: boolean | null }> {
     const globalRolesSelect = {
       email: true,
       active: true,
@@ -1062,7 +1136,33 @@ export class AdminUsersService {
     await this.authorizationContext.invalidateUserAuthorizationCache(userId);
   }
 
-  async updateUserApproval(userId: string, dto: UpdateUserApprovalDto) {
+  /**
+   * Gate for PATCH /admin/users/:userId*: the target is in the actor's
+   * territory (404 ADMIN_USER_NOT_FOUND otherwise), the actor does not
+   * deactivate/reject their own account (403
+   * ADMIN_USER_CANNOT_DEACTIVATE_SELF, also for super-admin) and strictly
+   * outranks the target's global roles (403 GUARD_PERMISSION_DENIED).
+   */
+  private async assertCanMutateUser(
+    actorId: string,
+    userId: string,
+    deactivating: boolean,
+  ): Promise<void> {
+    await this.assertUserInActorScope(actorId, userId);
+    if (deactivating && actorId === userId) {
+      throw new AppForbiddenException(
+        ErrorCode.ADMIN_USER_CANNOT_DEACTIVATE_SELF,
+      );
+    }
+    await this.assertActorOutranksTarget(actorId, userId);
+  }
+
+  async updateUserApproval(
+    actorId: string,
+    userId: string,
+    dto: UpdateUserApprovalDto,
+  ) {
+    await this.assertCanMutateUser(actorId, userId, !dto.approved);
     const updated = await this.prisma.users.update({
       where: { user_id: userId },
       data: {
@@ -1074,10 +1174,24 @@ export class AdminUsersService {
       },
     });
     if (!dto.approved) await this.revokeAccessOfDeactivatedUser(userId);
+    await this.auditLogs.recordEvent({
+      entity_type: 'user',
+      entity_id: userId,
+      action: dto.approved ? 'USER_APPROVED' : 'USER_REJECTED',
+      actor_user_id: actorId,
+      target_user_id: userId,
+    });
     return updated;
   }
 
-  async updateUser(userId: string, dto: UpdateAdminUserDto) {
+  async updateUser(actorId: string, userId: string, dto: UpdateAdminUserDto) {
+    await this.assertCanMutateUser(
+      actorId,
+      userId,
+      dto.active === false ||
+        dto.approval_status === user_approval_status.rejected,
+    );
+
     // Build an explicit update payload so that only known Prisma columns are
     // forwarded. This guards against clients that send legacy field names such
     // as `approval` (numeric) or `approved` (bool) that no longer exist on the
@@ -1098,6 +1212,23 @@ export class AdminUsersService {
       data,
     });
     if (data.active === false) await this.revokeAccessOfDeactivatedUser(userId);
+
+    // Field names only (never values): the history shows what changed.
+    const fields = Object.keys(data).filter((f) => f !== 'rejection_reason');
+    await this.auditLogs.recordEvent({
+      entity_type: 'user',
+      entity_id: userId,
+      action: 'USER_UPDATED',
+      actor_user_id: actorId,
+      target_user_id: userId,
+      changes: {
+        fields,
+        ...(typeof data.active === 'boolean' ? { active: data.active } : {}),
+        ...(data.approval_status !== undefined
+          ? { approval_status: data.approval_status }
+          : {}),
+      },
+    });
     return updated;
   }
 
@@ -2091,6 +2222,15 @@ export class AdminUsersService {
           }
         : null,
       roles,
+      global_roles: this.extractRoleNames(user.users_roles).sort((a, b) =>
+        a.localeCompare(b),
+      ),
+      current_class: user.enrollments?.[0]?.classes
+        ? {
+            name: user.enrollments[0].classes.name,
+            asset_code: user.enrollments[0].classes.asset_code,
+          }
+        : null,
       club_assignments: this.toCompactClubAssignments(
         user.club_role_assignments ?? [],
       ),

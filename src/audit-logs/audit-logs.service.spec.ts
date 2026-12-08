@@ -15,6 +15,9 @@ describe('AuditLogsService', () => {
     users: {
       findMany: jest.fn(),
     },
+    roles: {
+      findMany: jest.fn(),
+    },
   };
 
   beforeEach(async () => {
@@ -346,6 +349,134 @@ describe('AuditLogsService', () => {
       await runWithAuditContext(async () => {
         await service.recordEventOrThrow(event);
         expect(getAuditContext()?.explicitAuditRecorded).toBe(true);
+      });
+    });
+  });
+
+  describe('listByUser', () => {
+    const row = (id: bigint, over: Record<string, unknown> = {}) => ({
+      audit_log_id: id,
+      entity_type: 'user',
+      action: 'USER_UPDATED',
+      actor_user_id: 'actor-1',
+      changes: null,
+      target_scope: null,
+      created_at: new Date('2026-12-01T10:00:00.000Z'),
+      ...over,
+    });
+
+    beforeEach(() => {
+      mockPrisma.users.findMany.mockResolvedValue([
+        { user_id: 'actor-1', name: 'Ana', paternal_last_name: 'Lopez' },
+      ]);
+      mockPrisma.roles.findMany.mockResolvedValue([]);
+    });
+
+    it('filters by target user and service rows only, hiding reads and no-ops', async () => {
+      mockPrisma.audit_logs.findMany.mockResolvedValue([]);
+
+      await service.listByUser('user-1', {});
+
+      const arg = mockPrisma.audit_logs.findMany.mock.calls[0][0];
+      expect(arg.where).toEqual({
+        target_user_id: 'user-1',
+        source: 'service',
+        action: {
+          notIn: expect.arrayContaining([
+            'read',
+            'summary_viewed',
+            'RBAC_GLOBAL_ROLE_ASSIGNMENT_NOOP',
+          ]),
+        },
+      });
+      expect(arg.orderBy).toEqual({ audit_log_id: 'desc' });
+      expect(arg.take).toBe(51);
+    });
+
+    it('paginates: limit+1 rows give next_cursor, and the cursor is an exclusive lower bound', async () => {
+      mockPrisma.audit_logs.findMany.mockResolvedValue([
+        row(30n),
+        row(20n),
+        row(10n),
+      ]);
+
+      const page = await service.listByUser('user-1', {
+        limit: 2,
+        cursor: 40n,
+      });
+
+      const arg = mockPrisma.audit_logs.findMany.mock.calls[0][0];
+      expect(arg.where.audit_log_id).toEqual({ lt: 40n });
+      expect(arg.take).toBe(3);
+      expect(page.items.map((i) => i.audit_log_id)).toEqual(['30', '20']);
+      expect(page.next_cursor).toBe('20');
+    });
+
+    it('returns a null cursor on the last page and caps limit at 100', async () => {
+      mockPrisma.audit_logs.findMany.mockResolvedValue([row(5n)]);
+
+      const page = await service.listByUser('user-1', { limit: 500 });
+
+      expect(mockPrisma.audit_logs.findMany.mock.calls[0][0].take).toBe(101);
+      expect(page.next_cursor).toBeNull();
+    });
+
+    it('returns only the whitelisted shape (no raw changes, scopes or ids of the entity)', async () => {
+      mockPrisma.audit_logs.findMany.mockResolvedValue([
+        row(7n, {
+          changes: {
+            fields: ['active', 'rejection_reason', 'email'],
+            active: false,
+            password: 'x',
+          },
+        }),
+      ]);
+
+      const page = await service.listByUser('user-1', {});
+
+      expect(page.items[0]).toEqual({
+        audit_log_id: '7',
+        kind: 'USER_UPDATED',
+        actor: { user_id: 'actor-1', name: 'Ana', paternal_last_name: 'Lopez' },
+        created_at: '2026-12-01T10:00:00.000Z',
+        details: { fields: 'active', active: false, approval_status: null },
+      });
+    });
+
+    it('resolves the role name of a global role event', async () => {
+      mockPrisma.audit_logs.findMany.mockResolvedValue([
+        row(8n, {
+          entity_type: 'users_roles',
+          action: 'RBAC_GLOBAL_ROLE_ASSIGNED',
+          target_scope: { role_id: 'role-uuid', request_hash: 'h' },
+        }),
+      ]);
+      mockPrisma.roles.findMany.mockResolvedValue([
+        { role_id: 'role-uuid', role_name: 'director-lf' },
+      ]);
+
+      const page = await service.listByUser('user-1', {});
+
+      expect(page.items[0].kind).toBe('RBAC_GLOBAL_ROLE_ASSIGNED');
+      expect(page.items[0].details).toEqual({ role_name: 'director-lf' });
+    });
+
+    it('passes unknown actions through as kind with empty details and a null actor for system events', async () => {
+      mockPrisma.audit_logs.findMany.mockResolvedValue([
+        row(9n, {
+          entity_type: 'dependent_profile',
+          action: 'family.release.completed',
+          actor_user_id: null,
+          changes: { secret: 'x' },
+        }),
+      ]);
+
+      const page = await service.listByUser('user-1', {});
+
+      expect(page.items[0]).toMatchObject({
+        kind: 'family.release.completed',
+        actor: null,
+        details: {},
       });
     });
   });

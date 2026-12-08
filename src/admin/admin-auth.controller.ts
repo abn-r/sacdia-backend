@@ -114,6 +114,11 @@ export class AdminAuthController {
     description: 'Session ID to revoke',
   })
   @ApiResponse({ status: 200, description: 'Session revoked' })
+  @ApiResponse({
+    status: 403,
+    description:
+      'GUARD_PERMISSION_DENIED: the actor does not outrank the target (peer or higher tier, or self)',
+  })
   @ApiResponse({ status: 404, description: 'User or session not found' })
   async revokeUserSession(
     @Request() request: ExpressRequest & { user: { sub: string } },
@@ -155,6 +160,11 @@ export class AdminAuthController {
         },
       },
     },
+  })
+  @ApiResponse({
+    status: 403,
+    description:
+      'GUARD_PERMISSION_DENIED: the actor does not outrank the target (peer or higher tier, or self)',
   })
   @ApiResponse({ status: 404, description: 'User not found' })
   async revokeAllUserSessions(

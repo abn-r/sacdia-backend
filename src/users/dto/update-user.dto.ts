@@ -8,7 +8,6 @@ import {
   IsEnum,
   IsInt,
   Min,
-  Matches,
 } from 'class-validator';
 import { MaxLengthIfString } from '../../common/validation/max-length-if-string.decorator';
 import { Type } from 'class-transformer';
@@ -33,15 +32,6 @@ export class UpdateUserDto {
   @IsString()
   @MaxLengthIfString(100)
   maternal_last_name?: string;
-
-  @ApiPropertyOptional({ example: '+52 55 1234 5678' })
-  @IsOptional()
-  @IsString()
-  @MaxLengthIfString(25)
-  @Matches(/^\+?[\d\s\-(). ext]{7,25}$/, {
-    message: 'phone must be a valid phone number',
-  })
-  phone?: string;
 
   @ApiPropertyOptional({ example: 'Av. Reforma 123, CDMX' })
   @IsOptional()
