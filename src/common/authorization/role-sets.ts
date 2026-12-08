@@ -36,6 +36,20 @@ export const FIELD_ADMIN_ROLES: readonly GlobalRoleName[] = [
   GlobalRole.ASSISTANT_DIA,
 ];
 
+/**
+ * Single source for the camporee territory-write rule. Roles in
+ * `CAMPOREE_TERRITORY_WRITE_ROLES` write every camporee of their territory;
+ * `CAMPOREE_TERRITORY_READ_ONLY_ROLES` (union / division leadership) read the
+ * LOCAL camporees of their territory but never write them. Used by
+ * `TerritoryScopeValidator` and the `camporees.manage_territory` capability.
+ */
+export const CAMPOREE_TERRITORY_WRITE_ROLES: readonly GlobalRoleName[] =
+  ADMIN_SCOPE_ROLES;
+export const CAMPOREE_TERRITORY_READ_ONLY_ROLES: readonly GlobalRoleName[] = [
+  ...UNION_ROLES,
+  ...DIVISION_ROLES,
+];
+
 export const COORDINATOR_ROLES: readonly GlobalRoleName[] = [
   GlobalRole.COORDINATOR,
   GlobalRole.ZONE_COORDINATOR,

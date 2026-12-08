@@ -155,7 +155,11 @@ export class CamporeeVenuesController {
 
   @Post('union-camporees/:camporeeId/venues')
   @RequirePermissions('camporee_events:create')
-  @AuthorizationResource({ type: 'union_camporee', idParam: 'camporeeId' })
+  @AuthorizationResource({
+    type: 'union_camporee',
+    idParam: 'camporeeId',
+    organizerOnly: true,
+  })
   @ApiOperation({
     summary: "Create a venue scoped to the union camporee's union",
   })

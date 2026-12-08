@@ -4,7 +4,11 @@ import {
   AppNotFoundException,
 } from '../../../errors/app.exception';
 import { ErrorCode } from '../../../errors/error-codes';
-import { getRequestValue, parseEntityUuid } from '../request-values';
+import {
+  getRequestValue,
+  isWriteRequest,
+  parseEntityUuid,
+} from '../request-values';
 import type { PolicyContext, ResourcePolicy } from '../resource-policy';
 import type {
   CamporeeScopeLoader,
@@ -50,6 +54,7 @@ export class CamporeePaymentPolicy implements ResourcePolicy<'camporee_payment'>
       return this.territory.validateTerritoryScope(
         resolved,
         await this.loader.loadCamporeeScope(localCamporeeId),
+        isWriteRequest(request) ? 'write' : 'read',
       );
     }
 

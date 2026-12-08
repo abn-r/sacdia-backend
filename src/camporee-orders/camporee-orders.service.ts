@@ -1,5 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
+import { Prisma, type camporee_order_status_enum } from '@prisma/client';
 import {
   AppBadRequestException,
   AppConflictException,
@@ -18,6 +18,7 @@ import {
 } from './camporee-order-actor';
 import { CamporeeOrderDistributionService } from './distribution.service';
 import type { CreateCamporeeOrderDto } from './dto/create-camporee-order.dto';
+import type { ReviewQueueView } from './dto/review-queue.query.dto';
 import type { ListCamporeeOrdersQueryDto } from './dto/list-camporee-orders.query.dto';
 import {
   deriveDistributionStatus,
@@ -65,9 +66,65 @@ type OfferingRow = {
   };
 };
 
+const PERSON_NAME_SELECT = {
+  name: true,
+  paternal_last_name: true,
+  maternal_last_name: true,
+} as const;
+
 const ORDER_INCLUDE = {
   lines: { orderBy: { sequence: 'asc' as const } },
+  club: { select: { name: true } },
+  club_section: { select: { club_types: { select: { name: true } } } },
+  local_camporee: { select: { name: true } },
+  union_camporee: { select: { name: true } },
+  issuer: { select: PERSON_NAME_SELECT },
+  proofs: {
+    orderBy: { created_at: 'desc' as const },
+    take: 1,
+    select: {
+      status: true,
+      reject_reason: true,
+      reviewed_at: true,
+      reviewer: { select: PERSON_NAME_SELECT },
+    },
+  },
 } as const;
+
+function fullName(
+  person:
+    | {
+        name: string | null;
+        paternal_last_name: string | null;
+        maternal_last_name: string | null;
+      }
+    | null
+    | undefined,
+): string | null {
+  if (!person) {
+    return null;
+  }
+  const joined = [
+    person.name,
+    person.paternal_last_name,
+    person.maternal_last_name,
+  ]
+    .filter(Boolean)
+    .join(' ');
+  return joined || null;
+}
+
+/** Reviewer queue views mapped to the real status enum. */
+export const REVIEW_VIEW_STATUSES: Record<
+  ReviewQueueView,
+  camporee_order_status_enum[]
+> = {
+  review: ['PROOF_SUBMITTED'],
+  deliver: ['PAID'],
+  awaiting_payment: ['ISSUED'],
+  rejected: ['PROOF_REJECTED'],
+  closed: ['DELIVERED', 'CANCELLED', 'EXPIRED'],
+};
 
 type OrderRow = Prisma.camporee_ordersGetPayload<{
   include: typeof ORDER_INCLUDE;
@@ -258,23 +315,56 @@ export class CamporeeOrdersService {
     return orders.map((order) => this.toDto(order));
   }
 
-  async reviewQueue(actor: CamporeeOrderActor): Promise<CamporeeOrderView[]> {
+  private reviewScope(
+    actor: CamporeeOrderActor,
+  ): Prisma.camporee_ordersWhereInput {
     if (!actor.canReview) {
       throw new AppForbiddenException(ErrorCode.CAMPOREE_ORDER_FORBIDDEN);
     }
     if (!actor.globalAccess && typeof actor.localFieldId !== 'number') {
       throw new AppForbiddenException(ErrorCode.CAMPOREE_ORDER_FORBIDDEN);
     }
-    const scope: Prisma.camporee_ordersWhereInput = actor.globalAccess
-      ? {}
-      : { local_field_id: actor.localFieldId };
+    return actor.globalAccess ? {} : { local_field_id: actor.localFieldId };
+  }
+
+  async reviewQueue(
+    actor: CamporeeOrderActor,
+    view: ReviewQueueView = 'review',
+  ): Promise<CamporeeOrderView[]> {
+    const scope = this.reviewScope(actor);
     await this.expireDueOrders(scope);
+    const statuses = REVIEW_VIEW_STATUSES[view] ?? REVIEW_VIEW_STATUSES.review;
     const orders = await this.prisma.camporee_orders.findMany({
-      where: { ...scope, status: 'PROOF_SUBMITTED' },
+      where: { ...scope, status: { in: statuses } },
       include: ORDER_INCLUDE,
-      orderBy: { created_at: 'asc' },
+      orderBy: {
+        created_at: view === 'rejected' || view === 'closed' ? 'desc' : 'asc',
+      },
     });
     return orders.map((order) => this.toDto(order));
+  }
+
+  /** Per-view counts for the reviewer inbox (single groupBy). */
+  async reviewQueueCounts(
+    actor: CamporeeOrderActor,
+  ): Promise<Record<ReviewQueueView, number>> {
+    const scope = this.reviewScope(actor);
+    const groups = await this.prisma.camporee_orders.groupBy({
+      by: ['status'],
+      where: scope,
+      _count: { _all: true },
+    });
+    const byStatus = new Map<string, number>(
+      groups.map((g) => [g.status, g._count._all]),
+    );
+    const counts = {} as Record<ReviewQueueView, number>;
+    for (const view of Object.keys(REVIEW_VIEW_STATUSES) as ReviewQueueView[]) {
+      counts[view] = REVIEW_VIEW_STATUSES[view].reduce(
+        (sum, st) => sum + (byStatus.get(st) ?? 0),
+        0,
+      );
+    }
+    return counts;
   }
 
   async get(
@@ -971,6 +1061,9 @@ export class CamporeeOrdersService {
 
   private toDto(order: OrderRow): CamporeeOrderView {
     const lines = [...order.lines].sort((a, b) => a.sequence - b.sequence);
+    const latestProof = order.proofs?.[0];
+    const lastProof =
+      latestProof?.status === 'REJECTED' ? latestProof : undefined;
     return {
       camporee_order_id: order.camporee_order_id,
       local_field_id: order.local_field_id,
@@ -991,6 +1084,14 @@ export class CamporeeOrdersService {
       authorized_by_id: order.authorized_by_id,
       authorized_at: order.authorized_at,
       authorization_reason: order.authorization_reason,
+      club_name: order.club?.name ?? null,
+      section_name: order.club_section?.club_types?.name ?? null,
+      camporee_name:
+        order.local_camporee?.name ?? order.union_camporee?.name ?? null,
+      issued_by_name: fullName(order.issuer),
+      rejection_reason: lastProof?.reject_reason ?? null,
+      rejected_at: lastProof?.reviewed_at ?? null,
+      rejected_by_name: fullName(lastProof?.reviewer),
       delivered_to_section_by_id: order.delivered_to_section_by_id,
       delivered_to_section_at: order.delivered_to_section_at,
       bank_name: order.bank_name,

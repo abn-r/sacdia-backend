@@ -1,4 +1,8 @@
-import { getRequestValue, getRequiredNumericValue } from '../request-values';
+import {
+  getRequestValue,
+  getRequiredNumericValue,
+  isWriteRequest,
+} from '../request-values';
 import type { PolicyContext, ResourcePolicy } from '../resource-policy';
 import type {
   CamporeeScopeLoader,
@@ -22,6 +26,7 @@ export class CamporeePolicy implements ResourcePolicy<'camporee'> {
     return this.territory.validateTerritoryScope(
       resolved,
       await this.loader.loadCamporeeScope(camporeeId),
+      isWriteRequest(request) ? 'write' : 'read',
     );
   }
 }

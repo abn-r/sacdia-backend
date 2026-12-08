@@ -13,6 +13,7 @@ import type {
 import { assertClubAccess } from './policies/scope/club-access';
 import {
   getRequestValue,
+  isWriteRequest,
   parseEntityUuid,
   parseTenantId,
   requireMainClubId,
@@ -91,6 +92,7 @@ export class TenantBindingEnforcer {
           this.territory.validateTerritoryScope(
             resolved,
             await this.loader.loadCamporeeScope(tenantId),
+            isWriteRequest(request) ? 'write' : 'read',
           );
           break;
         case 'union_camporee':

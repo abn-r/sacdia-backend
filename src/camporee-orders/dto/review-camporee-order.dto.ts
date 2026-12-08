@@ -1,20 +1,27 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { IsNotEmpty, IsOptional, IsString } from 'class-validator';
+import { Transform } from 'class-transformer';
 import { MaxLengthIfString } from '../../common/validation/max-length-if-string.decorator';
+import { IsOptional, IsString, MaxLength, MinLength } from 'class-validator';
 
 export class RejectCamporeeOrderDto {
-  @ApiProperty({ maxLength: 500 })
+  @ApiProperty({ minLength: 5, maxLength: 500 })
+  @Transform(({ value }) =>
+    typeof value === 'string' ? value.trim() : (value as unknown),
+  )
   @IsString()
-  @IsNotEmpty()
-  @MaxLengthIfString(500)
+  @MinLength(5)
+  @MaxLength(500)
   reason!: string;
 }
 
 export class AuthorizeWithoutProofDto {
-  @ApiProperty({ maxLength: 500 })
+  @ApiProperty({ minLength: 5, maxLength: 500 })
+  @Transform(({ value }) =>
+    typeof value === 'string' ? value.trim() : (value as unknown),
+  )
   @IsString()
-  @IsNotEmpty()
-  @MaxLengthIfString(500)
+  @MinLength(5)
+  @MaxLength(500)
   reason!: string;
 }
 

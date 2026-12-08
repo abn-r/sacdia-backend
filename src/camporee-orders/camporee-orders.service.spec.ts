@@ -247,6 +247,7 @@ describe('CamporeeOrdersService', () => {
         findMany: jest.fn().mockResolvedValue([]),
         update: jest.fn(),
         updateMany: jest.fn().mockResolvedValue({ count: 0 }),
+        groupBy: jest.fn().mockResolvedValue([]),
       },
       camporee_order_proofs: {
         findFirst: jest.fn(),
@@ -665,7 +666,7 @@ describe('CamporeeOrdersService', () => {
 
     it('lists the LF review queue of PROOF_SUBMITTED orders', async () => {
       prisma.camporee_orders.findMany.mockImplementation(
-        ({ where }: { where: { status?: string } }) => {
+        ({ where }: { where: { status?: unknown } }) => {
           if (where.status === 'ISSUED') {
             return [];
           }
@@ -678,13 +679,14 @@ describe('CamporeeOrdersService', () => {
       expect(result).toHaveLength(1);
       expect(result[0]?.status).toBe('PROOF_SUBMITTED');
       const submittedCall = prisma.camporee_orders.findMany.mock.calls.find(
-        ([args]: [{ where: { status?: string } }]) =>
-          args.where.status === 'PROOF_SUBMITTED',
+        ([args]: [{ where: { status?: unknown } }]) =>
+          JSON.stringify(args.where.status) ===
+          JSON.stringify({ in: ['PROOF_SUBMITTED'] }),
       );
       expect(submittedCall?.[0]).toEqual(
         expect.objectContaining({
           where: expect.objectContaining({
-            status: 'PROOF_SUBMITTED',
+            status: { in: ['PROOF_SUBMITTED'] },
             local_field_id: LF_10,
           }),
         }),
@@ -693,7 +695,7 @@ describe('CamporeeOrdersService', () => {
 
     it('lists the review queue without a local-field filter for globalAccess', async () => {
       prisma.camporee_orders.findMany.mockImplementation(
-        ({ where }: { where: { status?: string } }) => {
+        ({ where }: { where: { status?: unknown } }) => {
           if (where.status === 'ISSUED') {
             return [];
           }
@@ -706,10 +708,131 @@ describe('CamporeeOrdersService', () => {
       );
 
       const submittedCall = prisma.camporee_orders.findMany.mock.calls.find(
-        ([args]: [{ where: { status?: string; local_field_id?: number } }]) =>
-          args.where.status === 'PROOF_SUBMITTED',
+        ([args]: [{ where: { status?: unknown; local_field_id?: number } }]) =>
+          JSON.stringify(args.where.status) ===
+          JSON.stringify({ in: ['PROOF_SUBMITTED'] }),
       );
       expect(submittedCall?.[0].where.local_field_id).toBeUndefined();
+    });
+
+    it.each([
+      [undefined, ['PROOF_SUBMITTED']],
+      ['review', ['PROOF_SUBMITTED']],
+      ['deliver', ['PAID']],
+      ['awaiting_payment', ['ISSUED']],
+      ['rejected', ['PROOF_REJECTED']],
+      ['closed', ['DELIVERED', 'CANCELLED', 'EXPIRED']],
+    ])('maps review view %s to statuses %j', async (view, statuses) => {
+      prisma.camporee_orders.findMany.mockResolvedValue([]);
+
+      await service.reviewQueue(lfReviewer(), view as any);
+
+      const calls = prisma.camporee_orders.findMany.mock.calls;
+      const last = calls[calls.length - 1][0];
+      expect(last.where).toEqual(
+        expect.objectContaining({
+          status: { in: statuses },
+          local_field_id: LF_10,
+        }),
+      );
+    });
+
+    it('returns per-view counts from one groupBy', async () => {
+      prisma.camporee_orders.groupBy.mockResolvedValue([
+        { status: 'PROOF_SUBMITTED', _count: { _all: 3 } },
+        { status: 'PAID', _count: { _all: 2 } },
+        { status: 'ISSUED', _count: { _all: 4 } },
+        { status: 'PROOF_REJECTED', _count: { _all: 1 } },
+        { status: 'DELIVERED', _count: { _all: 5 } },
+        { status: 'CANCELLED', _count: { _all: 1 } },
+      ]);
+
+      const counts = await service.reviewQueueCounts(lfReviewer());
+
+      expect(prisma.camporee_orders.groupBy).toHaveBeenCalledTimes(1);
+      expect(counts).toEqual({
+        review: 3,
+        deliver: 2,
+        awaiting_payment: 4,
+        rejected: 1,
+        closed: 6,
+      });
+    });
+
+    it('selects display names in the same query and exposes them flat', async () => {
+      prisma.camporee_orders.findMany.mockResolvedValue([
+        existingOrder({
+          status: 'PROOF_REJECTED',
+          club: { name: 'Club Orión' },
+          club_section: { club_types: { name: 'Conquistadores' } },
+          local_camporee: { name: 'Camporee Local 2026' },
+          union_camporee: null,
+          issuer: {
+            name: 'Mateo',
+            paternal_last_name: 'Herrera',
+            maternal_last_name: null,
+          },
+          proofs: [
+            {
+              status: 'REJECTED',
+              reject_reason: 'Monto ilegible',
+              reviewed_at: new Date('2026-08-25T10:00:00.000Z'),
+              reviewer: {
+                name: 'Rosa',
+                paternal_last_name: 'Díaz',
+                maternal_last_name: 'Paz',
+              },
+            },
+          ],
+        }),
+      ]);
+
+      const [order] = await service.reviewQueue(lfReviewer(), 'rejected');
+
+      const args = prisma.camporee_orders.findMany.mock.calls.at(-1)[0];
+      expect(args.include).toEqual(
+        expect.objectContaining({
+          club: expect.anything(),
+          club_section: expect.anything(),
+          local_camporee: expect.anything(),
+          union_camporee: expect.anything(),
+          issuer: expect.anything(),
+          proofs: expect.anything(),
+        }),
+      );
+      expect(order).toEqual(
+        expect.objectContaining({
+          club_name: 'Club Orión',
+          section_name: 'Conquistadores',
+          camporee_name: 'Camporee Local 2026',
+          issued_by_name: 'Mateo Herrera',
+          rejection_reason: 'Monto ilegible',
+          rejected_by_name: 'Rosa Díaz Paz',
+        }),
+      );
+      expect(order?.rejected_at).toEqual(new Date('2026-08-25T10:00:00.000Z'));
+    });
+
+    it('returns null rejection fields when the latest proof is not rejected', async () => {
+      prisma.camporee_orders.findUnique.mockResolvedValue(
+        existingOrder({
+          status: 'PROOF_SUBMITTED',
+          proofs: [
+            {
+              status: 'SUBMITTED',
+              reject_reason: null,
+              reviewed_at: null,
+              reviewer: null,
+            },
+          ],
+        }),
+      );
+
+      const order = await service.get('order-1', lfReviewer());
+
+      expect(order.rejection_reason).toBeNull();
+      expect(order.rejected_at).toBeNull();
+      expect(order.rejected_by_name).toBeNull();
     });
 
     it('forbids the review queue to a club issuer', async () => {

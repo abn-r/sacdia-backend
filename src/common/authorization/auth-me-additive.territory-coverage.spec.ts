@@ -40,6 +40,8 @@ const BASELINE_KEYS = [
   'camporee_supplies.deliver',
   'camporee_supplies.plan',
   'camporee_supplies.review_payment',
+  // Added after B8 (camporee territory-write rule), not part of this change.
+  'camporees.manage_territory',
   'catalogs.edit',
   'catalogs.manage_protected',
   'certificates.review_imports',

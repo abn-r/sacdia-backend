@@ -46,6 +46,13 @@ export type CamporeeOrderView = {
   authorized_by_id: string | null;
   authorized_at: Date | null;
   authorization_reason: string | null;
+  club_name: string | null;
+  section_name: string | null;
+  camporee_name: string | null;
+  issued_by_name: string | null;
+  rejection_reason: string | null;
+  rejected_at: Date | null;
+  rejected_by_name: string | null;
   delivered_to_section_by_id: string | null;
   delivered_to_section_at: Date | null;
   bank_name: string | null;

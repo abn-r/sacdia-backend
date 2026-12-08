@@ -38,6 +38,7 @@ import {
 } from './camporee-order-actor';
 import { CamporeeOrdersService } from './camporee-orders.service';
 import { CreateCamporeeOrderDto } from './dto/create-camporee-order.dto';
+import { ReviewQueueQueryDto } from './dto/review-queue.query.dto';
 import { ListCamporeeOrdersQueryDto } from './dto/list-camporee-orders.query.dto';
 import {
   AuthorizeWithoutProofDto,
@@ -139,13 +140,19 @@ export class CamporeeOrdersController {
   @RequirePermissions(CAMPOREE_ORDERS_REVIEW)
   @AuthorizationResource({ type: 'global' })
   @ApiOperation({
-    summary: 'Bandeja de revisión de pedidos con comprobante (Campo Local)',
+    summary:
+      'Bandeja de pedidos del Campo Local por vista (default review = comprobante enviado); incluye counts por vista',
   })
-  async reviewQueue(@Req() request: RequestWithProfile) {
-    return {
-      status: 'success',
-      data: await this.orders.reviewQueue(resolveCamporeeOrderActor(request)),
-    };
+  async reviewQueue(
+    @Query() query: ReviewQueueQueryDto,
+    @Req() request: RequestWithProfile,
+  ) {
+    const actor = resolveCamporeeOrderActor(request);
+    const [data, counts] = await Promise.all([
+      this.orders.reviewQueue(actor, query.view ?? 'review'),
+      this.orders.reviewQueueCounts(actor),
+    ]);
+    return { status: 'success', data, counts };
   }
 
   @Get('camporee-orders/:orderId')

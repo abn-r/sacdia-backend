@@ -47,11 +47,13 @@ import {
   type GlobalAuthorizationGrant,
 } from '../common/services/authorization-context.service';
 import { resolveActorTerritoryScope } from '../common/authorization/actor-territory-scope';
+import { CAMPOREE_TERRITORY_WRITE_ROLES } from '../common/authorization/role-sets';
 import { AchievementsService } from '../achievements/achievements.service';
 import pLimit from 'p-limit';
 import {
   CamporeeLifecyclePolicy,
   type CamporeeLifecycleContext,
+  type CamporeePhase,
 } from './policies';
 import { ClubRole, GlobalRole } from '../common/authorization/roles';
 
@@ -357,6 +359,9 @@ export class CamporeesService {
               end_date: true,
             },
           },
+          _count: {
+            select: CamporeesService.listCounterSelect(),
+          },
         },
         orderBy: { created_at: 'desc' },
         skip: pagination?.skip ?? 0,
@@ -365,8 +370,9 @@ export class CamporeesService {
       this.prisma.local_camporees.count({ where }),
     ]);
 
+    const counted = await this.withListCounters(data, 'camporee_id');
     return createPaginatedResult(
-      data,
+      counted.map((row) => this.withPhase(row)),
       total,
       pagination ?? new PaginationDto(),
     );
@@ -411,7 +417,7 @@ export class CamporeesService {
       });
     }
 
-    return camporee;
+    return this.withPhase(camporee);
   }
 
   /**
@@ -667,6 +673,12 @@ export class CamporeesService {
               },
             },
           },
+          _count: {
+            select: {
+              ...CamporeesService.listCounterSelect(),
+              union_camporee_local_fields: { where: { active: true } },
+            },
+          },
         },
         orderBy: { created_at: 'desc' },
         skip: pagination?.skip ?? 0,
@@ -675,8 +687,9 @@ export class CamporeesService {
       this.prisma.union_camporees.count({ where }),
     ]);
 
+    const counted = await this.withListCounters(data, 'union_camporee_id');
     return createPaginatedResult(
-      data,
+      counted.map((row) => this.withPhase(row)),
       total,
       pagination ?? new PaginationDto(),
     );
@@ -726,7 +739,7 @@ export class CamporeesService {
       );
     }
 
-    return camporee;
+    return this.withPhase(camporee);
   }
 
   /**
@@ -3962,27 +3975,29 @@ export class CamporeesService {
       return;
     }
 
-    if (scope.type === 'union') {
+    // Union and division leadership read local camporees of their territory
+    // but never create them. Admin-scope roles (admin, assistant-admin) keep
+    // writing every camporee of their territory, even with a union or
+    // division scope.
+    const managesTerritory =
+      !!authorization &&
+      this.hasGlobalRole(authorization.grants.global_roles, [
+        ...CAMPOREE_TERRITORY_WRITE_ROLES,
+      ]);
+    if (managesTerritory && scope.type === 'union') {
       const localField = await this.prisma.local_fields.findUnique({
         where: { local_field_id: localFieldId },
         select: { union_id: true },
       });
-
       if (localField?.union_id === scope.id) {
         return;
       }
-
-      throw new AppForbiddenException(
-        ErrorCode.CAMPOREE_LOCAL_FIELD_ACCESS_DENIED,
-      );
     }
-
-    if (scope.type === 'division') {
+    if (managesTerritory && scope.type === 'division') {
       const localField = await this.prisma.local_fields.findUnique({
         where: { local_field_id: localFieldId },
         select: { unions: { select: { division_id: true } } },
       });
-
       if (localField?.unions?.division_id === scope.id) {
         return;
       }
@@ -4128,6 +4143,103 @@ export class CamporeesService {
         (existing?.timezone as string | undefined) ??
         CamporeesService.DEFAULT_CAMPOREE_TIMEZONE,
       timezoneVerifiedAt: this.timestamp(existing?.timezone_verified_at),
+    };
+  }
+
+  /** Enrolled = active and not pending/rejected (registered or approved). */
+  private static listCounterSelect() {
+    const enrolled = {
+      where: {
+        active: true,
+        status: { in: ['registered', 'approved'] },
+      },
+    };
+    return {
+      attending_clubs_camporees: enrolled,
+      attending_members_camporees: enrolled,
+    };
+  }
+
+  /**
+   * Replaces the Prisma `_count` of list rows with the public counters:
+   * enrolled_clubs_count, enrolled_people_count, pending_count (pending clubs
+   * + members + payments, same set as GET /camporees/:id/pending) and, for
+   * union rows, local_fields_count. Pending counts use one extra grouped
+   * query for payments (not reachable through `_count`), never per row.
+   */
+  private async withListCounters<T extends { _count?: any }>(
+    rows: T[],
+    key: 'camporee_id' | 'union_camporee_id',
+  ): Promise<Array<Omit<T, '_count'> & Record<string, number>>> {
+    if (rows.length === 0) {
+      return [];
+    }
+    const idField =
+      key === 'camporee_id' ? 'local_camporee_id' : 'union_camporee_id';
+    const ids = rows.map((row) => (row as any)[idField] as number);
+
+    const [pendingClubs, pendingMembers, pendingPayments] = await Promise.all([
+      this.prisma.camporee_clubs.groupBy({
+        by: [key],
+        where: {
+          [key]: { in: ids },
+          status: 'pending_approval',
+          active: true,
+        },
+        _count: { _all: true },
+      }),
+      this.prisma.camporee_members.groupBy({
+        by: [key],
+        where: {
+          [key]: { in: ids },
+          status: 'pending_approval',
+          active: true,
+        },
+        _count: { _all: true },
+      }),
+      this.prisma.camporee_payments.findMany({
+        where: {
+          status: 'pending_approval',
+          camporee_member: { [key]: { in: ids } },
+        },
+        select: { camporee_member: { select: { [key]: true } } },
+      }),
+    ]);
+
+    const pending = new Map<number, number>();
+    const add = (id: number | null | undefined, n: number) => {
+      if (typeof id === 'number') {
+        pending.set(id, (pending.get(id) ?? 0) + n);
+      }
+    };
+    for (const g of [...pendingClubs, ...pendingMembers]) {
+      add((g as any)[key], (g as any)._count._all);
+    }
+    for (const p of pendingPayments) {
+      add((p as any).camporee_member?.[key], 1);
+    }
+
+    return rows.map((row) => {
+      const { _count, ...rest } = row as any;
+      return {
+        ...rest,
+        enrolled_clubs_count: _count?.attending_clubs_camporees ?? 0,
+        enrolled_people_count: _count?.attending_members_camporees ?? 0,
+        pending_count: pending.get(rest[idField]) ?? 0,
+        ...(key === 'union_camporee_id'
+          ? { local_fields_count: _count?.union_camporee_local_fields ?? 0 }
+          : {}),
+      };
+    });
+  }
+
+  /** Adds the computed lifecycle `phase` to a camporee row (read responses). */
+  private withPhase<T extends object>(row: T): T & { phase: CamporeePhase } {
+    return {
+      ...row,
+      phase: this.camporeeLifecyclePolicy.resolve(
+        this.lifecycleContextFromDto({}, row as Record<string, unknown>),
+      ),
     };
   }
 

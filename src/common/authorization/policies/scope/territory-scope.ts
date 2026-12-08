@@ -10,6 +10,10 @@ import type {
 } from '../../../services/authorization-context.service';
 import type { InstitutionalHierarchyService } from '../../../services/institutional-hierarchy.service';
 import { ActorScope } from '../../actor-scope';
+import {
+  CAMPOREE_TERRITORY_READ_ONLY_ROLES,
+  CAMPOREE_TERRITORY_WRITE_ROLES,
+} from '../../role-sets';
 import { GlobalRole } from '../../roles';
 
 export type ResolvedTerritoryScope = {
@@ -97,9 +101,18 @@ export class TerritoryScopeValidator {
     throw new AppForbiddenException(ErrorCode.GUARD_CLUB_SCOPE_REQUIRED);
   }
 
+  /**
+   * Local camporee scope. `access: 'write'` reflects the product rule that
+   * a local camporee is written by its own local field and by admin /
+   * assistant-admin / super-admin within their territory. The RESULT is
+   * role-based: actors whose access comes only from a union or division
+   * role (director/assistant union, director/assistant dia) keep READ access
+   * but get CAMPOREE_LOCAL_FIELD_ACCESS_DENIED on writes.
+   */
   validateTerritoryScope(
     resolved: ResolvedAuthorizationProfile,
     resourceScope: ResolvedTerritoryScope,
+    access: 'read' | 'write' = 'read',
   ): boolean {
     if (
       this.authorizationContext.canAccessHierarchyScope(
@@ -108,6 +121,17 @@ export class TerritoryScopeValidator {
         'current-write',
       )
     ) {
+      if (access === 'write') {
+        const actor = ActorScope.from(resolved);
+        if (
+          actor.hasAnyRole(CAMPOREE_TERRITORY_READ_ONLY_ROLES) &&
+          !actor.hasAnyRole(CAMPOREE_TERRITORY_WRITE_ROLES)
+        ) {
+          throw new AppForbiddenException(
+            ErrorCode.CAMPOREE_LOCAL_FIELD_ACCESS_DENIED,
+          );
+        }
+      }
       return true;
     }
 

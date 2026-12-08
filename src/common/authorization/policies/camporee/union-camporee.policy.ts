@@ -1,4 +1,8 @@
-import { getRequestValue, getRequiredNumericValue } from '../request-values';
+import {
+  getRequestValue,
+  getRequiredNumericValue,
+  isWriteRequest,
+} from '../request-values';
 import type { PolicyContext, ResourcePolicy } from '../resource-policy';
 import type {
   CamporeeScopeLoader,
@@ -19,9 +23,13 @@ export class UnionCamporeePolicy implements ResourcePolicy<'union_camporee'> {
       'Union camporee ID not found in request',
     );
 
-    return this.territory.validateUnionCamporeeScope(
-      resolved,
-      await this.loader.loadUnionCamporeeScope(camporeeId),
-    );
+    const scope = await this.loader.loadUnionCamporeeScope(camporeeId);
+    // `organizerOnly` routes (events, venues, staff, judges) are organizer
+    // configuration: participating local fields may read but not write.
+    if (resource.organizerOnly && isWriteRequest(request)) {
+      this.territory.assertUnionCamporeeOwnerScope(resolved, scope);
+      return true;
+    }
+    return this.territory.validateUnionCamporeeScope(resolved, scope);
   }
 }
