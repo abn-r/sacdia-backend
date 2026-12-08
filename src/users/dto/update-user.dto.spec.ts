@@ -29,3 +29,13 @@ describe('UpdateUserDto dates', () => {
     },
   );
 });
+
+describe('UpdateUserDto fields', () => {
+  it('has no phone: users has no phone column, so the global pipe refuses it with a 400 instead of Prisma failing with a 500', async () => {
+    const errors = await validate(
+      plainToInstance(UpdateUserDto, { phone: '+52 55 1234 5678' }),
+      { whitelist: true, forbidNonWhitelisted: true },
+    );
+    expect(errors.map((error) => error.property)).toEqual(['phone']);
+  });
+});
