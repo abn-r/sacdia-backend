@@ -47,6 +47,12 @@ import {
   ADMIN_SCOPE_ROLES,
   FIELD_ADMIN_ROLES,
 } from '../common/authorization/role-sets';
+import {
+  type ActorTerritoryScope,
+  clubsWhereForActor,
+  hasTerritorialRecorte,
+  resolveActorTerritoryScope,
+} from '../common/authorization/actor-territory-scope';
 
 type CamporeeScope = { type: CamporeeScopeType; camporeeId: number };
 type PrismaLike = Record<string, any>;
@@ -223,16 +229,32 @@ const OFFICIAL_RESULT_INCLUDE = {
   },
 } as const;
 
+type TerritoryCut = Extract<
+  ActorTerritoryScope,
+  { level: 'division' | 'union' | 'local_field' }
+>;
+
+/** Territory that owns a camporee: its local field (local only), union and division. */
+type CamporeeOwner = {
+  localFieldId?: number;
+  unionId?: number;
+  divisionId?: number;
+};
+
 /**
  * Who reads camporee scores and how much of them:
- * - `full`: every section (platform admins, field/union/division roles).
+ * - `full`: every section. Super-admin, and admin or field/union/division
+ *   roles whose territory owns the camporee.
  * - `district`: a pastor; clubs of their assigned districts + own sections.
- * - `own`: club roles and members; their own sections only.
+ * - `own`: their own sections only, without position. Club roles and
+ *   members; also an admin-scope or field role whose territory does not own
+ *   the camporee (a local field in its union's camporee), which adds the
+ *   sections of its territory (`territory`).
  */
 type ScoreViewer =
   | { kind: 'full' }
   | { kind: 'district'; districtIds: Set<number>; ownSectionIds: Set<number> }
-  | { kind: 'own'; ownSectionIds: Set<number> };
+  | { kind: 'own'; ownSectionIds: Set<number>; territory?: TerritoryCut };
 
 /** Global roles that see the full camporee leaderboard (with positions). */
 const LEADERBOARD_FULL_VIEW_ROLES = [
@@ -986,6 +1008,7 @@ export class CamporeeScoringService {
       const viewer = await this.resolveScoreViewer(
         resolved.authorization,
         actorUserId,
+        this.getEventScope(event),
       );
       if (viewer.kind !== 'full') {
         const section = await this.db().club_sections.findUnique({
@@ -993,7 +1016,17 @@ export class CamporeeScoringService {
           select: { clubs: { select: { districlub_type_id: true } } },
         });
         const districtId = section?.clubs?.districlub_type_id ?? null;
-        if (!this.viewerSeesSection(viewer, clubSectionId, districtId)) {
+        const territorySectionIds = await this.territorySectionIds(viewer, [
+          clubSectionId,
+        ]);
+        if (
+          !this.viewerSeesSection(
+            viewer,
+            clubSectionId,
+            districtId,
+            territorySectionIds,
+          )
+        ) {
           throw new AppForbiddenException(ErrorCode.CAMPOREE_SCORING_FORBIDDEN);
         }
       }
@@ -1901,8 +1934,10 @@ export class CamporeeScoringService {
 
   /**
    * Official standings, by who asks:
-   * - `full`: platform admins and field/union/division roles see every
-   *   section with its position.
+   * - `full`: super-admin, and admin or field/union/division roles whose
+   *   territory owns the camporee, see every section with its position. A
+   *   local field in its union's camporee falls to `own` with the sections
+   *   of its own clubs.
    * - `district`: a pastor sees the sections of the clubs in the districts
    *   assigned to them (`district_investiture_pastors`, active rows) plus
    *   their own club sections, ranked among themselves.
@@ -1991,14 +2026,27 @@ export class CamporeeScoringService {
       ...row
     }: (typeof ranked)[number]) => row;
 
-    const viewer = await this.resolveScoreViewer(authorization, actorUserId);
+    const viewer = await this.resolveScoreViewer(
+      authorization,
+      actorUserId,
+      scope,
+    );
 
     if (viewer.kind === 'full') {
       return { scope, visibility: 'full', rows: ranked.map(toRow) };
     }
 
+    const territorySectionIds = await this.territorySectionIds(
+      viewer,
+      ranked.map((row) => row.club_section_id),
+    );
     const visible = ranked.filter((row) =>
-      this.viewerSeesSection(viewer, row.club_section_id, row.district_id),
+      this.viewerSeesSection(
+        viewer,
+        row.club_section_id,
+        row.district_id,
+        territorySectionIds,
+      ),
     );
 
     if (viewer.kind === 'district') {
@@ -2118,16 +2166,25 @@ export class CamporeeScoringService {
   private async resolveScoreViewer(
     authorization: AuthorizationSnapshot | undefined,
     actorUserId: string | undefined,
+    scope: CamporeeScope,
   ): Promise<ScoreViewer> {
-    if (this.canViewFullLeaderboard(authorization)) {
-      return { kind: 'full' };
-    }
-
     const ownSectionIds = new Set(
       (authorization?.grants.club_assignments ?? []).map(
         (assignment) => assignment.section.club_section_id,
       ),
     );
+
+    if (this.canViewFullLeaderboard(authorization)) {
+      // The role alone is not enough: the actor's territory must own the
+      // camporee. A local field taking part in its union's camporee only
+      // sees its own sections.
+      const tier = resolveActorTerritoryScope(authorization);
+      if (tier.level === 'all') return { kind: 'full' };
+      if (!hasTerritorialRecorte(tier)) return { kind: 'own', ownSectionIds };
+      const owner = await this.resolveCamporeeOwner(scope);
+      if (this.territoryOwnsCamporee(tier, owner)) return { kind: 'full' };
+      return { kind: 'own', ownSectionIds, territory: tier };
+    }
 
     if (this.hasLeaderboardGlobalRole(authorization, [GlobalRole.PASTOR])) {
       const rows = actorUserId
@@ -2150,14 +2207,78 @@ export class CamporeeScoringService {
     viewer: ScoreViewer,
     clubSectionId: number,
     districtId: number | null,
+    territorySectionIds: ReadonlySet<number> = new Set(),
   ): boolean {
     if (viewer.kind === 'full') return true;
     if (viewer.ownSectionIds.has(clubSectionId)) return true;
-    return (
-      viewer.kind === 'district' &&
-      districtId !== null &&
-      viewer.districtIds.has(districtId)
+    if (viewer.kind === 'own') return territorySectionIds.has(clubSectionId);
+    return districtId !== null && viewer.districtIds.has(districtId);
+  }
+
+  /** Of the given sections, those whose club sits in the viewer's territory. */
+  private async territorySectionIds(
+    viewer: ScoreViewer,
+    clubSectionIds: number[],
+  ): Promise<Set<number>> {
+    if (viewer.kind !== 'own' || !viewer.territory) return new Set();
+    if (clubSectionIds.length === 0) return new Set();
+    const rows = await this.db().club_sections.findMany({
+      where: {
+        club_section_id: { in: clubSectionIds },
+        clubs: clubsWhereForActor(viewer.territory),
+      },
+      select: { club_section_id: true },
+    });
+    return new Set(
+      rows.map((row: { club_section_id: number }) => row.club_section_id),
     );
+  }
+
+  private async resolveCamporeeOwner(
+    scope: CamporeeScope,
+  ): Promise<CamporeeOwner> {
+    if (scope.type === 'local') {
+      const camporee = await this.db().local_camporees.findUnique({
+        where: { local_camporee_id: scope.camporeeId },
+        select: {
+          local_field_id: true,
+          local_fields: {
+            select: {
+              union_id: true,
+              unions: { select: { division_id: true } },
+            },
+          },
+        },
+      });
+      return {
+        localFieldId: camporee?.local_field_id ?? undefined,
+        unionId: camporee?.local_fields?.union_id ?? undefined,
+        divisionId: camporee?.local_fields?.unions?.division_id ?? undefined,
+      };
+    }
+
+    const camporee = await this.db().union_camporees.findUnique({
+      where: { union_camporee_id: scope.camporeeId },
+      select: { union_id: true, unions: { select: { division_id: true } } },
+    });
+    return {
+      unionId: camporee?.union_id ?? undefined,
+      divisionId: camporee?.unions?.division_id ?? undefined,
+    };
+  }
+
+  private territoryOwnsCamporee(
+    tier: TerritoryCut,
+    owner: CamporeeOwner,
+  ): boolean {
+    switch (tier.level) {
+      case 'division':
+        return owner.divisionId === tier.divisionId;
+      case 'union':
+        return owner.unionId === tier.unionId;
+      case 'local_field':
+        return owner.localFieldId === tier.localFieldId;
+    }
   }
 
   private hasLeaderboardGlobalRole(
