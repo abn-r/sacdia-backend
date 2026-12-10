@@ -1842,7 +1842,10 @@ ON CONFLICT (role_id, permission_id) DO NOTHING;
 -- ============================
 -- DELETE /clubs/:clubId y POST /clubs/:clubId/reactivate. Va aquí, después de
 -- las copias de assistant-lf, para que unión y división no lo hereden.
--- super-admin ya lo tiene; admin y assistant-admin no reciben ningún *:delete.
+-- super-admin ya lo tiene. admin gets the :delete permissions held by territorial
+-- roles from the "Admin deletes held by territorial roles" block (near the end);
+-- this block does not grant them. assistant-admin gets no :delete except
+-- finances:delete, granted by the final block (decision 2026-12-10).
 INSERT INTO role_permissions (role_permission_id, role_id, permission_id)
 SELECT gen_random_uuid(), r.role_id, p.permission_id
 FROM roles r
@@ -3104,3 +3107,33 @@ WHERE r.role_name IN (
 ON CONFLICT (role_id, permission_id) DO UPDATE SET
   active = true,
   modified_at = now();
+
+-- ============================
+-- Finance delete and payment order readers (decision 2026-12-10)
+-- ============================
+-- admin and assistant-admin delete finance movements (admin already receives
+-- it from "Admin deletes held by territorial roles"; re-affirmed here).
+-- Union and division leadership read payment orders, but never review them.
+-- Kept at the end, after every wipe and cleanup. Same rows as migration
+-- 20261210121000_finance_delete_and_order_readers.
+INSERT INTO role_permissions (role_permission_id, role_id, permission_id)
+SELECT gen_random_uuid(), r.role_id, p.permission_id
+FROM roles r
+CROSS JOIN permissions p
+WHERE r.role_name IN ('admin', 'assistant-admin')
+  AND r.role_category = 'GLOBAL'
+  AND r.active = true
+  AND p.active = true
+  AND p.permission_name = 'finances:delete'
+ON CONFLICT (role_id, permission_id) DO NOTHING;
+
+INSERT INTO role_permissions (role_permission_id, role_id, permission_id)
+SELECT gen_random_uuid(), r.role_id, p.permission_id
+FROM roles r
+CROSS JOIN permissions p
+WHERE r.role_name IN ('director-union', 'assistant-union', 'director-dia', 'assistant-dia')
+  AND r.role_category = 'GLOBAL'
+  AND r.active = true
+  AND p.active = true
+  AND p.permission_name = 'field-payment-orders:read'
+ON CONFLICT (role_id, permission_id) DO NOTHING;
