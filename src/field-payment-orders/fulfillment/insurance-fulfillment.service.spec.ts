@@ -320,7 +320,11 @@ describe('InsuranceFulfillmentService.prepareOrder', () => {
     ]);
     await service.prepareOrder(dto, actorWithSection());
     expect(prisma.field_payment_orders.updateMany).toHaveBeenCalledWith({
-      where: { field_payment_order_id: { in: ['o-stale'] }, status: 'ISSUED' },
+      where: {
+        field_payment_order_id: { in: ['o-stale'] },
+        status: { in: ['ISSUED', 'PROOF_REJECTED'] },
+        expires_at: { lt: expect.any(Date) },
+      },
       data: { status: 'EXPIRED', expired_at: expect.any(Date) },
     });
     expect(prisma.field_payment_order_lines.updateMany).toHaveBeenCalledWith({

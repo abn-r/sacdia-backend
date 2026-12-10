@@ -133,6 +133,8 @@ describe('finance totals agree across summary and reports', () => {
   const aggregation = new FinanceAggregationService(prisma as any);
   const periodService = {
     getClosedPeriodKeys: jest.fn().mockResolvedValue(new Set()),
+    getClosedPeriods: jest.fn().mockResolvedValue(new Map()),
+    canWriteClosedPeriod: jest.fn().mockResolvedValue(false),
   };
 
   const summaryService = new FinancesService(

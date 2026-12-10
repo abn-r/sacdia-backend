@@ -47,11 +47,20 @@ describe('FinancesService', () => {
       create: jest.fn(),
       findMany: jest.fn(),
     },
+    finance_post_closing_changes: {
+      create: jest.fn(),
+      groupBy: jest.fn(),
+      findMany: jest.fn(),
+    },
+    $transaction: jest.fn(),
   };
 
   const mockFinancePeriodService = {
     validatePeriodOpen: jest.fn(),
     getClosedPeriodKeys: jest.fn(),
+    getClosedPeriods: jest.fn(),
+    canWriteClosedPeriod: jest.fn(),
+    lockPeriods: jest.fn(),
   };
 
   const mockAggregation = {
@@ -59,7 +68,7 @@ describe('FinancesService', () => {
     aggregate: jest.fn(),
   };
 
-  const openGuard = { closed: false, note: null };
+  const openGuard = { closed: false, note: null, closed_at: null };
 
   const mockTranslationService: Partial<TranslationService> = {
     getCurrentLocale: jest.fn().mockReturnValue('es'),
@@ -94,8 +103,20 @@ describe('FinancesService', () => {
     }).compile();
 
     service = module.get<FinancesService>(FinancesService);
+    // The transaction client is the same mock: every query lands on it.
+    mockPrismaService.$transaction.mockImplementation(
+      (cb: (tx: unknown) => unknown) => cb(mockPrismaService),
+    );
     mockPrismaService.finance_evidence_files.findMany.mockResolvedValue([]);
     mockFinancePeriodService.getClosedPeriodKeys.mockResolvedValue(new Set());
+    mockFinancePeriodService.getClosedPeriods.mockResolvedValue(new Map());
+    mockFinancePeriodService.canWriteClosedPeriod.mockResolvedValue(false);
+    mockPrismaService.finance_post_closing_changes.groupBy.mockResolvedValue(
+      [],
+    );
+    mockPrismaService.finance_post_closing_changes.findMany.mockResolvedValue(
+      [],
+    );
     mockFinancePeriodService.validatePeriodOpen.mockResolvedValue(openGuard);
     mockFileStorageService.getSignedDownloadUrl.mockImplementation(
       async (_bucket, value) => value,
@@ -154,7 +175,12 @@ describe('FinancesService', () => {
         club_sections: [{ club_section_id: 1 }],
       };
       const mockFinances = [
-        { finance_id: 1, amount: 1000, description: 'Cuota mensual' },
+        {
+          finance_id: 1,
+          amount: 1000,
+          description: 'Cuota mensual',
+          active: true,
+        },
       ];
 
       mockPrismaService.clubs.findUnique.mockResolvedValue(mockClub);
@@ -168,9 +194,17 @@ describe('FinancesService', () => {
           ...finance,
           evidences: [],
           period_closed: false,
+          created_by_name: null,
+          modified_by_name: null,
+          evidence_count: 0,
+          period_closed_at: null,
+          post_closing_change_count: 0,
+          deleted: false,
+          deletion: null,
         })),
       );
       expect(result.meta.total).toBe(1);
+      expect(result.meta.viewer).toEqual({ can_write_closed_period: false });
       // Admin path filters through the section relation: no section pre-fetch.
       expect(mockPrismaService.clubs.findUnique).toHaveBeenCalledWith({
         where: { club_id: 1 },
@@ -240,6 +274,311 @@ describe('FinancesService', () => {
     });
   });
 
+  describe('findByClub — post-closing filters and fields', () => {
+    const baseRow = {
+      finance_id: 1,
+      year: 2026,
+      month: 4,
+      active: true,
+      users: { name: 'Ana', paternal_last_name: 'Lopez', user_image: null },
+      modified_by: { name: 'Luis', paternal_last_name: 'Gomez' },
+    };
+
+    beforeEach(() => {
+      mockPrismaService.clubs.findUnique.mockResolvedValue({ club_id: 1 });
+      mockPrismaService.finances.findMany.mockResolvedValue([]);
+      mockPrismaService.finances.count.mockResolvedValue(0);
+    });
+
+    const whereOfLastCall = () =>
+      mockPrismaService.finances.findMany.mock.calls[0][0].where;
+
+    it('filters by type through the category type (0 income, 1 expense)', async () => {
+      await service.findByClub(1, { type: 'income' });
+      expect(whereOfLastCall()).toMatchObject({
+        finances_categories: { type: 0 },
+      });
+
+      mockPrismaService.finances.findMany.mockClear();
+      await service.findByClub(1, { type: 'expense' });
+      expect(whereOfLastCall()).toMatchObject({
+        finances_categories: { type: 1 },
+      });
+    });
+
+    it('escapes LIKE wildcards in search over description and category', async () => {
+      await service.findByClub(1, { search: 'cuota%_1' });
+
+      const escaped = 'cuota\\%\\_1';
+      expect(whereOfLastCall().OR).toEqual([
+        { description: { contains: escaped, mode: 'insensitive' } },
+        {
+          finances_categories: {
+            name: { contains: escaped, mode: 'insensitive' },
+          },
+        },
+      ]);
+    });
+
+    it('post_closing=changed lists only active movements with history', async () => {
+      await service.findByClub(1, { postClosing: 'changed' });
+
+      expect(whereOfLastCall()).toMatchObject({
+        active: true,
+        post_closing_changes: { some: {} },
+      });
+    });
+
+    it('post_closing=deleted lists only inactive movements with a delete row', async () => {
+      await service.findByClub(1, { postClosing: 'deleted' });
+
+      expect(whereOfLastCall()).toMatchObject({
+        active: false,
+        post_closing_changes: { some: { action: 'delete' } },
+      });
+    });
+
+    it('without post_closing only active movements are listed and no filter on history', async () => {
+      await service.findByClub(1, {});
+
+      const where = whereOfLastCall();
+      expect(where.active).toBe(true);
+      expect(where).not.toHaveProperty('post_closing_changes');
+      expect(where).not.toHaveProperty('OR');
+      expect(where).not.toHaveProperty('finances_categories');
+    });
+
+    it('adds names, counts, closing date and viewer with one query per concern', async () => {
+      mockPrismaService.finances.findMany.mockResolvedValue([
+        baseRow,
+        { ...baseRow, finance_id: 2, month: 5, modified_by: null },
+      ]);
+      mockPrismaService.finances.count.mockResolvedValue(2);
+      mockPrismaService.finance_evidence_files.findMany.mockResolvedValue([
+        { finance_evidence_file_id: 9, finance_id: 1, file_url: 'a' },
+        { finance_evidence_file_id: 10, finance_id: 1, file_url: 'b' },
+      ]);
+      mockFinancePeriodService.getClosedPeriods.mockResolvedValue(
+        new Map([[closedPeriodKey(2026, 4), new Date('2026-05-01T06:00:00Z')]]),
+      );
+      mockFinancePeriodService.canWriteClosedPeriod.mockResolvedValue(true);
+      mockPrismaService.finance_post_closing_changes.groupBy.mockResolvedValue([
+        { finance_id: 1, _count: { _all: 3 } },
+      ]);
+
+      const result = await service.findByClub(
+        1,
+        {},
+        undefined,
+        null,
+        'admin-1',
+      );
+
+      expect(result.data[0]).toMatchObject({
+        finance_id: 1,
+        created_by_name: 'Ana Lopez',
+        modified_by_name: 'Luis Gomez',
+        evidence_count: 2,
+        period_closed: true,
+        period_closed_at: '2026-05-01T06:00:00.000Z',
+        post_closing_change_count: 3,
+        deleted: false,
+        deletion: null,
+      });
+      expect(result.data[0]).not.toHaveProperty('modified_by');
+      expect(result.data[1]).toMatchObject({
+        modified_by_name: null,
+        period_closed: false,
+        period_closed_at: null,
+        post_closing_change_count: 0,
+      });
+      expect(result.meta.viewer).toEqual({ can_write_closed_period: true });
+      expect(mockFinancePeriodService.getClosedPeriods).toHaveBeenCalledTimes(
+        1,
+      );
+      expect(
+        mockPrismaService.finance_post_closing_changes.groupBy,
+      ).toHaveBeenCalledTimes(1);
+      expect(
+        mockPrismaService.finance_post_closing_changes.groupBy,
+      ).toHaveBeenCalledWith({
+        by: ['finance_id'],
+        where: { finance_id: { in: [1, 2] } },
+        _count: { _all: true },
+      });
+      // Active listing never loads delete rows.
+      expect(
+        mockPrismaService.finance_post_closing_changes.findMany,
+      ).not.toHaveBeenCalled();
+    });
+
+    it('deleted mode attaches the latest delete row per movement in one batch query', async () => {
+      mockPrismaService.finances.findMany.mockResolvedValue([
+        { ...baseRow, finance_id: 1, active: false },
+        { ...baseRow, finance_id: 2, active: false },
+      ]);
+      mockPrismaService.finances.count.mockResolvedValue(2);
+      // Newest first: for finance 1 the first row wins.
+      mockPrismaService.finance_post_closing_changes.findMany.mockResolvedValue(
+        [
+          {
+            finance_id: 1,
+            created_at: new Date('2026-06-02T10:00:00Z'),
+            note: 'duplicado',
+            actor: { name: 'Root', paternal_last_name: 'Admin' },
+          },
+          {
+            finance_id: 1,
+            created_at: new Date('2026-05-02T10:00:00Z'),
+            note: 'viejo',
+            actor: { name: 'Otro', paternal_last_name: 'Admin' },
+          },
+          {
+            finance_id: 2,
+            created_at: new Date('2026-06-03T10:00:00Z'),
+            note: 'error de captura',
+            actor: null,
+          },
+        ],
+      );
+
+      const result = await service.findByClub(1, { postClosing: 'deleted' });
+
+      expect(result.data[0]).toMatchObject({
+        deleted: true,
+        deletion: {
+          deleted_at: '2026-06-02T10:00:00.000Z',
+          deleted_by_name: 'Root Admin',
+          note: 'duplicado',
+        },
+      });
+      expect(result.data[1].deletion).toEqual({
+        deleted_at: '2026-06-03T10:00:00.000Z',
+        deleted_by_name: null,
+        note: 'error de captura',
+      });
+      expect(
+        mockPrismaService.finance_post_closing_changes.findMany,
+      ).toHaveBeenCalledTimes(1);
+      expect(
+        mockPrismaService.finance_post_closing_changes.findMany.mock.calls[0][0]
+          .where,
+      ).toEqual({ finance_id: { in: [1, 2] }, action: 'delete' });
+    });
+
+    it('skips the history queries on an empty page', async () => {
+      await service.findByClub(1, { postClosing: 'deleted' });
+
+      expect(
+        mockPrismaService.finance_post_closing_changes.groupBy,
+      ).not.toHaveBeenCalled();
+      expect(
+        mockPrismaService.finance_post_closing_changes.findMany,
+      ).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('getPostClosingChanges', () => {
+    it('returns the history newest first with string ids, actor and periods', async () => {
+      mockPrismaService.finances.findUnique.mockResolvedValue({
+        finance_id: 5,
+      });
+      mockPrismaService.finance_post_closing_changes.findMany.mockResolvedValue(
+        [
+          {
+            finance_post_closing_change_id: BigInt('9007199254740993'),
+            action: 'delete',
+            created_at: new Date('2026-06-02T10:00:00Z'),
+            actor_user_id: 'u-1',
+            actor: { name: 'Root', paternal_last_name: 'Admin' },
+            note: 'duplicado',
+            from_year: 2026,
+            from_month: 4,
+            to_year: 2026,
+            to_month: 4,
+            closed_periods: [
+              { year: 2026, month: 4, closed_at: '2026-05-01T06:00:00.000Z' },
+            ],
+            changes: { active: { from: true, to: false } },
+          },
+        ],
+      );
+
+      const result = await service.getPostClosingChanges(5);
+
+      expect(
+        mockPrismaService.finance_post_closing_changes.findMany,
+      ).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { finance_id: 5 },
+          orderBy: [
+            { created_at: 'desc' },
+            { finance_post_closing_change_id: 'desc' },
+          ],
+        }),
+      );
+      expect(result).toEqual({
+        data: [
+          {
+            id: '9007199254740993',
+            action: 'delete',
+            created_at: '2026-06-02T10:00:00.000Z',
+            actor: { user_id: 'u-1', name: 'Root Admin' },
+            note: 'duplicado',
+            from_period: { year: 2026, month: 4 },
+            to_period: { year: 2026, month: 4 },
+            closed_periods: [
+              { year: 2026, month: 4, closed_at: '2026-05-01T06:00:00.000Z' },
+            ],
+            changes: { active: { from: true, to: false } },
+          },
+        ],
+      });
+      expect(() => JSON.stringify(result)).not.toThrow();
+    });
+
+    it('reads a deleted movement (no active filter on the lookup)', async () => {
+      mockPrismaService.finances.findUnique.mockResolvedValue({
+        finance_id: 5,
+      });
+
+      await expect(service.getPostClosingChanges(5)).resolves.toEqual({
+        data: [],
+      });
+      expect(mockPrismaService.finances.findUnique).toHaveBeenCalledWith({
+        where: { finance_id: 5 },
+        select: { finance_id: true },
+      });
+    });
+
+    it('404s when the movement does not exist', async () => {
+      mockPrismaService.finances.findUnique.mockResolvedValue(null);
+
+      await expect(service.getPostClosingChanges(99)).rejects.toMatchObject({
+        code: ErrorCode.FINANCE_TRANSACTION_NOT_FOUND,
+      });
+    });
+  });
+
+  describe('findOne — deleted flag', () => {
+    it('labels an inactive movement as deleted', async () => {
+      mockPrismaService.finances.findUnique.mockResolvedValue({
+        finance_id: 1,
+        year: 2026,
+        month: 2,
+        club_section_id: 10,
+        active: false,
+      });
+      mockPrismaService.club_sections.findUnique.mockResolvedValue({
+        main_club_id: 1,
+      });
+
+      const result = await service.findOne(1);
+
+      expect(result.deleted).toBe(true);
+    });
+  });
+
   describe('getAllTransactions search', () => {
     it('escapes LIKE wildcards in description and category search', async () => {
       mockPrismaService.clubs.findUnique.mockResolvedValue({
@@ -296,6 +635,9 @@ describe('FinancesService', () => {
         year_income: 1500,
         year_expenses: 300,
         period_closed: null,
+        period_closed_at: null,
+        ecclesiastical_year: null,
+        viewer: { can_write_closed_period: false },
       });
     });
 
@@ -316,13 +658,23 @@ describe('FinancesService', () => {
           totals({ income: 2100, expenses: 500, net: 1600, movements: 9 }),
         );
       mockPrismaService.ecclesiastical_years.findFirst.mockResolvedValue({
+        year_id: 4,
         start_date: new Date('2025-10-01T00:00:00.000Z'),
+        end_date: new Date('2026-09-30T00:00:00.000Z'),
       });
-      mockFinancePeriodService.getClosedPeriodKeys.mockResolvedValue(
-        new Set([closedPeriodKey(2026, 4)]),
+      mockFinancePeriodService.getClosedPeriods.mockResolvedValue(
+        new Map([[closedPeriodKey(2026, 4), new Date('2026-05-01T06:00:00Z')]]),
       );
+      mockFinancePeriodService.canWriteClosedPeriod.mockResolvedValue(true);
 
-      const result = await service.getSummary(1, 2026, 4);
+      const result = await service.getSummary(
+        1,
+        2026,
+        4,
+        undefined,
+        undefined,
+        'admin-1',
+      );
 
       expect(mockAggregation.aggregate).toHaveBeenNthCalledWith(1, [10], {
         from: { year: 2026, month: 4 },
@@ -342,7 +694,18 @@ describe('FinancesService', () => {
         year_income: 2100,
         year_expenses: 500,
         period_closed: true,
+        period_closed_at: '2026-05-01T06:00:00.000Z',
+        ecclesiastical_year: {
+          year_id: 4,
+          name: '2025-2026',
+          start_date: '2025-10-01',
+          end_date: '2026-09-30',
+        },
+        viewer: { can_write_closed_period: true },
       });
+      expect(
+        mockFinancePeriodService.canWriteClosedPeriod,
+      ).toHaveBeenCalledWith('admin-1');
     });
 
     it('year only: whole calendar year range', async () => {
@@ -547,6 +910,7 @@ describe('FinancesService', () => {
         year: 2026,
         month: 2,
         club_section_id: 10,
+        active: true,
       };
       mockPrismaService.finances.findUnique.mockResolvedValue(mockFinance);
       mockPrismaService.club_sections.findUnique.mockResolvedValue({
@@ -557,6 +921,7 @@ describe('FinancesService', () => {
 
       expect(result).toEqual({
         ...mockFinance,
+        deleted: false,
         period_closed: false,
         evidences: [],
       });
@@ -636,6 +1001,7 @@ describe('FinancesService', () => {
         2,
         'user-123',
         undefined,
+        mockPrismaService,
       );
     });
 
@@ -659,6 +1025,7 @@ describe('FinancesService', () => {
       mockFinancePeriodService.validatePeriodOpen.mockResolvedValue({
         closed: true,
         note: 'Ajuste autorizado',
+        closed_at: new Date('2026-03-01T00:00:00.000Z'),
       });
       mockPrismaService.finances.create.mockResolvedValue({
         finance_id: 1,
@@ -673,6 +1040,7 @@ describe('FinancesService', () => {
         2,
         'admin-user',
         '  Ajuste autorizado  ',
+        mockPrismaService,
       );
       expect(mockPrismaService.finances.create).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -715,167 +1083,528 @@ describe('FinancesService', () => {
     });
   });
 
-  describe('update / remove — period validation', () => {
+  describe('create — post-closing history', () => {
+    const createDto = {
+      year: 2026,
+      month: 2,
+      amount: 1000,
+      description: 'Cuota',
+      club_type_id: 2,
+      finance_category_id: 1,
+      finance_date: '2026-02-28',
+      club_section_id: 10,
+      post_closing_note: 'Alta tardía autorizada',
+    };
+
+    beforeEach(() => {
+      mockPrismaService.finances_categories.findUnique.mockResolvedValue({
+        finance_category_id: 1,
+        active: true,
+        type: 0,
+      });
+      mockPrismaService.finances.create.mockResolvedValue({ finance_id: 55 });
+    });
+
+    it('locks the period and writes a create row with from: null in a closed month', async () => {
+      const closedAt = new Date('2026-03-01T00:00:00.000Z');
+      mockFinancePeriodService.validatePeriodOpen.mockResolvedValue({
+        closed: true,
+        note: 'Alta tardía autorizada',
+        closed_at: closedAt,
+      });
+
+      const result = await service.create(createDto, 'admin-user', 4);
+
+      expect(mockFinancePeriodService.lockPeriods).toHaveBeenCalledWith(
+        mockPrismaService,
+        4,
+        [{ year: 2026, month: 2 }],
+      );
+      expect(
+        mockPrismaService.finance_post_closing_changes.create,
+      ).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          finance_id: 55,
+          club_id: 4,
+          club_section_id: 10,
+          action: 'create',
+          from_year: 2026,
+          from_month: 2,
+          to_year: 2026,
+          to_month: 2,
+          note: 'Alta tardía autorizada',
+          actor_user_id: 'admin-user',
+          closed_periods: [
+            { year: 2026, month: 2, closed_at: closedAt.toISOString() },
+          ],
+          changes: {
+            amount: { from: null, to: 1000 },
+            description: { from: null, to: 'Cuota' },
+            finance_category_id: { from: null, to: 1 },
+            finance_date: { from: null, to: '2026-02-28' },
+            year: { from: null, to: 2026 },
+            month: { from: null, to: 2 },
+          },
+        }),
+      });
+      expect(result.period_closed).toBe(true);
+    });
+
+    it('does not write history in an open month', async () => {
+      await service.create(createDto, 'user-123', 4);
+
+      expect(
+        mockPrismaService.finance_post_closing_changes.create,
+      ).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('update / remove', () => {
+    const closedAt = new Date('2026-03-01T00:00:00.000Z');
+    const closedGuard = (note = 'Corrección autorizada') => ({
+      closed: true,
+      note,
+      closed_at: closedAt,
+    });
+
     const movement = (over: Record<string, unknown> = {}) => ({
       finance_id: 1,
       year: 2026,
       month: 2,
       amount: 1000,
+      description: 'Cuota',
+      finance_category_id: 1,
+      finance_date: new Date('2026-02-10T00:00:00.000Z'),
+      active: true,
       club_section_id: 10,
-      finances_categories: { name: 'Cuotas', type: 0 },
-      club_types: { name: 'Conquistadores' },
-      users: null,
       ...over,
     });
+
+    /** Validation mock: months listed in `closed` answer closed. */
+    const closeMonths = (...months: number[]) =>
+      mockFinancePeriodService.validatePeriodOpen.mockImplementation(
+        async (
+          _club: number,
+          _year: number,
+          month: number,
+          _user: string,
+          note?: string,
+        ) => {
+          if (!months.includes(month)) return openGuard;
+          if (!note) {
+            throw Object.assign(new Error('note required'), {
+              code: ErrorCode.FINANCE_CLOSED_PERIOD_NOTE_REQUIRED,
+            });
+          }
+          return { ...closedGuard(note.trim()), closed_at: closedAt };
+        },
+      );
+
+    const historyCreate = () =>
+      mockPrismaService.finance_post_closing_changes.create;
 
     beforeEach(() => {
       mockPrismaService.club_sections.findUnique.mockResolvedValue({
         club_section_id: 10,
         main_club_id: 1,
       });
-      mockPrismaService.finances.update.mockResolvedValue({
-        finance_id: 1,
-        amount: 2000,
-      });
-    });
-
-    it('update: resolves the club from the section and validates the period with the note', async () => {
-      mockPrismaService.finances.findUnique.mockResolvedValue(movement());
-
-      await service.update(
-        1,
-        { amount: 2000, post_closing_note: 'x' },
-        'user-123',
-      );
-
-      expect(mockFinancePeriodService.validatePeriodOpen).toHaveBeenCalledWith(
-        1,
-        2026,
-        2,
-        'user-123',
-        'x',
-      );
-    });
-
-    it('update: in a closed month stores the validated note', async () => {
-      mockPrismaService.finances.findUnique.mockResolvedValue(movement());
-      mockFinancePeriodService.validatePeriodOpen.mockResolvedValue({
-        closed: true,
-        note: 'Corrección de monto',
-      });
-
-      await service.update(
-        1,
-        { amount: 2000, post_closing_note: ' Corrección de monto ' },
-        'admin-user',
-      );
-
-      expect(mockPrismaService.finances.update).toHaveBeenCalledWith(
-        expect.objectContaining({
-          data: expect.objectContaining({
-            amount: 2000,
-            post_closing_note: 'Corrección de monto',
-          }),
+      mockPrismaService.finances.update.mockImplementation(
+        async ({ data }: { data: Record<string, unknown> }) => ({
+          finance_id: 1,
+          ...data,
         }),
       );
     });
 
-    it('update: a closed month without note is rejected and nothing is written', async () => {
-      mockPrismaService.finances.findUnique.mockResolvedValue(movement());
-      mockFinancePeriodService.validatePeriodOpen.mockRejectedValue({
-        code: ErrorCode.FINANCE_CLOSED_PERIOD_NOTE_REQUIRED,
-      });
+    describe('update', () => {
+      it('same month: keeps year/month and validates only the stored period', async () => {
+        mockPrismaService.finances.findUnique.mockResolvedValue(movement());
 
-      await expect(
-        service.update(1, { amount: 2000 }, 'admin-user'),
-      ).rejects.toMatchObject({
-        code: ErrorCode.FINANCE_CLOSED_PERIOD_NOTE_REQUIRED,
-      });
-      expect(mockPrismaService.finances.update).not.toHaveBeenCalled();
-    });
-
-    it('update: refuses a legacy movement without section (club unknown)', async () => {
-      mockPrismaService.finances.findUnique.mockResolvedValue(
-        movement({ club_section_id: null }),
-      );
-
-      await expect(
-        service.update(
+        await service.update(
           1,
-          { amount: 2000, post_closing_note: 'Nota legado' },
-          'admin-user',
-        ),
-      ).rejects.toMatchObject({ code: ErrorCode.GUARD_CLUB_SCOPE_REQUIRED });
-      expect(
-        mockFinancePeriodService.validatePeriodOpen,
-      ).not.toHaveBeenCalled();
-      expect(mockPrismaService.finances.update).not.toHaveBeenCalled();
-    });
+          { amount: 2000, finance_date: '2026-02-28' },
+          'user-123',
+        );
 
-    it('update: rejects replacing a movement category with an inactive category', async () => {
-      mockPrismaService.finances.findUnique.mockResolvedValue(movement());
-      mockPrismaService.finances_categories.findUnique.mockResolvedValue({
-        finance_category_id: 2,
-        active: false,
-        type: 1,
+        const data = mockPrismaService.finances.update.mock.calls[0][0].data;
+        expect(data).not.toHaveProperty('year');
+        expect(data).not.toHaveProperty('month');
+        expect(data.finance_date).toEqual(new Date('2026-02-28'));
+        expect(
+          mockFinancePeriodService.validatePeriodOpen,
+        ).toHaveBeenCalledTimes(1);
+        expect(mockFinancePeriodService.lockPeriods).toHaveBeenCalledWith(
+          mockPrismaService,
+          1,
+          [{ year: 2026, month: 2 }],
+        );
       });
 
-      await expect(
-        service.update(1, { finance_category_id: 2 }, 'user-123'),
-      ).rejects.toMatchObject({ code: 'FINANCE_CATEGORY_INACTIVE' });
-      expect(mockPrismaService.finances.update).not.toHaveBeenCalled();
-    });
-
-    it('remove: validates the period with the reason before soft-deleting', async () => {
-      mockPrismaService.finances.findUnique.mockResolvedValue(movement());
-
-      await service.remove(1, 'user-123', 'Error de duplicado');
-
-      expect(mockFinancePeriodService.validatePeriodOpen).toHaveBeenCalledWith(
-        1,
-        2026,
-        2,
-        'user-123',
-        'Error de duplicado',
-      );
-    });
-
-    it('remove: persists the reason as post_closing_note', async () => {
-      mockPrismaService.finances.findUnique.mockResolvedValue(movement());
-
-      await service.remove(1, 'user-123', 'Error de duplicado');
-
-      expect(mockPrismaService.finances.update).toHaveBeenCalledWith(
-        expect.objectContaining({
-          data: expect.objectContaining({
-            active: false,
-            post_closing_note: 'Error de duplicado',
+      it('month-end date does not shift the period (UTC)', async () => {
+        mockPrismaService.finances.findUnique.mockResolvedValue(
+          movement({
+            finance_date: new Date('2026-01-31T00:00:00.000Z'),
+            month: 1,
           }),
-        }),
-      );
-    });
+        );
 
-    it('remove: a closed month without reason is rejected and the movement stays active', async () => {
-      mockPrismaService.finances.findUnique.mockResolvedValue(movement());
-      mockFinancePeriodService.validatePeriodOpen.mockRejectedValue({
-        code: ErrorCode.FINANCE_CLOSED_PERIOD_NOTE_REQUIRED,
+        await service.update(1, { finance_date: '2026-01-31' }, 'user-123');
+
+        const data = mockPrismaService.finances.update.mock.calls[0][0].data;
+        expect(data).not.toHaveProperty('month');
       });
 
-      await expect(service.remove(1, 'admin-user')).rejects.toMatchObject({
-        code: ErrorCode.FINANCE_CLOSED_PERIOD_NOTE_REQUIRED,
+      it('different month: recalculates year and month and returns the final period state', async () => {
+        mockPrismaService.finances.findUnique.mockResolvedValue(movement());
+
+        const result = await service.update(
+          1,
+          { finance_date: '2026-03-01' },
+          'user-123',
+        );
+
+        expect(mockPrismaService.finances.update).toHaveBeenCalledWith(
+          expect.objectContaining({
+            data: expect.objectContaining({ year: 2026, month: 3 }),
+          }),
+        );
+        const validated =
+          mockFinancePeriodService.validatePeriodOpen.mock.calls.map(
+            (c) => c[2],
+          );
+        expect(validated).toEqual([2, 3]);
+        expect(mockFinancePeriodService.lockPeriods).toHaveBeenCalledWith(
+          mockPrismaService,
+          1,
+          [
+            { year: 2026, month: 2 },
+            { year: 2026, month: 3 },
+          ],
+        );
+        expect(result.period_closed).toBe(false);
+        expect(historyCreate()).not.toHaveBeenCalled();
       });
-      expect(mockPrismaService.finances.update).not.toHaveBeenCalled();
+
+      it('origin closed, destination open: one update row with closed_periods=[origin]', async () => {
+        mockPrismaService.finances.findUnique.mockResolvedValue(movement());
+        closeMonths(2);
+
+        const result = await service.update(
+          1,
+          { finance_date: '2026-03-05', post_closing_note: ' Mover a marzo ' },
+          'admin-user',
+        );
+
+        expect(historyCreate()).toHaveBeenCalledTimes(1);
+        expect(historyCreate()).toHaveBeenCalledWith({
+          data: expect.objectContaining({
+            action: 'update',
+            club_id: 1,
+            from_month: 2,
+            to_month: 3,
+            note: 'Mover a marzo',
+            closed_periods: [
+              { year: 2026, month: 2, closed_at: closedAt.toISOString() },
+            ],
+            changes: {
+              finance_date: { from: '2026-02-10', to: '2026-03-05' },
+              month: { from: 2, to: 3 },
+            },
+          }),
+        });
+        expect(result.period_closed).toBe(false);
+      });
+
+      it('origin open, destination closed: closed_periods=[destination]', async () => {
+        mockPrismaService.finances.findUnique.mockResolvedValue(movement());
+        closeMonths(3);
+
+        const result = await service.update(
+          1,
+          { finance_date: '2026-03-05', post_closing_note: 'Mover a marzo' },
+          'admin-user',
+        );
+
+        expect(historyCreate()).toHaveBeenCalledTimes(1);
+        expect(historyCreate().mock.calls[0][0].data.closed_periods).toEqual([
+          { year: 2026, month: 3, closed_at: closedAt.toISOString() },
+        ]);
+        expect(result.period_closed).toBe(true);
+      });
+
+      it('both closed: one row with both periods, stored note', async () => {
+        mockPrismaService.finances.findUnique.mockResolvedValue(movement());
+        closeMonths(2, 3);
+
+        await service.update(
+          1,
+          { finance_date: '2026-03-05', post_closing_note: 'Mover a marzo' },
+          'admin-user',
+        );
+
+        expect(historyCreate()).toHaveBeenCalledTimes(1);
+        const row = historyCreate().mock.calls[0][0].data;
+        expect(row.closed_periods).toEqual([
+          { year: 2026, month: 2, closed_at: closedAt.toISOString() },
+          { year: 2026, month: 3, closed_at: closedAt.toISOString() },
+        ]);
+        expect(mockPrismaService.finances.update).toHaveBeenCalledWith(
+          expect.objectContaining({
+            data: expect.objectContaining({
+              post_closing_note: 'Mover a marzo',
+            }),
+          }),
+        );
+      });
+
+      it('non-admin moving into a closed month is refused and nothing is written', async () => {
+        mockPrismaService.finances.findUnique.mockResolvedValue(movement());
+        mockFinancePeriodService.validatePeriodOpen.mockImplementation(
+          async (_c: number, _y: number, month: number) => {
+            if (month === 3) {
+              throw Object.assign(new Error('period closed'), {
+                code: ErrorCode.FINANCE_PERIOD_CLOSED,
+              });
+            }
+            return openGuard;
+          },
+        );
+
+        await expect(
+          service.update(1, { finance_date: '2026-03-05' }, 'lf-user'),
+        ).rejects.toMatchObject({ code: ErrorCode.FINANCE_PERIOD_CLOSED });
+        expect(mockPrismaService.finances.update).not.toHaveBeenCalled();
+        expect(historyCreate()).not.toHaveBeenCalled();
+      });
+
+      it('closed month without note: 400 and nothing written', async () => {
+        mockPrismaService.finances.findUnique.mockResolvedValue(movement());
+        closeMonths(2);
+
+        await expect(
+          service.update(1, { amount: 2000 }, 'admin-user'),
+        ).rejects.toMatchObject({
+          code: ErrorCode.FINANCE_CLOSED_PERIOD_NOTE_REQUIRED,
+        });
+        expect(mockPrismaService.finances.update).not.toHaveBeenCalled();
+        expect(historyCreate()).not.toHaveBeenCalled();
+      });
+
+      it('open month edit stores no history', async () => {
+        mockPrismaService.finances.findUnique.mockResolvedValue(movement());
+
+        await service.update(1, { amount: 2000 }, 'user-123');
+
+        expect(historyCreate()).not.toHaveBeenCalled();
+      });
+
+      it('closed month with identical values keeps the note but writes no history', async () => {
+        mockPrismaService.finances.findUnique.mockResolvedValue(movement());
+        closeMonths(2);
+
+        await service.update(
+          1,
+          {
+            amount: 1000,
+            description: 'Cuota',
+            finance_date: '2026-02-10',
+            post_closing_note: 'Sin cambios reales',
+          },
+          'admin-user',
+        );
+
+        expect(mockPrismaService.finances.update).toHaveBeenCalledWith(
+          expect.objectContaining({
+            data: expect.objectContaining({
+              post_closing_note: 'Sin cambios reales',
+            }),
+          }),
+        );
+        expect(historyCreate()).not.toHaveBeenCalled();
+      });
+
+      it('closed month: "before" values come from the row re-read inside the transaction', async () => {
+        mockPrismaService.finances.findUnique
+          .mockResolvedValueOnce(movement({ amount: 1000 }))
+          .mockResolvedValueOnce(movement({ amount: 1500 }));
+        closeMonths(2);
+
+        await service.update(
+          1,
+          { amount: 2000, post_closing_note: 'Corrige monto' },
+          'admin-user',
+        );
+
+        expect(historyCreate().mock.calls[0][0].data.changes).toEqual({
+          amount: { from: 1500, to: 2000 },
+        });
+      });
+
+      it('retries when a concurrent move changed the locked periods', async () => {
+        mockPrismaService.finances.findUnique
+          .mockResolvedValueOnce(movement({ month: 2 }))
+          .mockResolvedValueOnce(movement({ month: 3 }))
+          .mockResolvedValueOnce(movement({ month: 3 }));
+
+        await service.update(1, { amount: 2000 }, 'user-123');
+
+        expect(mockPrismaService.$transaction).toHaveBeenCalledTimes(2);
+        expect(
+          mockFinancePeriodService.validatePeriodOpen.mock.calls[0][2],
+        ).toBe(3);
+      });
+
+      it('deleted movement: 404 and no write', async () => {
+        mockPrismaService.finances.findUnique.mockResolvedValue(
+          movement({ active: false }),
+        );
+
+        await expect(
+          service.update(1, { amount: 2000 }, 'admin-user'),
+        ).rejects.toMatchObject({
+          code: ErrorCode.FINANCE_TRANSACTION_NOT_FOUND,
+        });
+        expect(mockPrismaService.finances.update).not.toHaveBeenCalled();
+      });
+
+      it('refuses a legacy movement without section (club unknown)', async () => {
+        mockPrismaService.finances.findUnique.mockResolvedValue(
+          movement({ club_section_id: null }),
+        );
+
+        await expect(
+          service.update(1, { amount: 2000 }, 'admin-user'),
+        ).rejects.toMatchObject({
+          code: ErrorCode.GUARD_CLUB_SCOPE_REQUIRED,
+        });
+        expect(mockPrismaService.finances.update).not.toHaveBeenCalled();
+      });
+
+      it('rejects replacing the category with an inactive one', async () => {
+        mockPrismaService.finances.findUnique.mockResolvedValue(movement());
+        mockPrismaService.finances_categories.findUnique.mockResolvedValue({
+          finance_category_id: 2,
+          active: false,
+          type: 1,
+        });
+
+        await expect(
+          service.update(1, { finance_category_id: 2 }, 'user-123'),
+        ).rejects.toMatchObject({ code: 'FINANCE_CATEGORY_INACTIVE' });
+        expect(mockPrismaService.finances.update).not.toHaveBeenCalled();
+      });
+
+      it('club_id of the history row comes from the section main club', async () => {
+        mockPrismaService.club_sections.findUnique.mockResolvedValue({
+          main_club_id: 77,
+        });
+        mockPrismaService.finances.findUnique.mockResolvedValue(movement());
+        closeMonths(2);
+
+        await service.update(
+          1,
+          { amount: 5, post_closing_note: 'Nota válida' },
+          'admin-user',
+        );
+
+        expect(historyCreate().mock.calls[0][0].data).toMatchObject({
+          club_id: 77,
+          club_section_id: 10,
+        });
+        expect(mockFinancePeriodService.lockPeriods).toHaveBeenCalledWith(
+          mockPrismaService,
+          77,
+          expect.any(Array),
+        );
+      });
     });
 
-    it('remove: refuses a legacy movement without section (club unknown)', async () => {
-      mockPrismaService.finances.findUnique.mockResolvedValue(
-        movement({ club_section_id: null }),
-      );
+    describe('remove', () => {
+      it('validates the period with the reason and persists it as post_closing_note', async () => {
+        mockPrismaService.finances.findUnique.mockResolvedValue(movement());
 
-      await expect(
-        service.remove(1, 'admin-user', 'Duplicado legado'),
-      ).rejects.toMatchObject({ code: ErrorCode.GUARD_CLUB_SCOPE_REQUIRED });
-      expect(mockPrismaService.finances.update).not.toHaveBeenCalled();
+        await service.remove(1, 'user-123', 'Error de duplicado');
+
+        expect(
+          mockFinancePeriodService.validatePeriodOpen,
+        ).toHaveBeenCalledWith(
+          1,
+          2026,
+          2,
+          'user-123',
+          'Error de duplicado',
+          mockPrismaService,
+        );
+        expect(mockPrismaService.finances.update).toHaveBeenCalledWith(
+          expect.objectContaining({
+            data: expect.objectContaining({
+              active: false,
+              post_closing_note: 'Error de duplicado',
+            }),
+          }),
+        );
+        expect(historyCreate()).not.toHaveBeenCalled();
+      });
+
+      it('closed month: writes a delete row with {active: {from:true,to:false}}', async () => {
+        mockPrismaService.finances.findUnique.mockResolvedValue(movement());
+        closeMonths(2);
+
+        await service.remove(1, 'admin-user', 'Duplicado confirmado');
+
+        expect(historyCreate()).toHaveBeenCalledWith({
+          data: expect.objectContaining({
+            finance_id: 1,
+            club_id: 1,
+            action: 'delete',
+            from_month: 2,
+            to_month: 2,
+            note: 'Duplicado confirmado',
+            actor_user_id: 'admin-user',
+            closed_periods: [
+              { year: 2026, month: 2, closed_at: closedAt.toISOString() },
+            ],
+            changes: { active: { from: true, to: false } },
+          }),
+        });
+      });
+
+      it('closed month without reason is rejected and the movement stays active', async () => {
+        mockPrismaService.finances.findUnique.mockResolvedValue(movement());
+        closeMonths(2);
+
+        await expect(service.remove(1, 'admin-user')).rejects.toMatchObject({
+          code: ErrorCode.FINANCE_CLOSED_PERIOD_NOTE_REQUIRED,
+        });
+        expect(mockPrismaService.finances.update).not.toHaveBeenCalled();
+        expect(historyCreate()).not.toHaveBeenCalled();
+      });
+
+      it('already deleted movement: 404 and no write', async () => {
+        mockPrismaService.finances.findUnique.mockResolvedValue(
+          movement({ active: false }),
+        );
+
+        await expect(
+          service.remove(1, 'admin-user', 'Otra vez'),
+        ).rejects.toMatchObject({
+          code: ErrorCode.FINANCE_TRANSACTION_NOT_FOUND,
+        });
+        expect(mockPrismaService.finances.update).not.toHaveBeenCalled();
+      });
+
+      it('refuses a legacy movement without section (club unknown)', async () => {
+        mockPrismaService.finances.findUnique.mockResolvedValue(
+          movement({ club_section_id: null }),
+        );
+
+        await expect(
+          service.remove(1, 'admin-user', 'Duplicado legado'),
+        ).rejects.toMatchObject({
+          code: ErrorCode.GUARD_CLUB_SCOPE_REQUIRED,
+        });
+        expect(mockPrismaService.finances.update).not.toHaveBeenCalled();
+      });
     });
   });
 });

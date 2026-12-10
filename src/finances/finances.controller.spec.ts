@@ -1,7 +1,18 @@
+import 'reflect-metadata';
+import { plainToInstance } from 'class-transformer';
+import { validate } from 'class-validator';
 import { FinancesController } from './finances.controller';
+import { FinanceListQueryDto } from './dto';
+import { AUTHORIZATION_RESOURCE_KEY } from '../common/decorators/authorization-resource.decorator';
+import { PERMISSIONS_KEY } from '../common/decorators/permissions.decorator';
 
 describe('FinancesController (reports routes)', () => {
-  const financesService = { remove: jest.fn(), getSummary: jest.fn() };
+  const financesService = {
+    remove: jest.fn(),
+    getSummary: jest.fn(),
+    findByClub: jest.fn(),
+    getPostClosingChanges: jest.fn(),
+  };
   const reports = {
     getOverview: jest.fn(),
     getByCategory: jest.fn(),
@@ -101,7 +112,14 @@ describe('FinancesController (reports routes)', () => {
     await controller.getSummary(1, 2026, 3, 9, reqWithSection(7));
 
     expect(reports.getByCategory).toHaveBeenCalledWith(1, { year: 2026 }, 7);
-    expect(financesService.getSummary).toHaveBeenCalledWith(1, 2026, 3, 7, 9);
+    expect(financesService.getSummary).toHaveBeenCalledWith(
+      1,
+      2026,
+      3,
+      7,
+      9,
+      'user-1',
+    );
   });
 
   it('monthly scopes a section member to their section', async () => {
@@ -150,5 +168,130 @@ describe('FinancesController (reports routes)', () => {
     const proto = FinancesController.prototype;
     const names = Object.getOwnPropertyNames(proto);
     expect(names.indexOf('getOverview')).toBeLessThan(names.indexOf('findOne'));
+  });
+
+  describe('GET /clubs/:clubId/finances query', () => {
+    const errorsFor = async (plain: Record<string, unknown>) =>
+      validate(plainToInstance(FinanceListQueryDto, plain), {
+        whitelist: true,
+        forbidNonWhitelisted: true,
+      });
+
+    it('accepts what the app sends (year, month as strings)', async () => {
+      const plain = { year: '2026', month: '4' };
+      expect(await errorsFor(plain)).toHaveLength(0);
+      const dto = plainToInstance(FinanceListQueryDto, plain);
+      expect(dto).toMatchObject({ year: 2026, month: 4 });
+    });
+
+    it('accepts every parameter the panel sends, converted to numbers', async () => {
+      const plain = {
+        year: '2026',
+        month: '4',
+        clubTypeId: '2',
+        club_section_id: '9',
+        categoryId: '3',
+        page: '2',
+        limit: '100',
+      };
+      expect(await errorsFor(plain)).toHaveLength(0);
+      expect(plainToInstance(FinanceListQueryDto, plain)).toMatchObject({
+        year: 2026,
+        month: 4,
+        clubTypeId: 2,
+        club_section_id: 9,
+        categoryId: 3,
+        page: 2,
+        limit: 100,
+      });
+    });
+
+    it('keeps tolerating page=0 and limit>100 as before (capped in the controller)', async () => {
+      expect(await errorsFor({ page: '0', limit: '500' })).toHaveLength(0);
+    });
+
+    it('accepts the new filters and rejects bad values', async () => {
+      expect(
+        await errorsFor({
+          type: 'income',
+          search: 'x',
+          post_closing: 'deleted',
+        }),
+      ).toHaveLength(0);
+      expect(
+        (await errorsFor({ type: 'other' })).map((e) => e.property),
+      ).toEqual(['type']);
+      expect(
+        (await errorsFor({ post_closing: 'all' })).map((e) => e.property),
+      ).toEqual(['post_closing']);
+      expect(
+        (await errorsFor({ search: 'a'.repeat(201) })).map((e) => e.property),
+      ).toEqual(['search']);
+      expect((await errorsFor({ year: 'abc' })).map((e) => e.property)).toEqual(
+        ['year'],
+      );
+    });
+
+    it('maps the query names onto the service filters and the caller', async () => {
+      financesService.findByClub.mockResolvedValue({ data: [] });
+
+      await controller.findByClub(
+        1,
+        {
+          year: 2026,
+          month: 4,
+          clubTypeId: 2,
+          categoryId: 3,
+          club_section_id: 9,
+          page: 2,
+          limit: 500,
+          type: 'expense',
+          search: 'luz',
+          post_closing: 'changed',
+        },
+        reqWithSection(7),
+      );
+
+      const [clubId, filters, pagination, userSectionId, viewerId] =
+        financesService.findByClub.mock.calls[0];
+      expect(clubId).toBe(1);
+      expect(filters).toEqual({
+        year: 2026,
+        month: 4,
+        clubTypeId: 2,
+        categoryId: 3,
+        clubSectionId: 9,
+        type: 'expense',
+        search: 'luz',
+        postClosing: 'changed',
+      });
+      expect(pagination).toMatchObject({ page: 2, limit: 100 });
+      expect(userSectionId).toBe(7);
+      expect(viewerId).toBe('user-1');
+    });
+  });
+
+  describe('GET /finances/:financeId/post-closing-changes', () => {
+    const handler = FinancesController.prototype.getPostClosingChanges;
+
+    it('requires finances:read on the finance resource', () => {
+      expect(Reflect.getMetadata(PERMISSIONS_KEY, handler)).toEqual({
+        permissions: ['finances:read'],
+        mode: 'all',
+      });
+      expect(Reflect.getMetadata(AUTHORIZATION_RESOURCE_KEY, handler)).toEqual({
+        type: 'finance',
+        idParam: 'financeId',
+      });
+    });
+
+    it('delegates to the service', async () => {
+      financesService.getPostClosingChanges.mockResolvedValue({ data: [] });
+
+      await expect(controller.getPostClosingChanges(5)).resolves.toEqual({
+        data: [],
+      });
+      expect(financesService.getPostClosingChanges).toHaveBeenCalledWith(5);
+    });
   });
 });

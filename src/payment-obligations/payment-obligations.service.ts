@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import type { OrderActor } from '../field-payment-orders/order-actor';
+import { dueOrdersWhere } from '../field-payment-orders/state-machine';
 import type { ListPaymentObligationsQueryDto } from './dto/list-payment-obligations.query.dto';
 import type {
   PaymentObligationAction,
@@ -139,6 +140,9 @@ export class PaymentObligationsService {
             ...territorial,
             ...camporee,
             status: { in: [...PENDING_PAYMENT_STATUSES] },
+            // ISSUED / PROOF_REJECTED past expires_at are lapsed, not owed
+            // (read-only: the order service writes the EXPIRED status).
+            NOT: dueOrdersWhere(new Date()),
           },
           select: {
             field_payment_order_id: true,

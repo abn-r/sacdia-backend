@@ -1,4 +1,5 @@
 import { ActorScope } from '../common/authorization/actor-scope';
+import type { ActorTerritoryScope } from '../common/authorization/actor-territory-scope';
 import { AppForbiddenException } from '../common/errors/app.exception';
 import { ErrorCode } from '../common/errors/error-codes';
 import type { ResolvedAuthorizationProfile } from '../common/services/authorization-context.service';
@@ -25,6 +26,11 @@ export interface OrderActor {
   sectionIds: number[];
   globalAccess: boolean;
   canReview: boolean;
+  /**
+   * Territorial reach of the actor (`ActorScope.territorialTier()`). Read-only
+   * scope for the panel queue / detail; it never grants review rights.
+   */
+  territory: ActorTerritoryScope;
   activeSection?: OrderActorSection;
 }
 
@@ -83,6 +89,7 @@ export function resolveOrderActor(request: RequestWithProfile): OrderActor {
     sectionIds,
     globalAccess,
     canReview,
+    territory: actor.territorialTier(),
     activeSection: activeGrant
       ? {
           club_section_id: activeGrant.section.club_section_id,

@@ -220,6 +220,48 @@ describe('InsuranceCoverageService.getOverview', () => {
     ]);
   });
 
+  it('treats a PROOF_REJECTED order past expires_at as no live order, but keeps one within its window', async () => {
+    const statusOf = async (expires: Date) => {
+      prisma.field_payment_order_lines.findMany.mockResolvedValue([
+        liveLine('u-rej', 'PROOF_REJECTED', expires),
+      ]);
+      const overview = await service.getOverview(11);
+      return overview.people.find((p) => p.user_id === 'u-rej')?.status;
+    };
+
+    expect(await statusOf(PAST)).toBe('uninsured');
+    expect(await statusOf(FUTURE)).toBe('proof_rejected');
+  });
+
+  it('releaseExpiredOrders also expires lapsed PROOF_REJECTED orders and frees their guard', async () => {
+    prisma.field_payment_orders.findMany.mockResolvedValue([
+      { field_payment_order_id: 'o-rej' },
+    ]);
+
+    await service.releaseExpiredOrders(prisma, ['u-rej']);
+
+    expect(prisma.field_payment_orders.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          status: { in: ['ISSUED', 'PROOF_REJECTED'] },
+          expires_at: { lt: expect.any(Date) },
+        }),
+      }),
+    );
+    expect(prisma.field_payment_orders.updateMany).toHaveBeenCalledWith({
+      where: {
+        field_payment_order_id: { in: ['o-rej'] },
+        status: { in: ['ISSUED', 'PROOF_REJECTED'] },
+        expires_at: { lt: expect.any(Date) },
+      },
+      data: { status: 'EXPIRED', expired_at: expect.any(Date) },
+    });
+    expect(prisma.field_payment_order_lines.updateMany).toHaveBeenCalledWith({
+      where: { field_payment_order_id: { in: ['o-rej'] } },
+      data: { active_guard: false },
+    });
+  });
+
   it('describes who/where for each covered person and the active order for in-process ones', async () => {
     const { people } = await service.getOverview(11);
     const byId = Object.fromEntries(people.map((p) => [p.user_id, p]));

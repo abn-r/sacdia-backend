@@ -2,6 +2,7 @@ import { Inject, Injectable, Logger } from '@nestjs/common';
 import 'multer';
 import {
   AppBadRequestException,
+  AppConflictException,
   AppForbiddenException,
   AppInternalServerErrorException,
   AppNotFoundException,
@@ -40,7 +41,67 @@ import {
   CATALOG_CACHE_KEYS,
   FINANCE_CACHE_NAMESPACE,
 } from '../catalogs/catalog-cache.service';
+import { ecclesiasticalYearName } from '../common/services/ecclesiastical-year.service';
 import { decodeMultipartFileName } from '../common/utils/multipart-file-name';
+import {
+  type ClosedPeriodEntry,
+  type FinancePeriod,
+  type FinanceTrackedValues,
+  DELETE_CHANGES,
+  buildHistoryRow,
+  createChanges,
+  diffFields,
+  periodOf,
+  samePeriod,
+  toClosedPeriodEntry,
+  uniqueSortedPeriods,
+} from './finance-post-closing-history';
+
+/** Movement columns the write paths need (re-read inside the transaction). */
+type MovementWriteRow = FinanceTrackedValues & {
+  finance_id: number;
+  club_section_id: number | null;
+  active: boolean;
+};
+
+const MOVEMENT_WRITE_SELECT = {
+  finance_id: true,
+  club_section_id: true,
+  active: true,
+  amount: true,
+  description: true,
+  finance_category_id: true,
+  finance_date: true,
+  year: true,
+  month: true,
+} as const;
+
+/** Result of validating the periods a write touches. */
+type PeriodGuardResult = {
+  closed: boolean;
+  note: string | null;
+  closedPeriods: ClosedPeriodEntry[];
+  closedKeys: Set<string>;
+};
+
+type PersonNameParts = {
+  name: string | null;
+  paternal_last_name: string | null;
+} | null;
+
+/** "Nombre Apellido" of a user row, or null when there is no user. */
+function personName(user: PersonNameParts | undefined): string | null {
+  if (!user) return null;
+  return `${user.name ?? ''} ${user.paternal_last_name ?? ''}`.trim();
+}
+
+const toDateOnly = (date: Date): string => date.toISOString().slice(0, 10);
+
+type FinanceListResult = PaginatedResult<any> & {
+  meta: PaginatedResult<any>['meta'] & {
+    viewer: { can_write_closed_period: boolean };
+  };
+};
 
 type FinanceSectionFilter =
   { club_section_id: { in: number[] } } | { club_section_id: number };
@@ -129,8 +190,11 @@ export class FinancesService {
     );
   }
 
-  private async assertUsableFinanceCategory(categoryId: number) {
-    const category = await this.prisma.finances_categories.findUnique({
+  private async assertUsableFinanceCategory(
+    categoryId: number,
+    db: Pick<Prisma.TransactionClient, 'finances_categories'> = this.prisma,
+  ) {
+    const category = await db.finances_categories.findUnique({
       where: { finance_category_id: categoryId },
       select: {
         finance_category_id: true,
@@ -173,7 +237,9 @@ export class FinancesService {
      * Pass `null` to skip section filtering (admin / club-manager bypass).
      */
     userSectionId?: number | null,
-  ): Promise<PaginatedResult<any>> {
+    /** Caller id, used for `meta.viewer`. Without it the viewer cannot write closed periods. */
+    viewerId?: string,
+  ): Promise<FinanceListResult> {
     // Build section filter.
     // - Admin bypass (userSectionId === null): show all sections of the club,
     //   optionally narrowed by clubTypeId filter — preserves original broad behaviour.
@@ -201,13 +267,45 @@ export class FinancesService {
             }
           : { club_sections: { main_club_id: clubId } };
 
+    // `deleted` lists soft-deleted movements that left a `delete` history row
+    // (deleted with the month closed); `changed` lists active movements with
+    // any history row. Without it only active movements are listed.
+    const postClosing = filters?.postClosing;
+    const search = filters?.search?.trim();
     const where: Prisma.financesWhereInput = {
-      active: true,
+      active: postClosing !== 'deleted',
       ...sectionFilter,
       ...(filters?.year && { year: filters.year }),
       ...(filters?.month && { month: filters.month }),
       ...(filters?.clubTypeId && { club_type_id: filters.clubTypeId }),
       ...(filters?.categoryId && { finance_category_id: filters.categoryId }),
+      ...(filters?.type && {
+        finances_categories: { type: filters.type === 'income' ? 0 : 1 },
+      }),
+      ...(postClosing === 'changed' && {
+        post_closing_changes: { some: {} },
+      }),
+      ...(postClosing === 'deleted' && {
+        post_closing_changes: { some: { action: 'delete' } },
+      }),
+      ...(search && {
+        OR: [
+          {
+            description: {
+              contains: escapeLikeWildcards(search),
+              mode: 'insensitive' as const,
+            },
+          },
+          {
+            finances_categories: {
+              name: {
+                contains: escapeLikeWildcards(search),
+                mode: 'insensitive' as const,
+              },
+            },
+          },
+        ],
+      }),
     };
 
     // The club existence check runs alongside the page queries; on a 404
@@ -225,6 +323,9 @@ export class FinancesService {
           users: {
             select: { name: true, paternal_last_name: true, user_image: true },
           },
+          modified_by: {
+            select: { name: true, paternal_last_name: true },
+          },
         },
         orderBy: [{ finance_date: 'desc' }, { created_at: 'desc' }],
         skip: pagination?.skip ?? 0,
@@ -237,22 +338,136 @@ export class FinancesService {
       throw new AppNotFoundException(ErrorCode.FINANCE_CLUB_NOT_FOUND);
     }
 
-    const evidencesByFinanceId = await this.getEvidenceMap(
-      data.map((record) => record.finance_id),
+    const financeIds = data.map((record) => record.finance_id);
+    // One query per concern for the whole page (no per-row lookups).
+    const [
+      evidencesByFinanceId,
+      closedPeriods,
+      changeCounts,
+      deletions,
+      canWriteClosed,
+    ] = await Promise.all([
+      this.getEvidenceMap(financeIds),
+      this.financePeriodService.getClosedPeriods(
+        clubId,
+        data.map((r) => ({ year: r.year, month: r.month })),
+      ),
+      financeIds.length > 0
+        ? this.prisma.finance_post_closing_changes.groupBy({
+            by: ['finance_id'],
+            where: { finance_id: { in: financeIds } },
+            _count: { _all: true },
+          })
+        : Promise.resolve([]),
+      postClosing === 'deleted' && financeIds.length > 0
+        ? this.prisma.finance_post_closing_changes.findMany({
+            where: { finance_id: { in: financeIds }, action: 'delete' },
+            orderBy: [{ created_at: 'desc' }],
+            select: {
+              finance_id: true,
+              created_at: true,
+              note: true,
+              actor: { select: { name: true, paternal_last_name: true } },
+            },
+          })
+        : Promise.resolve([]),
+      viewerId
+        ? this.financePeriodService.canWriteClosedPeriod(viewerId)
+        : Promise.resolve(false),
+    ]);
+
+    const countByFinanceId = new Map<number, number>(
+      changeCounts.map((c) => [c.finance_id, c._count._all] as const),
     );
-    const dataWithEvidences = await this.withPeriodClosed(
-      clubId,
-      data.map((record) => ({
+    // Rows come newest first: the first one per movement is its last delete.
+    const deletionByFinanceId = new Map<number, (typeof deletions)[number]>();
+    for (const row of deletions) {
+      if (!deletionByFinanceId.has(row.finance_id)) {
+        deletionByFinanceId.set(row.finance_id, row);
+      }
+    }
+
+    const rows = data.map(({ modified_by: modifiedBy, ...record }) => {
+      const closedAt = closedPeriods.get(
+        closedPeriodKey(record.year, record.month),
+      );
+      const deletion = deletionByFinanceId.get(record.finance_id);
+      return {
         ...record,
         evidences: evidencesByFinanceId.get(record.finance_id) ?? [],
-      })),
-    );
+        period_closed: closedAt !== undefined,
+        created_by_name: personName(record.users),
+        modified_by_name: personName(modifiedBy),
+        evidence_count: (evidencesByFinanceId.get(record.finance_id) ?? [])
+          .length,
+        period_closed_at: closedAt ? closedAt.toISOString() : null,
+        post_closing_change_count: countByFinanceId.get(record.finance_id) ?? 0,
+        deleted: !record.active,
+        deletion:
+          !record.active && deletion
+            ? {
+                deleted_at: deletion.created_at.toISOString(),
+                deleted_by_name: personName(deletion.actor),
+                note: deletion.note,
+              }
+            : null,
+      };
+    });
 
-    return createPaginatedResult(
-      dataWithEvidences,
+    const result = createPaginatedResult(
+      rows,
       total,
       pagination ?? new PaginationDto(),
     );
+    return {
+      ...result,
+      meta: {
+        ...result.meta,
+        viewer: { can_write_closed_period: canWriteClosed },
+      },
+    };
+  }
+
+  /**
+   * Post-closing history of one movement, newest first. Works for deleted
+   * movements too (the policy does not look at `active`).
+   */
+  async getPostClosingChanges(financeId: number) {
+    const finance = await this.prisma.finances.findUnique({
+      where: { finance_id: financeId },
+      select: { finance_id: true },
+    });
+    if (!finance) {
+      throw new AppNotFoundException(ErrorCode.FINANCE_TRANSACTION_NOT_FOUND);
+    }
+
+    const rows = await this.prisma.finance_post_closing_changes.findMany({
+      where: { finance_id: financeId },
+      orderBy: [
+        { created_at: 'desc' },
+        { finance_post_closing_change_id: 'desc' },
+      ],
+      include: {
+        actor: { select: { name: true, paternal_last_name: true } },
+      },
+    });
+
+    return {
+      data: rows.map((row) => ({
+        id: row.finance_post_closing_change_id.toString(),
+        action: row.action as 'create' | 'update' | 'delete',
+        created_at: row.created_at.toISOString(),
+        actor: {
+          user_id: row.actor_user_id,
+          name: personName(row.actor) ?? '',
+        },
+        note: row.note,
+        from_period: { year: row.from_year, month: row.from_month },
+        to_period: { year: row.to_year, month: row.to_month },
+        closed_periods: row.closed_periods,
+        changes: row.changes,
+      })),
+    };
   }
 
   async getAllTransactions(
@@ -468,6 +683,8 @@ export class FinancesService {
     userSectionId?: number | null,
     /** Optional narrowing to one section of the club (admin view). */
     requestedSectionId?: number | null,
+    /** Caller id, used for `viewer`. Without it the viewer cannot write closed periods. */
+    viewerId?: string,
   ) {
     const scope = await this.aggregation.resolveClubScope(
       clubId,
@@ -481,6 +698,13 @@ export class FinancesService {
     let yearIncome = totals.income;
     let yearExpenses = totals.expenses;
     let periodClosed: boolean | null = null;
+    let periodClosedAt: string | null = null;
+    let ecclesiasticalYear: {
+      year_id: number;
+      name: string;
+      start_date: string;
+      end_date: string;
+    } | null = null;
 
     if (year && month) {
       const ytd = await this.getEcclesiasticalYearToDate(
@@ -490,12 +714,26 @@ export class FinancesService {
       );
       yearIncome = ytd.income;
       yearExpenses = ytd.expenses;
-      const closed = await this.financePeriodService.getClosedPeriodKeys(
-        clubId,
-        [{ year, month }],
-      );
-      periodClosed = closed.has(closedPeriodKey(year, month));
+      if (ytd.ecclesiasticalYear) {
+        const ey = ytd.ecclesiasticalYear;
+        ecclesiasticalYear = {
+          year_id: ey.year_id,
+          name: ecclesiasticalYearName(ey),
+          start_date: toDateOnly(ey.start_date),
+          end_date: toDateOnly(ey.end_date),
+        };
+      }
+      const closed = await this.financePeriodService.getClosedPeriods(clubId, [
+        { year, month },
+      ]);
+      const closedAt = closed.get(closedPeriodKey(year, month));
+      periodClosed = closedAt !== undefined;
+      periodClosedAt = closedAt ? closedAt.toISOString() : null;
     }
+
+    const canWriteClosed = viewerId
+      ? await this.financePeriodService.canWriteClosedPeriod(viewerId)
+      : false;
 
     return {
       club_id: clubId,
@@ -510,6 +748,9 @@ export class FinancesService {
       year_income: yearIncome,
       year_expenses: yearExpenses,
       period_closed: periodClosed,
+      period_closed_at: periodClosedAt,
+      ecclesiastical_year: ecclesiasticalYear,
+      viewer: { can_write_closed_period: canWriteClosed },
     };
   }
 
@@ -536,7 +777,7 @@ export class FinancesService {
           start_date: { lte: monthStart },
           end_date: { gte: monthStart },
         },
-        select: { start_date: true },
+        select: { year_id: true, start_date: true, end_date: true },
         orderBy: { start_date: 'desc' },
       },
     );
@@ -548,25 +789,11 @@ export class FinancesService {
         }
       : { year, month: 1 };
 
-    return this.aggregation.aggregate(sectionIds, {
+    const totals = await this.aggregation.aggregate(sectionIds, {
       from,
       to: { year, month },
     });
-  }
-
-  /** Marks each movement with `period_closed` using one closings query. */
-  private async withPeriodClosed<T extends { year: number; month: number }>(
-    clubId: number,
-    rows: T[],
-  ): Promise<Array<T & { period_closed: boolean }>> {
-    const closed = await this.financePeriodService.getClosedPeriodKeys(
-      clubId,
-      rows.map((r) => ({ year: r.year, month: r.month })),
-    );
-    return rows.map((r) => ({
-      ...r,
-      period_closed: closed.has(closedPeriodKey(r.year, r.month)),
-    }));
+    return { ...totals, ecclesiasticalYear };
   }
 
   /**
@@ -585,29 +812,115 @@ export class FinancesService {
   }
 
   /**
-   * Closed-month guard for an existing movement. A movement whose club cannot
-   * be known (legacy movement without section, or a section without club) is
-   * refused: FinancePolicy already answers 403 GUARD_CLUB_SCOPE_REQUIRED for it
-   * on every route, and this keeps the service fail-closed if a new caller
-   * skips the policy.
+   * Validates every period a write touches (inside the transaction, after the
+   * advisory locks). Several closed periods need ONE note, and produce ONE
+   * history row listing all of them. Without `userId` nothing is validated
+   * (internal callers), matching the previous behaviour.
    */
-  private async guardExistingMovement(
-    existing: { club_section_id: number | null; year: number; month: number },
+  private async guardPeriods(
+    tx: Prisma.TransactionClient,
+    clubId: number | null,
+    periods: FinancePeriod[],
     userId: string | undefined,
     note: string | null | undefined,
-  ): Promise<{ closed: boolean; note: string | null }> {
-    if (!userId) return { closed: false, note: null };
-    const clubId = await this.resolveMovementClubId(existing.club_section_id);
-    if (clubId == null) {
+  ): Promise<PeriodGuardResult> {
+    const result: PeriodGuardResult = {
+      closed: false,
+      note: null,
+      closedPeriods: [],
+      closedKeys: new Set(),
+    };
+    if (!userId || clubId == null) return result;
+
+    for (const p of uniqueSortedPeriods(periods)) {
+      const guard = await this.financePeriodService.validatePeriodOpen(
+        clubId,
+        p.year,
+        p.month,
+        userId,
+        note,
+        tx,
+      );
+      if (!guard.closed) continue;
+      result.closed = true;
+      result.note = guard.note;
+      result.closedKeys.add(closedPeriodKey(p.year, p.month));
+      result.closedPeriods.push(
+        toClosedPeriodEntry(p, guard.closed_at ?? null),
+      );
+    }
+    return result;
+  }
+
+  /**
+   * Runs a write on an existing movement under the period advisory locks.
+   *
+   * The movement is read once outside the transaction only to learn which
+   * periods to lock; inside the transaction it is re-read (the values "before"
+   * come from there) and, if a concurrent move changed the periods, the whole
+   * attempt is retried with the fresh row. A movement without club (legacy) is
+   * refused when a user is acting: FinancePolicy already answers 403 for it and
+   * this keeps the service fail-closed if a caller skips the policy.
+   */
+  private async runLockedMovementWrite<T>(args: {
+    financeId: number;
+    userId: string | undefined;
+    periodsOf: (row: MovementWriteRow) => FinancePeriod[];
+    work: (
+      tx: Prisma.TransactionClient,
+      row: MovementWriteRow,
+      clubId: number | null,
+    ) => Promise<T>;
+  }): Promise<T> {
+    let row = await this.readMovementForWrite(this.prisma, args.financeId);
+    const clubId = await this.resolveMovementClubId(row.club_section_id);
+    if (clubId == null && args.userId) {
       throw new AppForbiddenException(ErrorCode.GUARD_CLUB_SCOPE_REQUIRED);
     }
-    return this.financePeriodService.validatePeriodOpen(
-      clubId,
-      existing.year,
-      existing.month,
-      userId,
-      note,
-    );
+
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const planned = uniqueSortedPeriods(args.periodsOf(row));
+      const outcome = await this.prisma.$transaction(
+        async (
+          tx,
+        ): Promise<
+          | { stable: false; fresh: MovementWriteRow }
+          | { stable: true; value: T }
+        > => {
+          if (clubId != null) {
+            await this.financePeriodService.lockPeriods(tx, clubId, planned);
+          }
+          const fresh = await this.readMovementForWrite(tx, args.financeId);
+          const actual = uniqueSortedPeriods(args.periodsOf(fresh));
+          const stable =
+            actual.length === planned.length &&
+            actual.every((p, i) => samePeriod(p, planned[i]));
+          if (!stable) return { stable: false, fresh };
+          return { stable: true, value: await args.work(tx, fresh, clubId) };
+        },
+      );
+      if (!outcome.stable) {
+        row = outcome.fresh;
+        continue;
+      }
+      return outcome.value;
+    }
+    throw new AppConflictException(ErrorCode.RECORD_CONFLICT);
+  }
+
+  /** Reads a movement for a write; deleted movements do not exist for writes. */
+  private async readMovementForWrite(
+    db: Pick<Prisma.TransactionClient, 'finances'>,
+    financeId: number,
+  ): Promise<MovementWriteRow> {
+    const row = await db.finances.findUnique({
+      where: { finance_id: financeId },
+      select: MOVEMENT_WRITE_SELECT,
+    });
+    if (!row || !row.active) {
+      throw new AppNotFoundException(ErrorCode.FINANCE_TRANSACTION_NOT_FOUND);
+    }
+    return row;
   }
 
   async uploadEvidence(
@@ -797,124 +1110,264 @@ export class FinancesService {
 
     return {
       ...finance,
+      deleted: !finance.active,
       period_closed: periodClosed,
       evidences: await this.getEvidenceForFinance(financeId),
     };
   }
 
   async create(dto: CreateFinanceDto, createdBy: string, clubId?: number) {
-    let closingNote: string | null = null;
-    let periodClosed = false;
-    if (clubId != null) {
-      const guard = await this.financePeriodService.validatePeriodOpen(
+    const financeDate = new Date(dto.finance_date);
+    const period: FinancePeriod = { year: dto.year, month: dto.month };
+
+    const buildData = (
+      closingNote: string | null,
+    ): Prisma.financesUncheckedCreateInput => ({
+      year: dto.year,
+      month: dto.month,
+      amount: dto.amount,
+      description: dto.description,
+      club_type_id: dto.club_type_id,
+      finance_category_id: dto.finance_category_id,
+      finance_date: financeDate,
+      club_section_id: dto.club_section_id,
+      created_by: createdBy,
+      active: true,
+      created_at: new Date(),
+      modified_at: new Date(),
+      post_closing_note: closingNote ?? dto.post_closing_note?.trim() ?? null,
+    });
+
+    const include = {
+      finances_categories: { select: { name: true, type: true } },
+    } as const;
+
+    if (clubId == null) {
+      await this.assertUsableFinanceCategory(dto.finance_category_id);
+      const created = await this.prisma.finances.create({
+        data: buildData(null),
+        include,
+      });
+      return { ...created, period_closed: false, evidences: [] };
+    }
+
+    return this.prisma.$transaction(async (tx) => {
+      await this.financePeriodService.lockPeriods(tx, clubId, [period]);
+      const guard = await this.guardPeriods(
+        tx,
         clubId,
-        dto.year,
-        dto.month,
+        [period],
         createdBy,
         dto.post_closing_note,
       );
-      periodClosed = guard.closed;
-      closingNote = guard.note;
-    }
 
-    await this.assertUsableFinanceCategory(dto.finance_category_id);
+      await this.assertUsableFinanceCategory(dto.finance_category_id, tx);
 
-    const created = await this.prisma.finances.create({
-      data: {
-        year: dto.year,
-        month: dto.month,
-        amount: dto.amount,
-        description: dto.description,
-        club_type_id: dto.club_type_id,
-        finance_category_id: dto.finance_category_id,
-        finance_date: new Date(dto.finance_date),
-        club_section_id: dto.club_section_id,
-        created_by: createdBy,
-        active: true,
-        created_at: new Date(),
-        modified_at: new Date(),
-        post_closing_note: closingNote ?? dto.post_closing_note?.trim() ?? null,
-      },
-      include: {
-        finances_categories: { select: { name: true, type: true } },
-      },
+      const created = await tx.finances.create({
+        data: buildData(guard.note),
+        include,
+      });
+
+      if (guard.closed && guard.note) {
+        await tx.finance_post_closing_changes.create({
+          data: buildHistoryRow({
+            financeId: created.finance_id,
+            clubId,
+            clubSectionId: dto.club_section_id ?? null,
+            action: 'create',
+            from: period,
+            to: period,
+            closedPeriods: guard.closedPeriods,
+            note: guard.note,
+            changes: createChanges({
+              amount: dto.amount,
+              description: dto.description ?? null,
+              finance_category_id: dto.finance_category_id,
+              finance_date: financeDate,
+              year: dto.year,
+              month: dto.month,
+            }),
+            actorUserId: createdBy,
+          }),
+        });
+      }
+
+      return { ...created, period_closed: guard.closed, evidences: [] };
     });
-
-    return {
-      ...created,
-      period_closed: periodClosed,
-      evidences: [],
-    };
   }
 
+  /**
+   * Corrects a movement. A new `finance_date` in another (year, month) than the
+   * stored date moves the movement to that period; origin and destination are
+   * both validated against closed months. Edits that touch a closed month
+   * leave one history row (only when a value really changed).
+   */
   async update(financeId: number, dto: UpdateFinanceDto, modifiedBy?: string) {
-    const existing = await this.findOne(financeId);
+    const newDate =
+      dto.finance_date !== undefined ? new Date(dto.finance_date) : undefined;
 
-    const guard = await this.guardExistingMovement(
-      existing,
-      modifiedBy,
-      dto.post_closing_note,
-    );
-
-    if (dto.finance_category_id !== undefined) {
-      await this.assertUsableFinanceCategory(dto.finance_category_id);
-    }
-
-    const updateData: any = {
-      modified_at: new Date(),
-      ...(modifiedBy && { modified_by_id: modifiedBy }),
+    const resolveDestination = (row: MovementWriteRow) => {
+      const origin: FinancePeriod = { year: row.year, month: row.month };
+      if (!newDate) return { origin, destination: origin };
+      const target = periodOf(newDate);
+      return samePeriod(target, periodOf(row.finance_date))
+        ? { origin, destination: origin }
+        : { origin, destination: target };
     };
 
-    if (dto.amount !== undefined) updateData.amount = dto.amount;
-    if (dto.description !== undefined) updateData.description = dto.description;
-    if (dto.finance_category_id !== undefined)
-      updateData.finance_category_id = dto.finance_category_id;
-    if (dto.finance_date !== undefined)
-      updateData.finance_date = new Date(dto.finance_date);
-    if (guard.closed) {
-      updateData.post_closing_note = guard.note;
-    } else if (dto.post_closing_note !== undefined) {
-      updateData.post_closing_note = dto.post_closing_note.trim() || null;
-    }
+    const { updated, periodClosed } = await this.runLockedMovementWrite({
+      financeId,
+      userId: modifiedBy,
+      periodsOf: (row) => {
+        const { origin, destination } = resolveDestination(row);
+        return [origin, destination];
+      },
+      work: async (tx, existing, clubId) => {
+        const { origin, destination } = resolveDestination(existing);
 
-    const updated = await this.prisma.finances.update({
-      where: { finance_id: financeId },
-      data: updateData,
-      include: {
-        finances_categories: { select: { name: true, type: true } },
+        const guard = await this.guardPeriods(
+          tx,
+          clubId,
+          [origin, destination],
+          modifiedBy,
+          dto.post_closing_note,
+        );
+
+        if (dto.finance_category_id !== undefined) {
+          await this.assertUsableFinanceCategory(dto.finance_category_id, tx);
+        }
+
+        const next: FinanceTrackedValues = {
+          amount: dto.amount ?? existing.amount,
+          description:
+            dto.description !== undefined
+              ? dto.description
+              : existing.description,
+          finance_category_id:
+            dto.finance_category_id ?? existing.finance_category_id,
+          finance_date: newDate ?? existing.finance_date,
+          year: destination.year,
+          month: destination.month,
+        };
+
+        const updateData: Prisma.financesUncheckedUpdateInput = {
+          modified_at: new Date(),
+          ...(modifiedBy && { modified_by_id: modifiedBy }),
+        };
+        if (dto.amount !== undefined) updateData.amount = dto.amount;
+        if (dto.description !== undefined)
+          updateData.description = dto.description;
+        if (dto.finance_category_id !== undefined)
+          updateData.finance_category_id = dto.finance_category_id;
+        if (newDate) updateData.finance_date = newDate;
+        if (!samePeriod(origin, destination)) {
+          updateData.year = destination.year;
+          updateData.month = destination.month;
+        }
+        if (guard.closed) {
+          updateData.post_closing_note = guard.note;
+        } else if (dto.post_closing_note !== undefined) {
+          updateData.post_closing_note = dto.post_closing_note.trim() || null;
+        }
+
+        const row = await tx.finances.update({
+          where: { finance_id: financeId },
+          data: updateData,
+          include: {
+            finances_categories: { select: { name: true, type: true } },
+          },
+        });
+
+        if (guard.closed && guard.note && clubId != null && modifiedBy) {
+          const changes = diffFields(existing, next);
+          if (Object.keys(changes).length > 0) {
+            await tx.finance_post_closing_changes.create({
+              data: buildHistoryRow({
+                financeId,
+                clubId,
+                clubSectionId: existing.club_section_id,
+                action: 'update',
+                from: origin,
+                to: destination,
+                closedPeriods: guard.closedPeriods,
+                note: guard.note,
+                changes,
+                actorUserId: modifiedBy,
+              }),
+            });
+          }
+        }
+
+        return {
+          updated: row,
+          periodClosed: guard.closedKeys.has(
+            closedPeriodKey(destination.year, destination.month),
+          ),
+        };
       },
     });
 
     return {
       ...updated,
-      period_closed: existing.period_closed,
+      period_closed: periodClosed,
       evidences: await this.getEvidenceForFinance(financeId),
     };
   }
 
   /**
    * Deactivates a movement. In a closed month (admin only) `reason` is the
-   * required closing note (5 to 500 characters).
+   * required closing note (5 to 500 characters) and a `delete` history row is
+   * written. An already deleted movement is 404.
    */
   async remove(financeId: number, modifiedBy?: string, reason?: string) {
-    const existing = await this.findOne(financeId);
+    return this.runLockedMovementWrite({
+      financeId,
+      userId: modifiedBy,
+      periodsOf: (row) => [{ year: row.year, month: row.month }],
+      work: async (tx, existing, clubId) => {
+        const period: FinancePeriod = {
+          year: existing.year,
+          month: existing.month,
+        };
+        const guard = await this.guardPeriods(
+          tx,
+          clubId,
+          [period],
+          modifiedBy,
+          reason,
+        );
+        const note = guard.closed
+          ? guard.note
+          : reason?.trim().slice(0, 500) || null;
 
-    const guard = await this.guardExistingMovement(
-      existing,
-      modifiedBy,
-      reason,
-    );
-    const note = guard.closed
-      ? guard.note
-      : reason?.trim().slice(0, 500) || null;
+        const updated = await tx.finances.update({
+          where: { finance_id: financeId },
+          data: {
+            active: false,
+            modified_at: new Date(),
+            ...(modifiedBy && { modified_by_id: modifiedBy }),
+            ...(note && { post_closing_note: note }),
+          },
+        });
 
-    return this.prisma.finances.update({
-      where: { finance_id: financeId },
-      data: {
-        active: false,
-        modified_at: new Date(),
-        ...(modifiedBy && { modified_by_id: modifiedBy }),
-        ...(note && { post_closing_note: note }),
+        if (guard.closed && guard.note && clubId != null && modifiedBy) {
+          await tx.finance_post_closing_changes.create({
+            data: buildHistoryRow({
+              financeId,
+              clubId,
+              clubSectionId: existing.club_section_id,
+              action: 'delete',
+              from: period,
+              to: period,
+              closedPeriods: guard.closedPeriods,
+              note: guard.note,
+              changes: DELETE_CHANGES,
+              actorUserId: modifiedBy,
+            }),
+          });
+        }
+
+        return updated;
       },
     });
   }

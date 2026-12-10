@@ -82,7 +82,14 @@ describe('FinancePeriodService', () => {
       update: jest.fn(),
     },
     ecclesiastical_years: { findFirst: jest.fn() },
+    $executeRaw: jest.fn(),
+    $transaction: jest.fn((cb: (tx: unknown) => unknown) => cb(mockTx())),
   };
+
+  // The transaction client is the same mock: every query lands on it.
+  function mockTx() {
+    return mockPrismaService;
+  }
 
   const mockAuthorizationContextService = {
     hasAnyGlobalRole: jest.fn(),
@@ -382,11 +389,13 @@ describe('FinancePeriodService', () => {
   });
 
   describe('validatePeriodOpen', () => {
+    const closedAt = new Date('2026-03-01T00:00:00.000Z');
     const closing = {
       finance_period_closing_id: 1,
       club_id: 1,
       year: 2026,
       month: 2,
+      closed_at: closedAt,
     };
 
     it('allows an open month without checking the role or the note', async () => {
@@ -394,7 +403,7 @@ describe('FinancePeriodService', () => {
 
       await expect(
         service.validatePeriodOpen(1, 2026, 2, 'user-123'),
-      ).resolves.toEqual({ closed: false, note: null });
+      ).resolves.toEqual({ closed: false, note: null, closed_at: null });
 
       expect(
         mockAuthorizationContextService.hasAnyGlobalRole,
@@ -426,7 +435,11 @@ describe('FinancePeriodService', () => {
           'admin-user-456',
           '  Ajuste autorizado  ',
         ),
-      ).resolves.toEqual({ closed: true, note: 'Ajuste autorizado' });
+      ).resolves.toEqual({
+        closed: true,
+        note: 'Ajuste autorizado',
+        closed_at: closedAt,
+      });
 
       expect(
         mockAuthorizationContextService.hasAnyGlobalRole,
@@ -443,6 +456,8 @@ describe('FinancePeriodService', () => {
       ['blank', '     '],
       ['too short', 'abcd'],
       ['too long', 'x'.repeat(501)],
+      ['emoji counted as 1 char (4 real chars)', 'ok 👍'],
+      ['501 real chars with emoji', '👍'.repeat(501)],
     ])(
       'requires a 5-500 char note in a closed month (%s)',
       async (_n, note) => {
@@ -474,12 +489,87 @@ describe('FinancePeriodService', () => {
         service.validatePeriodOpen(1, 2026, 2, 'a', 'x'.repeat(500)),
       ).resolves.toMatchObject({ closed: true });
     });
+
+    it('measures real characters: 5 with an emoji and 500 emoji pass', async () => {
+      mockPrismaService.financePeriodClosing.findUnique.mockResolvedValue(
+        closing,
+      );
+      mockAuthorizationContextService.hasAnyGlobalRole.mockResolvedValue(true);
+
+      await expect(
+        service.validatePeriodOpen(1, 2026, 2, 'a', 'ok 👍👍'),
+      ).resolves.toMatchObject({ closed: true });
+      await expect(
+        service.validatePeriodOpen(1, 2026, 2, 'a', '👍'.repeat(500)),
+      ).resolves.toMatchObject({ closed: true });
+    });
+  });
+
+  describe('lockPeriods', () => {
+    it('takes one advisory lock per distinct period in ascending order', async () => {
+      const tx = { $executeRaw: jest.fn().mockResolvedValue(1) };
+
+      await service.lockPeriods(tx as never, 7, [
+        { year: 2026, month: 3 },
+        { year: 2025, month: 12 },
+        { year: 2026, month: 3 },
+        { year: 2026, month: 1 },
+      ]);
+
+      const keys = tx.$executeRaw.mock.calls.map((c) => c[1]);
+      expect(keys).toEqual([
+        'finance-period:7:2025:12',
+        'finance-period:7:2026:1',
+        'finance-period:7:2026:3',
+      ]);
+    });
+  });
+
+  describe('canWriteClosedPeriod', () => {
+    it('asks for the admin global roles', async () => {
+      mockAuthorizationContextService.hasAnyGlobalRole.mockResolvedValue(true);
+
+      await expect(service.canWriteClosedPeriod('u1')).resolves.toBe(true);
+      expect(
+        mockAuthorizationContextService.hasAnyGlobalRole,
+      ).toHaveBeenCalledWith('u1', ['admin', 'assistant-admin', 'super-admin']);
+    });
+  });
+
+  describe('closeMonthForClub locking', () => {
+    it('takes the period lock before reading the movements', async () => {
+      const order: string[] = [];
+      mockPrismaService.$executeRaw.mockImplementation(async () => {
+        order.push('lock');
+      });
+      mockPrismaService.financePeriodClosing.findUnique.mockImplementation(
+        async () => {
+          order.push('closing-read');
+          return null;
+        },
+      );
+      mockPrismaService.club_sections.findMany.mockResolvedValue([]);
+      mockPrismaService.finances.findMany.mockImplementation(async () => {
+        order.push('movements-read');
+        return [];
+      });
+      mockPrismaService.financePeriodClosing.create.mockResolvedValue({});
+
+      await service.closeMonthForClub(4, 2026, 5);
+
+      expect(order).toEqual(['lock', 'closing-read', 'movements-read']);
+      expect(mockPrismaService.$executeRaw.mock.calls[0][1]).toBe(
+        'finance-period:4:2026:5',
+      );
+    });
   });
 
   describe('getClosedPeriodKeys', () => {
+    const closedAt = new Date('2026-03-01T06:00:00.000Z');
+
     it('returns the closed months of the club in one query', async () => {
       mockPrismaService.financePeriodClosing.findMany.mockResolvedValue([
-        { year: 2026, month: 2 },
+        { year: 2026, month: 2, closed_at: closedAt },
       ]);
 
       const keys = await service.getClosedPeriodKeys(1, [
@@ -502,8 +592,21 @@ describe('FinancePeriodService', () => {
             { year: 2026, month: 3 },
           ],
         },
-        select: { year: true, month: true },
+        select: { year: true, month: true, closed_at: true },
       });
+    });
+
+    it('getClosedPeriods maps each closed month to its closing date', async () => {
+      mockPrismaService.financePeriodClosing.findMany.mockResolvedValue([
+        { year: 2026, month: 2, closed_at: closedAt },
+      ]);
+
+      const closed = await service.getClosedPeriods(1, [
+        { year: 2026, month: 2 },
+        { year: 2026, month: 3 },
+      ]);
+
+      expect(closed).toEqual(new Map([['2026-2', closedAt]]));
     });
 
     it('skips the query when there is nothing to check', async () => {

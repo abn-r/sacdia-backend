@@ -7,6 +7,7 @@ import {
 import { ErrorCode } from '../common/errors/error-codes';
 import { calendarDateInZone } from '../dashboard/dashboard-pending.period';
 import { PrismaService } from '../prisma/prisma.service';
+import { dueOrdersWhere, isOrderDue } from './state-machine';
 
 /** Prisma client or interactive transaction client. */
 export type CoverageDb = Prisma.TransactionClient;
@@ -346,8 +347,8 @@ export class InsuranceCoverageService {
   }
 
   /**
-   * Frees the place held by ISSUED orders past `expires_at` that include any of
-   * these users (lazy expiry would otherwise keep the unique guard taken).
+   * Frees the place held by ISSUED or PROOF_REJECTED orders past `expires_at`
+   * that include any of these users (lazy expiry would otherwise keep the unique guard taken).
    */
   async releaseExpiredOrders(
     db: CoverageDb,
@@ -360,8 +361,7 @@ export class InsuranceCoverageService {
     const due = await db.field_payment_orders.findMany({
       where: {
         purpose: 'INSURANCE',
-        status: 'ISSUED',
-        expires_at: { lt: now },
+        ...dueOrdersWhere(now),
         lines: { some: { beneficiary_user_id: { in: userIds } } },
       },
       select: { field_payment_order_id: true },
@@ -371,7 +371,7 @@ export class InsuranceCoverageService {
     }
     const ids = due.map((order) => order.field_payment_order_id);
     await db.field_payment_orders.updateMany({
-      where: { field_payment_order_id: { in: ids }, status: 'ISSUED' },
+      where: { field_payment_order_id: { in: ids }, ...dueOrdersWhere(now) },
       data: { status: 'EXPIRED', expired_at: now },
     });
     await db.field_payment_order_lines.updateMany({
@@ -751,10 +751,7 @@ export class InsuranceCoverageService {
           reassigned_by_name: reassigned?.by_name ?? null,
           reassigned_at: reassigned?.at ?? null,
         };
-      } else if (
-        order &&
-        !(order.status === 'ISSUED' && order.expires_at < now)
-      ) {
+      } else if (order && !isOrderDue(order, now)) {
         status =
           order.status === 'PROOF_SUBMITTED'
             ? 'in_review'
