@@ -5,6 +5,7 @@ import request from 'supertest';
 import { AppModule } from '../src/app.module';
 import { PrismaService } from '../src/prisma/prisma.service';
 import { PermissionsGuard } from '../src/common/guards';
+import { FinancePeriodService } from '../src/finances/finance-period.service';
 import {
   createBearerToken,
   createTestJwtService,
@@ -63,6 +64,11 @@ describe('Finances E2E Tests', () => {
 
       jest.spyOn(prisma.finances, 'findMany').mockResolvedValue([]);
       jest.spyOn(prisma.finances, 'count').mockResolvedValue(0);
+      // The list reports whether the viewer may write in a closed month; the
+      // test user has no row, so that lookup is answered here.
+      jest
+        .spyOn(app.get(FinancePeriodService), 'canWriteClosedPeriod')
+        .mockResolvedValue(false);
 
       const response = await request(app.getHttpServer())
         .get('/api/v1/clubs/1/finances')

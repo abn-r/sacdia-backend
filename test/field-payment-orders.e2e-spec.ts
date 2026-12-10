@@ -367,6 +367,8 @@ describe('Field Payment Orders E2E — camporee lifecycle', () => {
     prismaMock.$queryRawUnsafe.mockResolvedValue([{ last_folio: 8 }]);
     prismaMock.$executeRawUnsafe.mockResolvedValue(1);
     prismaMock.field_payment_orders.findMany.mockResolvedValue([]);
+    // Issuing first releases due orders held by the same beneficiaries.
+    prismaMock.field_payment_order_lines.findMany.mockResolvedValue([]);
   };
 
   beforeEach(() => {
