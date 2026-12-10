@@ -37,6 +37,7 @@ import {
   CreateCamporeePaymentOrderDto,
   CreateInsurancePaymentOrderDto,
   ListPaymentOrdersQueryDto,
+  PaymentOrderQueueQueryDto,
   RejectPaymentOrderDto,
 } from './dto/field-payment-orders.dto';
 import {
@@ -158,6 +159,35 @@ export class FieldPaymentOrdersController {
     return {
       status: 'success',
       data: await this.service.reviewQueue(query, resolveOrderActor(request)),
+    };
+  }
+
+  // Declared before `payment-orders/:orderId` so `queue` is not captured by it.
+  @Get('payment-orders/queue')
+  @RequirePermissions('field-payment-orders:read')
+  @AuthorizationResource({
+    type: 'active_assignment',
+    bind: [
+      { kind: 'club', source: 'query', field: 'club_id', optional: true },
+      {
+        kind: 'local_field',
+        source: 'query',
+        field: 'local_field_id',
+        optional: true,
+      },
+    ],
+  })
+  @ApiOperation({
+    summary:
+      'Cola de órdenes de pago del panel (lectura territorial; revisar sigue exigiendo el rol de revisión)',
+  })
+  async queue(
+    @Query() query: PaymentOrderQueueQueryDto,
+    @Req() request: RequestWithProfile,
+  ) {
+    return {
+      status: 'success',
+      data: await this.service.queue(query, resolveOrderActor(request)),
     };
   }
 

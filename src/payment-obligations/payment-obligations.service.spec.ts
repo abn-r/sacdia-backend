@@ -14,6 +14,7 @@ function clubActor(overrides: Partial<OrderActor> = {}): OrderActor {
     sectionIds: [SECTION_11, SECTION_99],
     globalAccess: false,
     canReview: false,
+    territory: { level: 'open' },
     activeSection: {
       club_section_id: SECTION_11,
       club_id: 5,
@@ -33,6 +34,7 @@ function lfReviewer(overrides: Partial<OrderActor> = {}): OrderActor {
     sectionIds: [],
     globalAccess: false,
     canReview: true,
+    territory: { level: 'open' },
     ...overrides,
   };
 }
@@ -43,6 +45,7 @@ function adminActor(): OrderActor {
     sectionIds: [],
     globalAccess: true,
     canReview: true,
+    territory: { level: 'open' },
   };
 }
 
@@ -52,6 +55,7 @@ function unscopedActor(): OrderActor {
     sectionIds: [SECTION_11],
     globalAccess: false,
     canReview: false,
+    territory: { level: 'open' },
   };
 }
 
@@ -473,6 +477,16 @@ describe('PaymentObligationsService', () => {
           }),
         }),
       );
+    });
+
+    it('excludes ISSUED / PROOF_REJECTED field orders past expires_at (PROOF_SUBMITTED never lapses)', async () => {
+      await service.listPending({}, clubActor());
+
+      const where = prisma.field_payment_orders.findMany.mock.calls[0][0].where;
+      expect(where.NOT).toEqual({
+        status: { in: ['ISSUED', 'PROOF_REJECTED'] },
+        expires_at: { lt: expect.any(Date) },
+      });
     });
 
     it('filters by local camporee and excludes materials', async () => {

@@ -12,7 +12,9 @@ export const DEFAULT_EXPIRY_DAYS = 15;
  *
  * - `field_payment_orders_v1`: JSON array of enabled local_field_id values.
  * - `field_payment_orders.expiry_days`: days before an ISSUED order without
- *   proof expires (default 15).
+ *   proof expires, counted from issue; also the days a PROOF_REJECTED order
+ *   has to re-submit, counted from the rejection (default 15). A
+ *   PROOF_SUBMITTED order never expires.
  */
 @Injectable()
 export class FieldPaymentOrdersFlagService {

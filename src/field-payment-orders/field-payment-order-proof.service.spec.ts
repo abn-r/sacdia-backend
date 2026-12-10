@@ -1,3 +1,4 @@
+import { Prisma } from '@prisma/client';
 import {
   FieldPaymentOrderProofService,
   PROOF_SIGNED_URL_TTL_SECONDS,
@@ -19,7 +20,7 @@ function pdfFile(overrides: Partial<Express.Multer.File> = {}) {
 describe('FieldPaymentOrderProofService', () => {
   const tx = {
     field_payment_order_proofs: { create: jest.fn() },
-    field_payment_orders: { update: jest.fn() },
+    field_payment_orders: { update: jest.fn(), findUnique: jest.fn() },
   };
   const prisma = {
     field_payment_order_proofs: {
@@ -32,6 +33,7 @@ describe('FieldPaymentOrderProofService', () => {
   const fileStorage = {
     upload: jest.fn().mockResolvedValue({ key: 'stored-key' }),
     getSignedDownloadUrl: jest.fn().mockResolvedValue('https://signed.example'),
+    deleteMany: jest.fn().mockResolvedValue(undefined),
   };
   const service = new FieldPaymentOrderProofService(
     prisma as any,
@@ -72,8 +74,94 @@ describe('FieldPaymentOrderProofService', () => {
       }),
     });
     expect(tx.field_payment_orders.update).toHaveBeenCalledWith({
-      where: { field_payment_order_id: 'order-1' },
-      data: { status: 'PROOF_SUBMITTED' },
+      where: {
+        field_payment_order_id: 'order-1',
+        status: { in: ['ISSUED', 'PROOF_REJECTED'] },
+        expires_at: { gte: expect.any(Date) },
+      },
+      data: {
+        status: 'PROOF_SUBMITTED',
+        proof_submitted_at: expect.any(Date),
+      },
+    });
+  });
+
+  describe('conditional update misses (P2025)', () => {
+    const p2025 = () =>
+      new Prisma.PrismaClientKnownRequestError('not found', {
+        code: 'P2025',
+        clientVersion: 'test',
+      });
+    const PAST = new Date(Date.now() - 86_400_000);
+    const FUTURE = new Date(Date.now() + 86_400_000);
+
+    beforeEach(() => {
+      tx.field_payment_orders.update.mockRejectedValue(p2025());
+    });
+
+    const expectCleanedUp = () => {
+      expect(tx.field_payment_order_proofs.create).not.toHaveBeenCalled();
+      expect(fileStorage.deleteMany).toHaveBeenCalledWith(expect.anything(), [
+        'stored-key',
+      ]);
+    };
+
+    it('answers FIELD_PAYMENT_ORDER_EXPIRED when the order is past its deadline', async () => {
+      tx.field_payment_orders.findUnique.mockResolvedValue({
+        status: 'PROOF_REJECTED',
+        expires_at: PAST,
+      });
+      await expect(
+        service.upload({ ...baseOrder, status: 'PROOF_REJECTED' }, pdfFile(), {
+          userId: 'user-1',
+        }),
+      ).rejects.toMatchObject({ code: ErrorCode.FIELD_PAYMENT_ORDER_EXPIRED });
+      expectCleanedUp();
+    });
+
+    it('answers EXPIRED when the order is already EXPIRED', async () => {
+      tx.field_payment_orders.findUnique.mockResolvedValue({
+        status: 'EXPIRED',
+        expires_at: PAST,
+      });
+      await expect(
+        service.upload(baseOrder, pdfFile(), { userId: 'user-1' }),
+      ).rejects.toMatchObject({ code: ErrorCode.FIELD_PAYMENT_ORDER_EXPIRED });
+      expectCleanedUp();
+    });
+
+    it('answers INVALID_TRANSITION when a concurrent upload already moved it to PROOF_SUBMITTED', async () => {
+      tx.field_payment_orders.findUnique.mockResolvedValue({
+        status: 'PROOF_SUBMITTED',
+        expires_at: FUTURE,
+      });
+      await expect(
+        service.upload(baseOrder, pdfFile(), { userId: 'user-1' }),
+      ).rejects.toMatchObject({
+        code: ErrorCode.FIELD_PAYMENT_ORDER_INVALID_TRANSITION,
+      });
+      expectCleanedUp();
+    });
+
+    it('answers INVALID_TRANSITION when the order was cancelled meanwhile', async () => {
+      tx.field_payment_orders.findUnique.mockResolvedValue({
+        status: 'CANCELLED',
+        expires_at: FUTURE,
+      });
+      await expect(
+        service.upload(baseOrder, pdfFile(), { userId: 'user-1' }),
+      ).rejects.toMatchObject({
+        code: ErrorCode.FIELD_PAYMENT_ORDER_INVALID_TRANSITION,
+      });
+      expectCleanedUp();
+    });
+
+    it('answers NOT_FOUND when the order no longer exists', async () => {
+      tx.field_payment_orders.findUnique.mockResolvedValue(null);
+      await expect(
+        service.upload(baseOrder, pdfFile(), { userId: 'user-1' }),
+      ).rejects.toMatchObject({ code: ErrorCode.FIELD_PAYMENT_ORDER_NOT_FOUND });
+      expectCleanedUp();
     });
   });
 

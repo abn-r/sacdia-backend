@@ -17,6 +17,7 @@ describe('field payment order state machine', () => {
     expect(canTransition('PROOF_SUBMITTED', 'PROOF_REJECTED')).toBe(true);
     expect(canTransition('PROOF_REJECTED', 'PROOF_SUBMITTED')).toBe(true);
     expect(canTransition('PROOF_REJECTED', 'CANCELLED')).toBe(true);
+    expect(canTransition('PROOF_REJECTED', 'EXPIRED')).toBe(true);
   });
 
   it('rejects transitions out of terminal states', () => {
