@@ -133,9 +133,9 @@ export function buildHistoryRow(args: {
     from_month: args.from.month,
     to_year: args.to.year,
     to_month: args.to.month,
-    closed_periods: args.closedPeriods as unknown as Prisma.InputJsonValue,
+    closed_periods: args.closedPeriods,
     note: args.note,
-    changes: args.changes as unknown as Prisma.InputJsonValue,
+    changes: args.changes,
     actor_user_id: args.actorUserId,
   };
 }

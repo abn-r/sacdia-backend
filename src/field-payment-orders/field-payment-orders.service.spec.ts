@@ -1077,10 +1077,7 @@ describe('FieldPaymentOrdersService', () => {
         'tab %s filters, orders and totals',
         async (tab, where, order, total) => {
           mockQueue([], grouped);
-          const result = await service.queue(
-            { tab: tab as any },
-            reviewerActor(),
-          );
+          const result = await service.queue({ tab: tab }, reviewerActor());
           expect(pageWhere().where.AND[1]).toEqual(where);
           expect(pageWhere().orderBy).toEqual(order);
           expect(result.meta.total).toBe(total);

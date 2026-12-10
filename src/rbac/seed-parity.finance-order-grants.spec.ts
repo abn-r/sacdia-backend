@@ -64,7 +64,9 @@ const SEED_BLOCK_START = SEED.lastIndexOf(
 const seedBlock = () =>
   statementsOf(
     collapse(
-      SEED.slice(SEED.lastIndexOf('INSERT INTO role_permissions', SEED_BLOCK_START)),
+      SEED.slice(
+        SEED.lastIndexOf('INSERT INTO role_permissions', SEED_BLOCK_START),
+      ),
     ),
   );
 
@@ -73,18 +75,24 @@ describe('finance delete and payment order readers migration', () => {
     const statements = statementsOf(MIGRATION);
     expect(statements).toHaveLength(2);
     for (const statement of statements) {
-      expect(statement).toContain('ON CONFLICT (role_id, permission_id) DO NOTHING');
+      expect(statement).toContain(
+        'ON CONFLICT (role_id, permission_id) DO NOTHING',
+      );
     }
   });
 
   it('filters each INSERT by the exact roles and permission, and never deletes or updates', () => {
     const [deleteGrant, readGrant] = statementsOf(MIGRATION);
-    expect(deleteGrant).toContain("r.role_name IN ('admin', 'assistant-admin')");
+    expect(deleteGrant).toContain(
+      "r.role_name IN ('admin', 'assistant-admin')",
+    );
     expect(deleteGrant).toContain("p.permission_name = 'finances:delete'");
     expect(readGrant).toContain(
       "r.role_name IN ('director-union', 'assistant-union', 'director-dia', 'assistant-dia')",
     );
-    expect(readGrant).toContain("p.permission_name = 'field-payment-orders:read'");
+    expect(readGrant).toContain(
+      "p.permission_name = 'field-payment-orders:read'",
+    );
     for (const statement of [deleteGrant, readGrant]) {
       expect(statement).toContain("r.role_category = 'GLOBAL'");
     }
@@ -114,11 +122,14 @@ describe('finance delete and payment order readers migration', () => {
 });
 
 describe('finance delete and payment order readers in the seed', () => {
-  it.each(DELETE_ROLES)('%s keeps finances:delete after its last wipe', (role) => {
-    const wipe = lastRoleWipe(role);
-    expect(wipe).toBeGreaterThan(-1);
-    expect(grantedAfter(role, 'finances:delete', wipe)).toBe(true);
-  });
+  it.each(DELETE_ROLES)(
+    '%s keeps finances:delete after its last wipe',
+    (role) => {
+      const wipe = lastRoleWipe(role);
+      expect(wipe).toBeGreaterThan(-1);
+      expect(grantedAfter(role, 'finances:delete', wipe)).toBe(true);
+    },
+  );
 
   it.each(READER_ROLES)(
     '%s keeps field-payment-orders:read after its last wipe',

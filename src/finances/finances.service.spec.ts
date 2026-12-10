@@ -1192,7 +1192,9 @@ describe('FinancesService', () => {
         ) => {
           if (!months.includes(month)) return openGuard;
           if (!note) {
-            throw { code: ErrorCode.FINANCE_CLOSED_PERIOD_NOTE_REQUIRED };
+            throw Object.assign(new Error('note required'), {
+              code: ErrorCode.FINANCE_CLOSED_PERIOD_NOTE_REQUIRED,
+            });
           }
           return { ...closedGuard(note.trim()), closed_at: closedAt };
         },
@@ -1360,7 +1362,9 @@ describe('FinancesService', () => {
         mockFinancePeriodService.validatePeriodOpen.mockImplementation(
           async (_c: number, _y: number, month: number) => {
             if (month === 3) {
-              throw { code: ErrorCode.FINANCE_PERIOD_CLOSED };
+              throw Object.assign(new Error('period closed'), {
+                code: ErrorCode.FINANCE_PERIOD_CLOSED,
+              });
             }
             return openGuard;
           },

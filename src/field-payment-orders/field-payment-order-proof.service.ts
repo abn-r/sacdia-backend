@@ -115,7 +115,9 @@ export class FieldPaymentOrderProofService {
           select: { status: true, expires_at: true },
         });
         if (!current) {
-          throw new AppNotFoundException(ErrorCode.FIELD_PAYMENT_ORDER_NOT_FOUND);
+          throw new AppNotFoundException(
+            ErrorCode.FIELD_PAYMENT_ORDER_NOT_FOUND,
+          );
         }
         if (current.status === 'EXPIRED' || isOrderDue(current, now)) {
           throw new AppBadRequestException(

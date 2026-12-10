@@ -160,7 +160,9 @@ describe('FieldPaymentOrderProofService', () => {
       tx.field_payment_orders.findUnique.mockResolvedValue(null);
       await expect(
         service.upload(baseOrder, pdfFile(), { userId: 'user-1' }),
-      ).rejects.toMatchObject({ code: ErrorCode.FIELD_PAYMENT_ORDER_NOT_FOUND });
+      ).rejects.toMatchObject({
+        code: ErrorCode.FIELD_PAYMENT_ORDER_NOT_FOUND,
+      });
       expectCleanedUp();
     });
   });
