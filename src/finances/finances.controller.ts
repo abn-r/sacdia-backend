@@ -32,6 +32,7 @@ import { FinanceReportsService } from './finance-reports.service';
 import {
   CreateFinanceDto,
   UpdateFinanceDto,
+  FinanceListQueryDto,
   GetAllTransactionsDto,
   FinanceExportQueryDto,
   FinanceMonthlyQueryDto,
@@ -221,6 +222,20 @@ export class FinancesController {
   @ApiQuery({ name: 'club_section_id', required: false, type: Number })
   @ApiQuery({ name: 'page', required: false, type: Number })
   @ApiQuery({ name: 'limit', required: false, type: Number })
+  @ApiQuery({ name: 'type', required: false, enum: ['income', 'expense'] })
+  @ApiQuery({
+    name: 'search',
+    required: false,
+    type: String,
+    description: 'Descripción o nombre de categoría (máx. 200)',
+  })
+  @ApiQuery({
+    name: 'post_closing',
+    required: false,
+    enum: ['changed', 'deleted'],
+    description:
+      'changed: activos con historial tras el cierre; deleted: eliminados tras el cierre',
+  })
   @ApiResponse({ status: 200, description: 'Lista paginada de movimientos' })
   @ApiResponse({ status: 401, description: 'Missing or invalid JWT' })
   @ApiResponse({
@@ -229,21 +244,12 @@ export class FinancesController {
   })
   async findByClub(
     @Param('clubId', ParseIntPipe) clubId: number,
-    @Query('year', new ParseIntPipe({ optional: true })) year?: number,
-    @Query('month', new ParseIntPipe({ optional: true })) month?: number,
-    @Query('clubTypeId', new ParseIntPipe({ optional: true }))
-    clubTypeId?: number,
-    @Query('categoryId', new ParseIntPipe({ optional: true }))
-    categoryId?: number,
-    @Query('club_section_id', new ParseIntPipe({ optional: true }))
-    clubSectionId?: number,
-    @Query('page', new ParseIntPipe({ optional: true })) page?: number,
-    @Query('limit', new ParseIntPipe({ optional: true })) limit?: number,
+    @Query() query: FinanceListQueryDto,
     @Request() req?: any,
   ) {
     const pagination = new PaginationDto();
-    if (page) pagination.page = page;
-    if (limit) pagination.limit = Math.min(limit, 100);
+    if (query.page) pagination.page = query.page;
+    if (query.limit) pagination.limit = Math.min(query.limit, 100);
 
     const userSectionId: number | null =
       (req?.authorization?.effective?.scope?.club?.section?.club_section_id as
@@ -251,9 +257,19 @@ export class FinancesController {
 
     return this.financesService.findByClub(
       clubId,
-      { year, month, clubTypeId, categoryId, clubSectionId },
+      {
+        year: query.year,
+        month: query.month,
+        clubTypeId: query.clubTypeId,
+        categoryId: query.categoryId,
+        clubSectionId: query.club_section_id,
+        type: query.type,
+        search: query.search,
+        postClosing: query.post_closing,
+      },
       pagination,
       userSectionId,
+      req?.user?.sub,
     );
   }
 
@@ -293,6 +309,7 @@ export class FinancesController {
       month,
       userSectionId,
       clubSectionId ?? null,
+      req?.user?.sub,
     );
   }
 
@@ -458,6 +475,24 @@ export class FinancesController {
   @ApiResponse({ status: 404, description: 'Movimiento no encontrado' })
   async findOne(@Param('financeId', ParseIntPipe) financeId: number) {
     return this.financesService.findOne(financeId);
+  }
+
+  @Get('finances/:financeId/post-closing-changes')
+  @RequirePermissions('finances:read')
+  @AuthorizationResource({ type: 'finance', idParam: 'financeId' })
+  @ApiOperation({
+    summary: 'Historial de cambios de un movimiento tras el cierre',
+    description:
+      'Altas, correcciones y eliminaciones hechas con el mes cerrado, la más reciente primero. Funciona también con movimientos eliminados.',
+  })
+  @ApiParam({ name: 'financeId', type: Number })
+  @ApiResponse({ status: 200, description: 'Historial del movimiento' })
+  @ApiResponse({ status: 403, description: 'Sin acceso al movimiento' })
+  @ApiResponse({ status: 404, description: 'Movimiento no encontrado' })
+  async getPostClosingChanges(
+    @Param('financeId', ParseIntPipe) financeId: number,
+  ) {
+    return this.financesService.getPostClosingChanges(financeId);
   }
 
   @Post('finances/:financeId/evidences')

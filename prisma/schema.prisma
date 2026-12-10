@@ -832,6 +832,7 @@ model clubs {
   club_year_transitions      club_year_transitions[]
   guardianships_custodian    guardianships[]              @relation("guardianships_custodian")
   annual_ranking_progress_snapshots annual_ranking_progress_snapshots[]
+  finance_post_closing_changes finance_post_closing_changes[]
 
   @@index([local_field_id], map: "idx_clubs_local_field_id")
   @@index([church_id], map: "idx_clubs_church_id")
@@ -1322,6 +1323,7 @@ model finances {
   modified_by         users?                   @relation("finances_modified_by", fields: [modified_by_id], references: [user_id], onDelete: NoAction, onUpdate: NoAction)
   finances_categories finances_categories      @relation(fields: [finance_category_id], references: [finance_category_id], onDelete: NoAction, onUpdate: NoAction)
   evidence_files      finance_evidence_files[]
+  post_closing_changes finance_post_closing_changes[]
 
   @@index([club_section_id], map: "idx_finances_club_section_id")
   @@index([club_section_id, year, month, active])
@@ -1330,6 +1332,35 @@ model finances {
   @@index([modified_by_id], map: "idx_finances_modified_by_id")
   @@index([finance_date], map: "idx_finances_finance_date")
   // GIN trigram on description: migration 20260818190000 (Prisma cannot express gin_trgm_ops).
+}
+
+// Insert-only history of creates, corrections and deletes made while the month
+// was closed. The CHECK constraints (action, note length, month range) and the
+// partial index idx_finance_post_closing_changes_club_deletes
+// (club_id, finance_id) WHERE action = 'delete' live only in migration
+// 20261210120000 (Prisma cannot express them).
+model finance_post_closing_changes {
+  finance_post_closing_change_id BigInt   @id @default(autoincrement())
+  finance_id                     Int
+  club_id                        Int
+  club_section_id                Int?
+  action                         String   @db.VarChar(16)
+  from_year                      Int
+  from_month                     Int
+  to_year                        Int
+  to_month                       Int
+  closed_periods                 Json     @default("[]")
+  note                           String   @db.VarChar(500)
+  changes                        Json     @default("{}")
+  actor_user_id                  String   @db.Uuid
+  created_at                     DateTime @default(now()) @db.Timestamptz(6)
+
+  finance finances @relation(fields: [finance_id], references: [finance_id], onDelete: NoAction, onUpdate: NoAction)
+  club    clubs    @relation(fields: [club_id], references: [club_id], onDelete: NoAction, onUpdate: NoAction)
+  actor   users    @relation("finance_post_closing_changes_actor", fields: [actor_user_id], references: [user_id], onDelete: NoAction, onUpdate: NoAction)
+
+  @@index([finance_id, created_at(sort: Desc)], map: "idx_finance_post_closing_changes_finance")
+  @@index([club_id, created_at(sort: Desc)], map: "idx_finance_post_closing_changes_club")
 }
 
 model finance_evidence_files {
@@ -2610,6 +2641,7 @@ model users {
   evidence_files_uploaded              evidence_files[]
   finances                             finances[]
   finances_modified                    finances[]                            @relation("finances_modified_by")
+  finance_post_closing_changes         finance_post_closing_changes[]        @relation("finance_post_closing_changes_actor")
   finance_evidence_uploaded            finance_evidence_files[]              @relation("finance_evidence_uploaded_by")
   assignments_folders                  folder_assignments[]
   evidence_files_submitted             folders_section_records[]             @relation("evidence_files_submitted_by")

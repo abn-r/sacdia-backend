@@ -611,9 +611,51 @@ export class FinanceReportsService {
       );
     }
 
+    // Two queries for the whole page (never one per club).
+    const pageClubIds = pageClubs.map((c) => c.club_id);
+    const [sectionRows, closingRows] =
+      pageClubIds.length > 0
+        ? await Promise.all([
+            this.prisma.club_sections.findMany({
+              where: { main_club_id: { in: pageClubIds } },
+              select: {
+                club_section_id: true,
+                main_club_id: true,
+                club_type_id: true,
+                active: true,
+                club_types: { select: { name: true } },
+              },
+              orderBy: { club_section_id: 'asc' },
+            }),
+            this.prisma.financePeriodClosing.findMany({
+              where: { club_id: { in: pageClubIds }, year },
+              select: { club_id: true, month: true, closed_at: true },
+            }),
+          ])
+        : [[], []];
+
+    const sectionsByClub = new Map<number, typeof sectionRows>();
+    for (const row of sectionRows) {
+      if (row.main_club_id == null) continue;
+      const list = sectionsByClub.get(row.main_club_id) ?? [];
+      list.push(row);
+      sectionsByClub.set(row.main_club_id, list);
+    }
+    const closingsByClub = new Map<number, typeof closingRows>();
+    for (const row of closingRows) {
+      const list = closingsByClub.get(row.club_id) ?? [];
+      list.push(row);
+      closingsByClub.set(row.club_id, list);
+    }
+
     const data = pageClubs.map((club) => {
       const t = totalsByClub.get(club.club_id);
       const missed = monthsStatus.get(club.club_id) ?? [];
+      const closings = closingsByClub.get(club.club_id) ?? [];
+      const monthClosing =
+        query.month != null
+          ? closings.find((c) => c.month === query.month)
+          : undefined;
       return {
         club_id: club.club_id,
         club_name: club.name,
@@ -631,6 +673,17 @@ export class FinanceReportsService {
         months_without_movements: missed.length,
         missed_months: missed,
         last_movement_at: t?.last_movement_at ?? null,
+        sections: (sectionsByClub.get(club.club_id) ?? []).map((sec) => ({
+          club_section_id: sec.club_section_id,
+          club_type_id: sec.club_type_id,
+          club_type_name: sec.club_types.name,
+          active: sec.active,
+        })),
+        period_closed: query.month != null ? monthClosing !== undefined : null,
+        period_closed_at: monthClosing
+          ? monthClosing.closed_at.toISOString()
+          : null,
+        closed_months: closings.map((c) => c.month).sort((a, b) => a - b),
       };
     });
 

@@ -53,7 +53,8 @@ describe('FinanceReportsService', () => {
     finances_categories: { findMany: jest.fn() },
     clubs: { findMany: jest.fn(), findUnique: jest.fn() },
     users: { findUnique: jest.fn() },
-    financePeriodClosing: { findUnique: jest.fn() },
+    financePeriodClosing: { findUnique: jest.fn(), findMany: jest.fn() },
+    club_sections: { findMany: jest.fn() },
   };
   const mockAggregation = {
     resolveClubScope: jest.fn(),
@@ -681,6 +682,97 @@ describe('FinanceReportsService', () => {
         monthsWithMovements: [1, 2],
         missedMonths: id === 5 ? [3] : [3, 4],
       }));
+      mockPrisma.club_sections.findMany.mockResolvedValue([]);
+      mockPrisma.financePeriodClosing.findMany.mockResolvedValue([]);
+    });
+
+    it('adds sections and closing state per club with two page-level queries', async () => {
+      mockAuth.resolveUserAuthorization.mockResolvedValue(
+        profile([{ role: 'director-lf' }], { localFieldId: 7 }),
+      );
+      mockPrisma.club_sections.findMany.mockResolvedValue([
+        {
+          club_section_id: 51,
+          main_club_id: 5,
+          club_type_id: 2,
+          active: true,
+          club_types: { name: 'Conquistadores' },
+        },
+        {
+          club_section_id: 52,
+          main_club_id: 5,
+          club_type_id: 1,
+          active: false,
+          club_types: { name: 'Aventureros' },
+        },
+      ]);
+      const closedAt = new Date('2026-04-01T06:00:00.000Z');
+      mockPrisma.financePeriodClosing.findMany.mockResolvedValue([
+        { club_id: 5, month: 3, closed_at: closedAt },
+        { club_id: 5, month: 1, closed_at: new Date('2026-02-01T06:00:00Z') },
+      ]);
+
+      const result = await service.getOverview('lf-user', {
+        year: 2026,
+        month: 3,
+      });
+
+      expect(result.data[0]).toMatchObject({
+        club_id: 5,
+        sections: [
+          {
+            club_section_id: 51,
+            club_type_id: 2,
+            club_type_name: 'Conquistadores',
+            active: true,
+          },
+          {
+            club_section_id: 52,
+            club_type_id: 1,
+            club_type_name: 'Aventureros',
+            active: false,
+          },
+        ],
+        period_closed: true,
+        period_closed_at: closedAt.toISOString(),
+        closed_months: [1, 3],
+      });
+      expect(result.data[1]).toMatchObject({
+        club_id: 6,
+        sections: [],
+        period_closed: false,
+        period_closed_at: null,
+        closed_months: [],
+      });
+      expect(mockPrisma.club_sections.findMany).toHaveBeenCalledTimes(1);
+      expect(mockPrisma.club_sections.findMany.mock.calls[0][0].where).toEqual({
+        main_club_id: { in: [5, 6, 7] },
+      });
+      expect(mockPrisma.financePeriodClosing.findMany).toHaveBeenCalledTimes(1);
+      expect(
+        mockPrisma.financePeriodClosing.findMany.mock.calls[0][0].where,
+      ).toEqual({ club_id: { in: [5, 6, 7] }, year: 2026 });
+    });
+
+    it('period_closed is null without a month and only the page clubs are queried', async () => {
+      mockAuth.resolveUserAuthorization.mockResolvedValue(
+        profile([{ role: 'director-lf' }], { localFieldId: 7 }),
+      );
+
+      const result = await service.getOverview('lf-user', {
+        year: 2026,
+        page: 2,
+        limit: 2,
+      });
+
+      expect(result.data[0]).toMatchObject({
+        club_id: 7,
+        period_closed: null,
+        period_closed_at: null,
+      });
+      expect(mockPrisma.club_sections.findMany.mock.calls[0][0].where).toEqual({
+        main_club_id: { in: [7] },
+      });
     });
 
     it('lists the clubs of a Local Field limited to its territory, with totals', async () => {
@@ -708,6 +800,10 @@ describe('FinanceReportsService', () => {
         months_without_movements: 1,
         missed_months: [3],
         last_movement_at: new Date('2026-04-20T10:00:00Z'),
+        sections: [],
+        period_closed: null,
+        period_closed_at: null,
+        closed_months: [],
       });
       // A club with no movements still shows up, in zeros, with no last movement.
       expect(result.data[2]).toMatchObject({
