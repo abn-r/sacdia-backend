@@ -300,11 +300,6 @@ export class UpdateActivityDto {
 
   @ApiPropertyOptional()
   @IsOptional()
-  @IsBoolean()
-  active?: boolean;
-
-  @ApiPropertyOptional()
-  @IsOptional()
   @IsArray()
   @IsInt({ each: true })
   classes?: number[];

@@ -1066,7 +1066,6 @@ export class ActivitiesService {
     if (dto.activity_type_id !== undefined)
       updateData.activity_type_id = dto.activity_type_id;
     if (dto.link_meet !== undefined) updateData.link_meet = dto.link_meet;
-    if (dto.active !== undefined) updateData.active = dto.active;
     const audienceSectionIds =
       dto.audience !== undefined
         ? await this.activeSectionIds(activityId, existing.club_section_id)
@@ -1154,7 +1153,6 @@ export class ActivitiesService {
     if (dto.activity_type_id !== undefined)
       scalarUpdateData.activity_type_id = dto.activity_type_id;
     if (dto.link_meet !== undefined) scalarUpdateData.link_meet = dto.link_meet;
-    if (dto.active !== undefined) scalarUpdateData.active = dto.active;
     await this.applyAudienceUpdate(scalarUpdateData, dto, uniqueSectionIds);
 
     await this.prisma.$transaction([
@@ -1247,7 +1245,6 @@ export class ActivitiesService {
     if (dto.activity_type_id !== undefined)
       scalarUpdateData.activity_type_id = dto.activity_type_id;
     if (dto.link_meet !== undefined) scalarUpdateData.link_meet = dto.link_meet;
-    if (dto.active !== undefined) scalarUpdateData.active = dto.active;
     await this.applyAudienceUpdate(scalarUpdateData, dto, [ownerSectionId]);
 
     await this.prisma.$transaction([
