@@ -131,6 +131,28 @@ describe('activity DTO activity_date validation', () => {
       ).resolves.toEqual([]);
     });
   });
+
+  describe('UpdateActivityDto active flag', () => {
+    // Deactivation goes through DELETE (activities:delete), never through PATCH.
+    const validateStrict = (plain: Record<string, unknown>) =>
+      validate(plainToInstance(UpdateActivityDto, plain), {
+        whitelist: true,
+        forbidNonWhitelisted: true,
+      });
+
+    it('rejects `active` as a non-whitelisted property', async () => {
+      const errors = await validateStrict({ active: false });
+      expect(errors).toHaveLength(1);
+      expect(errors[0].property).toBe('active');
+      expect(errors[0].constraints).toHaveProperty('whitelistValidation');
+    });
+
+    it('still accepts a regular update', async () => {
+      await expect(
+        validateStrict({ activity_place: 'Salón' }),
+      ).resolves.toEqual([]);
+    });
+  });
 });
 
 describe('RecordAttendanceDto', () => {

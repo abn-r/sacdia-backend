@@ -53,6 +53,7 @@ import {
 import {
   participatingSectionIds,
   sectionParticipationWhere,
+  type ActivityParticipation,
 } from '../reports/periodic-report-activities';
 import {
   addDaysUtc,
@@ -60,6 +61,7 @@ import {
   quarterPeriod,
 } from '../reports/periodic-report-period';
 import {
+  attendeesOfSections,
   buildClassIndex,
   membersBySection,
   sectionAttendanceFromAssignments,
@@ -672,9 +674,53 @@ export class ActivitiesService {
     return {
       ...presented,
       attendee_profiles: await this.loadAttendeeProfiles(
-        stringIdList(activity.attendees),
+        await this.attendeeIdsForReader(
+          activity,
+          stringIdList(activity.attendees),
+          view?.coveredSectionIds,
+        ),
       ),
     };
+  }
+
+  /**
+   * Attendee ids a reader may see. A coordinator (`covered` defined) only
+   * gets the attendees of the sections they cover, attributed like
+   * `section_attendance.present` (members of the quarter of `activity_date`,
+   * the same period `detailSectionAttendance` uses). One assignments query,
+   * only when there is something to narrow. Undefined: every id, untouched.
+   */
+  private async attendeeIdsForReader(
+    activity: ActivityParticipation & {
+      activity_date: Date | null;
+      is_joint: boolean;
+    },
+    attendeeIds: string[],
+    covered: readonly number[] | undefined,
+  ): Promise<string[]> {
+    if (!covered) return attendeeIds;
+    const sectionIds = participatingSectionIds(activity).filter((id) =>
+      covered.includes(id),
+    );
+    const date = activity.activity_date;
+    if (attendeeIds.length === 0 || sectionIds.length === 0) return [];
+    if (!activity.is_joint) return attendeeIds;
+    if (!date) return [];
+
+    const { year, quarter } = quarterOf(date);
+    const period = quarterPeriod(year, quarter);
+    const assignments = await findPeriodAssignments(
+      this.prisma,
+      sectionIds,
+      period,
+    );
+    return attendeesOfSections(
+      activity,
+      attendeeIds,
+      sectionIds,
+      assignments,
+      period,
+    );
   }
 
   /**
@@ -1066,7 +1112,6 @@ export class ActivitiesService {
     if (dto.activity_type_id !== undefined)
       updateData.activity_type_id = dto.activity_type_id;
     if (dto.link_meet !== undefined) updateData.link_meet = dto.link_meet;
-    if (dto.active !== undefined) updateData.active = dto.active;
     const audienceSectionIds =
       dto.audience !== undefined
         ? await this.activeSectionIds(activityId, existing.club_section_id)
@@ -1154,7 +1199,6 @@ export class ActivitiesService {
     if (dto.activity_type_id !== undefined)
       scalarUpdateData.activity_type_id = dto.activity_type_id;
     if (dto.link_meet !== undefined) scalarUpdateData.link_meet = dto.link_meet;
-    if (dto.active !== undefined) scalarUpdateData.active = dto.active;
     await this.applyAudienceUpdate(scalarUpdateData, dto, uniqueSectionIds);
 
     await this.prisma.$transaction([
@@ -1247,7 +1291,6 @@ export class ActivitiesService {
     if (dto.activity_type_id !== undefined)
       scalarUpdateData.activity_type_id = dto.activity_type_id;
     if (dto.link_meet !== undefined) scalarUpdateData.link_meet = dto.link_meet;
-    if (dto.active !== undefined) scalarUpdateData.active = dto.active;
     await this.applyAudienceUpdate(scalarUpdateData, dto, [ownerSectionId]);
 
     await this.prisma.$transaction([
@@ -1808,17 +1851,36 @@ export class ActivitiesService {
     }
   }
 
-  async getAttendance(activityId: number) {
+  async getAttendance(
+    activityId: number,
+    coveredSectionIds?: readonly number[],
+  ) {
     const activity = await this.prisma.activities.findUnique({
       where: { activity_id: activityId },
-      select: { activity_id: true, name: true, attendees: true },
+      select: {
+        activity_id: true,
+        name: true,
+        attendees: true,
+        // Only read to narrow a coordinator's view of a joint activity.
+        is_joint: true,
+        activity_date: true,
+        club_section_id: true,
+        activity_instances: {
+          where: { active: true },
+          select: { club_section_id: true },
+        },
+      },
     });
 
     if (!activity) {
       throw new AppNotFoundException(ErrorCode.ACTIVITY_NOT_FOUND);
     }
 
-    const attendeeIds = (activity.attendees as string[]) || [];
+    const attendeeIds = await this.attendeeIdsForReader(
+      activity,
+      (activity.attendees as string[]) || [],
+      coveredSectionIds,
+    );
 
     if (attendeeIds.length === 0) {
       return { activity_id: activityId, attendees: [] };

@@ -1746,6 +1746,139 @@ describe('ActivitiesService', () => {
       ).toEqual([7]);
     });
 
+    describe('coordinator attendee narrowing on a joint activity', () => {
+      // Profiles for whichever ids the service asks for, so the spec sees the
+      // exact list that reached the response.
+      beforeEach(() => {
+        mockPrismaService.users.findMany.mockImplementation(async (args: any) =>
+          args.where.user_id.in.map((id: string) => ({
+            user_id: id,
+            name: id,
+            user_image: null,
+          })),
+        );
+      });
+      const ids = (rows: any[]) => rows.map((row) => row.user_id);
+
+      it('getAttendance: a coordinator sees only attendees of the covered sections', async () => {
+        mockPrismaService.activities.findUnique.mockResolvedValue(activity());
+
+        const result: any = await service.getAttendance(1, [8]);
+
+        expect(ids(result.attendees)).toEqual(['u8a']);
+        expect(result.total_attendees).toBe(1);
+        expect(mockPrismaService.users.findMany).toHaveBeenCalledTimes(1);
+        const calls =
+          mockPrismaService.club_role_assignments.findMany.mock.calls;
+        expect(calls).toHaveLength(1);
+        expect(calls[0][0].where.club_section_id).toEqual({ in: [8] });
+      });
+
+      it('getAttendance: a coordinator covering several sections sees the union, in attendee order', async () => {
+        mockPrismaService.activities.findUnique.mockResolvedValue(activity());
+
+        const result: any = await service.getAttendance(1, [8, 7]);
+
+        expect(ids(result.attendees)).toEqual(['u7a', 'u7c', 'u8a']);
+        expect(result.total_attendees).toBe(3);
+      });
+
+      it('getAttendance: without coveredSectionIds nothing changes and no assignments are read', async () => {
+        mockPrismaService.activities.findUnique.mockResolvedValue(activity());
+
+        const result: any = await service.getAttendance(1);
+
+        expect(ids(result.attendees)).toEqual(['u7a', 'u7c', 'u8a', 'x1']);
+        expect(result.total_attendees).toBe(4);
+        expect(
+          mockPrismaService.club_role_assignments.findMany,
+        ).not.toHaveBeenCalled();
+      });
+
+      it('getAttendance: an empty coveredSectionIds covers nothing', async () => {
+        mockPrismaService.activities.findUnique.mockResolvedValue(activity());
+
+        const result: any = await service.getAttendance(1, []);
+
+        // Same shape as an activity nobody attended.
+        expect(result).toEqual({ activity_id: 1, attendees: [] });
+        expect(mockPrismaService.users.findMany).not.toHaveBeenCalled();
+        expect(
+          mockPrismaService.club_role_assignments.findMany,
+        ).not.toHaveBeenCalled();
+      });
+
+      it('getAttendance: a covered section outside the activity sees nobody', async () => {
+        mockPrismaService.activities.findUnique.mockResolvedValue(activity());
+
+        const result: any = await service.getAttendance(1, [9]);
+
+        // Same shape as an activity nobody attended.
+        expect(result).toEqual({ activity_id: 1, attendees: [] });
+      });
+
+      it('getAttendance: a non-joint activity keeps every attendee for its covered owner', async () => {
+        mockPrismaService.activities.findUnique.mockResolvedValue(
+          activity({ is_joint: false, activity_instances: [instance(7)] }),
+        );
+
+        const result: any = await service.getAttendance(1, [7]);
+
+        expect(ids(result.attendees)).toEqual(['u7a', 'u7c', 'u8a', 'x1']);
+        expect(
+          mockPrismaService.club_role_assignments.findMany,
+        ).not.toHaveBeenCalled();
+      });
+
+      it('findOne: attendee_profiles of a coordinator hold only the covered sections', async () => {
+        mockPrismaService.activities.findUnique.mockResolvedValue(activity());
+
+        const result: any = await service.findOne(1, null, {
+          coveredSectionIds: [8],
+        });
+
+        expect(ids(result.attendee_profiles)).toEqual(['u8a']);
+      });
+
+      it('findOne: no coveredSectionIds keeps every attendee profile', async () => {
+        mockPrismaService.activities.findUnique.mockResolvedValue(activity());
+
+        const result: any = await service.findOne(1, null, {
+          sectionAttendance: true,
+        });
+
+        expect(ids(result.attendee_profiles)).toEqual([
+          'u7a',
+          'u7c',
+          'u8a',
+          'x1',
+        ]);
+      });
+
+      it('findOne: an empty coveredSectionIds gives empty attendee_profiles', async () => {
+        mockPrismaService.activities.findUnique.mockResolvedValue(activity());
+
+        const result: any = await service.findOne(1, null, {
+          coveredSectionIds: [],
+        });
+
+        expect(result.attendee_profiles).toEqual([]);
+        expect(mockPrismaService.users.findMany).not.toHaveBeenCalled();
+      });
+
+      it('findOne: a linked device still gets no member lists', async () => {
+        mockPrismaService.activities.findUnique.mockResolvedValue(activity());
+
+        const result: any = await service.findOne(1, null, {
+          withoutMemberLists: true,
+          coveredSectionIds: [8],
+        });
+
+        expect(result.attendee_profiles).toBeUndefined();
+        expect(mockPrismaService.users.findMany).not.toHaveBeenCalled();
+      });
+    });
+
     it('list section_attendance: present over [from, to], expected on each date, ONE assignments query for the page', async () => {
       mockPrismaService.activities.findMany.mockResolvedValue([
         activity(),
