@@ -6,7 +6,10 @@ function setup(
   const prisma = {
     club_role_assignments: {
       findMany: jest.fn().mockResolvedValue(candidates),
-      count: jest.fn().mockResolvedValue(9),
+      aggregate: jest.fn().mockResolvedValue({
+        _count: { _all: 9 },
+        _min: { created_at: new Date('2026-03-01') },
+      }),
       groupBy: jest.fn().mockResolvedValue([
         { club_section_id: 10, _count: { _all: 2 } },
         { club_section_id: null, _count: { _all: 5 } },
@@ -54,8 +57,10 @@ describe('MembershipRequestsService pending counts', () => {
 
     const { club_section_id, ...base } = listWhere;
     expect(club_section_id).toBe(10);
-    expect(prisma.club_role_assignments.count).toHaveBeenCalledWith({
+    expect(prisma.club_role_assignments.aggregate).toHaveBeenCalledWith({
       where: { ...base, club_sections: { is: sectionWhere } },
+      _count: { _all: true },
+      _min: { created_at: true },
     });
     expect(base.status).toBe('pending');
     expect(base.active).toBe(true);
@@ -68,7 +73,7 @@ describe('MembershipRequestsService pending counts', () => {
 
     await service.countPendingInSections(null);
 
-    const where = prisma.club_role_assignments.count.mock.calls[0][0].where;
+    const where = prisma.club_role_assignments.aggregate.mock.calls[0][0].where;
     expect(where.club_sections).toBeUndefined();
     expect(where.status).toBe('pending');
   });
@@ -108,7 +113,7 @@ describe('MembershipRequestsService pending counts', () => {
     const rows = await service.countPendingBySection(sectionWhere);
 
     const countWhere =
-      prisma.club_role_assignments.count.mock.calls[0][0].where;
+      prisma.club_role_assignments.aggregate.mock.calls[0][0].where;
     expect(prisma.club_role_assignments.groupBy).toHaveBeenCalledWith({
       by: ['club_section_id'],
       where: countWhere,
@@ -155,5 +160,71 @@ describe('MembershipRequestsService pending counts', () => {
     });
     expect(names.get(11)).toEqual({ club_name: null, club_type_name: null });
     await expect(service.sectionNames([])).resolves.toEqual(new Map());
+  });
+
+  it('count and oldest of the approve scope come from ONE aggregate over the shared where', async () => {
+    const { service, prisma } = setup();
+    const sectionWhere = { club_section_id: { in: [10] } };
+
+    const stats = await service.pendingInSectionsStats(sectionWhere);
+    const count = await service.countPendingInSections(sectionWhere);
+    const oldest = await service.oldestPendingInSections(sectionWhere);
+
+    const calls = prisma.club_role_assignments.aggregate.mock.calls;
+    // Three public reads, one aggregate each; none is a separate count().
+    expect(calls).toHaveLength(3);
+    for (const [args] of calls) {
+      expect(args).toEqual({
+        where: calls[0][0].where,
+        _count: { _all: true },
+        _min: { created_at: true },
+      });
+    }
+    expect(stats).toEqual({ count: 9, oldest: new Date('2026-03-01') });
+    expect(count).toBe(9);
+    expect(oldest).toEqual(new Date('2026-03-01'));
+  });
+
+  it('oldestVerifyWorkAcrossSections takes the earliest upload among the counted requests', async () => {
+    const { service, prisma, consentGate } = setup([
+      { user_id: 'minor-1' },
+      { user_id: 'minor-2' },
+      { user_id: 'adult-1' },
+    ]);
+    consentGate.loadVerifyWorkSince.mockResolvedValue(
+      new Map([
+        ['minor-1', new Date('2026-05-01')],
+        ['minor-2', new Date('2026-04-01')],
+        ['not-a-candidate', new Date('2026-01-01')],
+      ]),
+    );
+
+    const oldest = await service.oldestVerifyWorkAcrossSections([10, 11]);
+
+    const where = prisma.club_role_assignments.findMany.mock.calls[0][0].where;
+    expect(where.club_section_id).toEqual({ in: [10, 11] });
+    expect(oldest).toEqual(new Date('2026-04-01'));
+  });
+
+  it('oldestVerifyWorkAcrossSections is null without sections and reads nothing', async () => {
+    const { service, prisma } = setup();
+
+    await expect(
+      service.oldestVerifyWorkAcrossSections([]),
+    ).resolves.toBeNull();
+    expect(prisma.club_role_assignments.findMany).not.toHaveBeenCalled();
+  });
+
+  it('verifyWorkAcrossSections gives count and oldest from one candidates read and one lookup', async () => {
+    const { service, prisma, consentGate } = setup([
+      { user_id: 'minor-1' },
+      { user_id: 'adult-1' },
+    ]);
+
+    const result = await service.verifyWorkAcrossSections([10]);
+
+    expect(result).toEqual({ count: 1, oldest: new Date('2026-05-01') });
+    expect(prisma.club_role_assignments.findMany).toHaveBeenCalledTimes(1);
+    expect(consentGate.loadVerifyWorkSince).toHaveBeenCalledTimes(1);
   });
 });

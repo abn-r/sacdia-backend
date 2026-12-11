@@ -886,11 +886,40 @@ export class AnnualFoldersService {
    * status where as the default (`needs_review`) evaluation queue.
    */
   async countEvaluationQueue(userId: string): Promise<number> {
-    const where = this.composeEvaluationQueueWhere([
+    return this.prisma.annual_folders.count({
+      where: await this.buildCountEvaluationQueueWhere(userId),
+    });
+  }
+
+  /**
+   * Oldest folder of `countEvaluationQueue`: same `where` (as a relation
+   * filter). A folder waits since its latest section submission, which is the
+   * age the queue row shows, so the oldest is the smallest of those maxima.
+   * One grouped read bounded by the size of the queue; no folder is loaded.
+   */
+  async oldestEvaluationQueue(userId: string): Promise<Date | null> {
+    const where = await this.buildCountEvaluationQueueWhere(userId);
+    const latestPerFolder =
+      await this.prisma.annual_folder_section_submissions.groupBy({
+        by: ['annual_folder_id'],
+        where: { annual_folder: where },
+        _max: { submitted_at: true },
+      });
+    let oldest: Date | null = null;
+    for (const { _max } of latestPerFolder) {
+      const latest = _max.submitted_at;
+      if (latest && (!oldest || latest < oldest)) oldest = latest;
+    }
+    return oldest;
+  }
+
+  private async buildCountEvaluationQueueWhere(
+    userId: string,
+  ): Promise<Prisma.annual_foldersWhereInput> {
+    return this.composeEvaluationQueueWhere([
       await this.buildEvaluationQueueAccessWhere(userId),
       this.buildEvaluationQueueStatusWhere('needs_review'),
     ]);
-    return this.prisma.annual_folders.count({ where });
   }
 
   /**

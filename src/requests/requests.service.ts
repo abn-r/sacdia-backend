@@ -1077,6 +1077,33 @@ export class RequestsService {
     return { transfers, role_assignments };
   }
 
+  /**
+   * Oldest pending item of each list, from the same `where` as
+   * `countPendingVisible` (one aggregate per queue, no rows listed).
+   */
+  async oldestPendingVisible(
+    actorId: string,
+  ): Promise<{ transfers: Date | null; role_assignments: Date | null }> {
+    const [transferWhere, assignmentWhere] = await Promise.all([
+      this.buildTransferListWhere({ userId: actorId, status: 'pending' }),
+      this.buildAssignmentListWhere({ actorId, status: 'pending' }),
+    ]);
+    const [transfers, assignments] = await Promise.all([
+      this.prisma.club_transfer_requests.aggregate({
+        where: transferWhere,
+        _min: { created_at: true },
+      }),
+      this.prisma.role_assignment_requests.aggregate({
+        where: assignmentWhere,
+        _min: { created_at: true },
+      }),
+    ]);
+    return {
+      transfers: transfers._min.created_at,
+      role_assignments: assignments._min.created_at,
+    };
+  }
+
   async getAssignmentRequests(filters: {
     actorId: string;
     status?: string;

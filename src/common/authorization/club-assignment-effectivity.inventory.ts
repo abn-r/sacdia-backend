@@ -115,7 +115,7 @@ const baseline = {
   'membership-requests/membership-request-cancellation.ts':
     'workflowWhere|allowlist|2|fa70b81836f8',
   'membership-requests/membership-requests.service.ts':
-    'workflowWhere|allowlist|17|23a1acf13c58',
+    'workflowWhere|allowlist|17|f9de19b84110',
   'monthly-reports/monthly-reports.service.ts':
     'effectiveWhere|T09|3|eb81d3c23f25',
   'notifications/notifications.processor.ts':

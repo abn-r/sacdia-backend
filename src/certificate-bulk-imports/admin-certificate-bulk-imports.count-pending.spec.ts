@@ -22,6 +22,9 @@ function setup(
     certificate_bulk_import_batches: {
       findMany: jest.fn().mockResolvedValue([]),
       count: jest.fn().mockResolvedValue(2),
+      aggregate: jest
+        .fn()
+        .mockResolvedValue({ _min: { submitted_at: new Date('2026-08-01') } }),
     },
   };
   const service = new AdminCertificateBulkImportsService(
@@ -63,5 +66,24 @@ describe('AdminCertificateBulkImportsService.countPending', () => {
       status: 403,
     });
     expect(prisma.certificate_bulk_import_batches.count).not.toHaveBeenCalled();
+  });
+
+  it('oldestPending aggregates over the same where as the count', async () => {
+    const { service, prisma } = setup({
+      local_field_id: 7,
+      roles: ['admin'],
+    });
+
+    await service.countPending('actor-1');
+    const oldest = await service.oldestPending('actor-1');
+
+    expect(
+      prisma.certificate_bulk_import_batches.aggregate,
+    ).toHaveBeenCalledWith({
+      where:
+        prisma.certificate_bulk_import_batches.count.mock.calls[0][0].where,
+      _min: { submitted_at: true },
+    });
+    expect(oldest).toEqual(new Date('2026-08-01'));
   });
 });

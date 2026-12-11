@@ -5,6 +5,9 @@ function setup() {
     service_credentials: {
       findMany: jest.fn().mockResolvedValue([]),
       count: jest.fn().mockResolvedValue(6),
+      aggregate: jest
+        .fn()
+        .mockResolvedValue({ _min: { created_at: new Date('2026-11-01') } }),
       groupBy: jest.fn().mockResolvedValue([]),
     },
   };
@@ -39,5 +42,18 @@ describe('ServiceCredentialReviewService.countPending', () => {
     expect(listWhere.AND[1]).toEqual({ status: 'PENDING_REVIEW' });
     expect(scope.resolveChannels).toHaveBeenCalledWith('actor-1');
     expect(count).toBe(6);
+  });
+
+  it('oldestPending aggregates over the same where as the count', async () => {
+    const { service, prisma } = setup();
+
+    await service.countPending('actor-1');
+    const oldest = await service.oldestPending('actor-1');
+
+    expect(prisma.service_credentials.aggregate).toHaveBeenCalledWith({
+      where: prisma.service_credentials.count.mock.calls[0][0].where,
+      _min: { created_at: true },
+    });
+    expect(oldest).toEqual(new Date('2026-11-01'));
   });
 });

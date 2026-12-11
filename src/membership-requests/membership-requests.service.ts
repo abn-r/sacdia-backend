@@ -150,12 +150,35 @@ export class MembershipRequestsService {
   async countPendingInSections(
     sectionWhere: Prisma.club_sectionsWhereInput | null,
   ): Promise<number> {
-    return this.prisma.club_role_assignments.count({
-      where: {
-        ...PENDING_REQUESTS_WHERE,
-        ...(sectionWhere ? { club_sections: { is: sectionWhere } } : {}),
-      },
+    return (await this.pendingInSectionsStats(sectionWhere)).count;
+  }
+
+  /** Oldest request of `countPendingInSections`, from the same read. */
+  async oldestPendingInSections(
+    sectionWhere: Prisma.club_sectionsWhereInput | null,
+  ): Promise<Date | null> {
+    return (await this.pendingInSectionsStats(sectionWhere)).oldest;
+  }
+
+  /** Count and oldest creation date from ONE aggregate over the shared where. */
+  async pendingInSectionsStats(
+    sectionWhere: Prisma.club_sectionsWhereInput | null,
+  ): Promise<{ count: number; oldest: Date | null }> {
+    const { _count, _min } = await this.prisma.club_role_assignments.aggregate({
+      where: this.pendingInSectionsWhere(sectionWhere),
+      _count: { _all: true },
+      _min: { created_at: true },
     });
+    return { count: _count._all, oldest: _min.created_at };
+  }
+
+  private pendingInSectionsWhere(
+    sectionWhere: Prisma.club_sectionsWhereInput | null,
+  ) {
+    return {
+      ...PENDING_REQUESTS_WHERE,
+      ...(sectionWhere ? { club_sections: { is: sectionWhere } } : {}),
+    };
   }
 
   /**
@@ -257,8 +280,43 @@ export class MembershipRequestsService {
   async countVerifyWorkAcrossSections(
     clubSectionIds: number[],
   ): Promise<number> {
+    return (await this.verifyWorkAcrossSections(clubSectionIds)).count;
+  }
+
+  /**
+   * Oldest verify work of `countVerifyWorkAcrossSections`: the earliest form
+   * upload among the requests it counts (same candidates, same lookup).
+   */
+  async oldestVerifyWorkAcrossSections(
+    clubSectionIds: number[],
+  ): Promise<Date | null> {
+    return (await this.verifyWorkAcrossSections(clubSectionIds)).oldest;
+  }
+
+  /** Count and oldest from ONE candidates read and ONE verify-work lookup. */
+  async verifyWorkAcrossSections(
+    clubSectionIds: number[],
+  ): Promise<{ count: number; oldest: Date | null }> {
+    const { candidates, waitingSince } =
+      await this.loadVerifyWork(clubSectionIds);
+    let count = 0;
+    let oldest: Date | null = null;
+    for (const candidate of candidates) {
+      const since = waitingSince.get(candidate.user_id);
+      if (!since) continue;
+      count += 1;
+      if (!oldest || since < oldest) oldest = since;
+    }
+    return { count, oldest };
+  }
+
+  /** Candidates and verify-work lookup shared by the count and the oldest. */
+  private async loadVerifyWork(clubSectionIds: number[]): Promise<{
+    candidates: Array<{ user_id: string }>;
+    waitingSince: Map<string, Date>;
+  }> {
     if (clubSectionIds.length === 0) {
-      return 0;
+      return { candidates: [], waitingSince: new Map() };
     }
     const candidates = await this.prisma.club_role_assignments.findMany({
       where: {
@@ -271,8 +329,7 @@ export class MembershipRequestsService {
       this.prisma,
       [...new Set(candidates.map((candidate) => candidate.user_id))],
     );
-    return candidates.filter((candidate) => waitingSince.has(candidate.user_id))
-      .length;
+    return { candidates, waitingSince };
   }
 
   /**

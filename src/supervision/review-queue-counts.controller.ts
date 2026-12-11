@@ -1,4 +1,4 @@
-import { Controller, Get, UseGuards } from '@nestjs/common';
+import { Controller, Get, Query, UseGuards } from '@nestjs/common';
 import {
   ApiBearerAuth,
   ApiOperation,
@@ -10,6 +10,7 @@ import { SkipPermissions } from '../common/decorators/skip-permissions.decorator
 import { JwtAuthGuard } from '../common/guards';
 import {
   MembershipPendingSectionsResponseDto,
+  ReviewQueueCountsQueryDto,
   ReviewQueueCountsResponseDto,
 } from './dto/review-queue-counts.dto';
 import { ReviewQueueCountsService } from './review-queue-counts.service';
@@ -33,18 +34,27 @@ export class ReviewQueueCountsController {
   @ApiOperation({
     summary: 'Pendientes de cada bandeja de revisión del actor',
     description:
-      'Un conteo por bandeja, igual al que devuelve el listado de esa bandeja en su estado pendiente para el mismo actor (mismo alcance, mismo where). null: el actor no puede abrir esa bandeja, o su conteo falló (el error se registra y no afecta a las demás). Sin caché de servidor.',
+      'Un conteo por bandeja, igual al que devuelve el listado de esa bandeja en su estado pendiente para el mismo actor (mismo alcance, mismo where). null: el actor no puede abrir esa bandeja, o su conteo falló (el error se registra y no afecta a las demás). Con `include=oldest` agrega `oldest`: por bandeja, la fecha ISO del pendiente más antiguo (mismo where que el conteo), o null si el conteo es null o 0 o su lectura falló. Sin `include` la respuesta no trae la clave `oldest`. Sin caché de servidor.',
   })
   @ApiResponse({
     status: 200,
     description: 'Conteos por bandeja',
     type: ReviewQueueCountsResponseDto,
   })
+  @ApiResponse({ status: 400, description: 'include distinto de oldest' })
   @ApiResponse({ status: 401, description: 'Missing or invalid JWT' })
-  async getCounts(@CurrentUser() user: CurrentUserPayload) {
-    const counts = await this.counts.getCounts(
-      user.user_id ?? user.sub ?? 'unknown',
-    );
+  async getCounts(
+    @CurrentUser() user: CurrentUserPayload,
+    @Query() query: ReviewQueueCountsQueryDto,
+  ) {
+    const actorId = user.user_id ?? user.sub ?? 'unknown';
+    if (query.include === 'oldest') {
+      const data = await this.counts.getCounts(actorId, {
+        includeOldest: true,
+      });
+      return { status: 'success', data };
+    }
+    const counts = await this.counts.getCounts(actorId);
     return { status: 'success', data: { counts } };
   }
 

@@ -1,4 +1,5 @@
-import { ApiProperty } from '@nestjs/swagger';
+import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import { IsIn, IsOptional } from 'class-validator';
 
 const COUNT_DESCRIPTION =
   'Pending items of this queue for the actor, equal to what its list endpoint returns in the pending state. null when the actor cannot open the queue (or the count failed).';
@@ -75,9 +76,130 @@ export class ReviewQueueCountsDto {
   evidence_folders!: number | null;
 }
 
+const OLDEST_DESCRIPTION =
+  'ISO timestamp of the oldest pending item of this queue, read from the same where as its count. null when the count is null or 0, or when the read failed.';
+
+/** Date of the oldest pending item per review queue; same keys as the counts. */
+export class ReviewQueueOldestDto {
+  @ApiProperty({
+    type: String,
+    nullable: true,
+    description: OLDEST_DESCRIPTION,
+  })
+  transfers!: string | null;
+
+  @ApiProperty({
+    type: String,
+    nullable: true,
+    description: OLDEST_DESCRIPTION,
+  })
+  role_assignments!: string | null;
+
+  @ApiProperty({
+    type: String,
+    nullable: true,
+    description: OLDEST_DESCRIPTION,
+  })
+  membership!: string | null;
+
+  @ApiProperty({
+    type: String,
+    nullable: true,
+    description: OLDEST_DESCRIPTION,
+  })
+  club_enrollments!: string | null;
+
+  @ApiProperty({
+    type: String,
+    nullable: true,
+    description: OLDEST_DESCRIPTION,
+  })
+  honors!: string | null;
+
+  @ApiProperty({
+    type: String,
+    nullable: true,
+    description: OLDEST_DESCRIPTION,
+  })
+  evidence!: string | null;
+
+  @ApiProperty({
+    type: String,
+    nullable: true,
+    description: OLDEST_DESCRIPTION,
+  })
+  instructor_proposals!: string | null;
+
+  @ApiProperty({
+    type: String,
+    nullable: true,
+    description: OLDEST_DESCRIPTION,
+  })
+  investitures!: string | null;
+
+  @ApiProperty({
+    type: String,
+    nullable: true,
+    description: OLDEST_DESCRIPTION,
+  })
+  certificate_imports!: string | null;
+
+  @ApiProperty({
+    type: String,
+    nullable: true,
+    description: OLDEST_DESCRIPTION,
+  })
+  institutional_certificates!: string | null;
+
+  @ApiProperty({
+    type: String,
+    nullable: true,
+    description: OLDEST_DESCRIPTION,
+  })
+  certification_requirements!: string | null;
+
+  @ApiProperty({
+    type: String,
+    nullable: true,
+    description: OLDEST_DESCRIPTION,
+  })
+  certification_final!: string | null;
+
+  @ApiProperty({
+    type: String,
+    nullable: true,
+    description: OLDEST_DESCRIPTION,
+  })
+  service_credentials!: string | null;
+
+  @ApiProperty({
+    type: String,
+    nullable: true,
+    description: OLDEST_DESCRIPTION,
+  })
+  evidence_folders!: string | null;
+}
+
+export class ReviewQueueCountsQueryDto {
+  @ApiPropertyOptional({
+    enum: ['oldest'],
+    description:
+      'oldest: also return `oldest`, the date of the oldest pending item of each queue. Without it the response has no `oldest` key.',
+  })
+  @IsOptional()
+  @IsIn(['oldest'])
+  include?: 'oldest';
+}
+
 export class ReviewQueueCountsDataDto {
   @ApiProperty({ type: ReviewQueueCountsDto })
   counts!: ReviewQueueCountsDto;
+
+  @ApiPropertyOptional({
+    type: ReviewQueueOldestDto,
+    description: 'Only with `include=oldest`.',
+  })
+  oldest?: ReviewQueueOldestDto;
 }
 
 export class ReviewQueueCountsResponseDto {

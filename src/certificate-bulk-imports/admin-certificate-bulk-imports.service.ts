@@ -86,6 +86,17 @@ export class AdminCertificateBulkImportsService {
     return this.prisma.certificate_bulk_import_batches.count({ where });
   }
 
+  /** Oldest of `countPending`: same `where`, one aggregate. */
+  async oldestPending(reviewerId: string): Promise<Date | null> {
+    const where = await this.buildPendingBatchesWhere(reviewerId);
+    const { _min } =
+      await this.prisma.certificate_bulk_import_batches.aggregate({
+        where,
+        _min: { submitted_at: true },
+      });
+    return _min.submitted_at;
+  }
+
   async listPending(
     reviewerId: string,
     query: { page?: number; limit?: number } = {},

@@ -33,6 +33,12 @@ import type {
 
 export type ReviewQueueKey = keyof ReviewQueueCountsDto;
 export type ReviewQueueCounts = Record<ReviewQueueKey, number | null>;
+/** ISO timestamp of the oldest pending item of each queue, null when none. */
+export type ReviewQueueOldest = Record<ReviewQueueKey, string | null>;
+export type ReviewQueueCountsWithOldest = {
+  counts: ReviewQueueCounts;
+  oldest: ReviewQueueOldest;
+};
 export type MembershipPendingSection = MembershipPendingSectionDto;
 
 type MembershipReach =
@@ -42,6 +48,19 @@ type MembershipReach =
       sectionWhere: Prisma.club_sectionsWhereInput | null;
     }
   | { mode: 'verify-only'; sectionIds: number[] };
+
+type MembershipWork = () => Promise<{ count: number; oldest: Date | null }>;
+type MembershipStats = (
+  sectionWhere: Prisma.club_sectionsWhereInput | null,
+) => Promise<{ count: number; oldest: Date | null }>;
+
+/** `[key, allowed, count, oldest]`: both reads share the queue's `where`. */
+type QueueEntry = [
+  ReviewQueueKey,
+  boolean,
+  () => Promise<number>,
+  () => Promise<Date | null>,
+];
 
 const APPROVE_MEMBERSHIP = 'club_members:approve';
 const VERIFY_CONSENT = 'consent:verify';
@@ -76,6 +95,11 @@ const EVIDENCE_REVIEW_ROLES: readonly string[] = [
  * failure is logged and also yields `null` for that key only: one broken
  * queue never takes the sidebar down. Nothing is cached: counts must drop
  * right after a decision.
+ *
+ * With `includeOldest`, each allowed queue with a count above zero also gives
+ * the date of its oldest pending item, read from the SAME `where` as its count
+ * (one aggregate per queue). It is null when the count is null or 0 or when
+ * that read fails; a failure never touches another key.
  */
 @Injectable()
 export class ReviewQueueCountsService {
@@ -100,7 +124,15 @@ export class ReviewQueueCountsService {
     private readonly annualFolders: AnnualFoldersService,
   ) {}
 
-  async getCounts(actorId: string): Promise<ReviewQueueCounts> {
+  async getCounts(actorId: string): Promise<ReviewQueueCounts>;
+  async getCounts(
+    actorId: string,
+    options: { includeOldest: true },
+  ): Promise<ReviewQueueCountsWithOldest>;
+  async getCounts(
+    actorId: string,
+    options: { includeOldest?: boolean } = {},
+  ): Promise<ReviewQueueCounts | ReviewQueueCountsWithOldest> {
     const resolved =
       await this.authorizationContext.resolveUserAuthorization(actorId);
     const held = new Set(resolved.authorization.effective.permissions);
@@ -112,42 +144,86 @@ export class ReviewQueueCountsService {
     let visibleRequests: ReturnType<RequestsService['countPendingVisible']>;
     const pendingRequests = () =>
       (visibleRequests ??= this.requests.countPendingVisible(actorId));
+    let oldestRequests: ReturnType<RequestsService['oldestPendingVisible']>;
+    const oldestVisibleRequests = () =>
+      (oldestRequests ??= this.requests.oldestPendingVisible(actorId));
+    // The membership reach is resolved once for the count and its oldest.
+    let reach: Promise<MembershipReach | null>;
+    const membershipReach = () =>
+      (reach ??= this.membershipReach(actorId, resolved));
+    // Verify-only: one candidates read and one lookup feed count and oldest.
+    let verifyWork: ReturnType<
+      MembershipRequestsService['verifyWorkAcrossSections']
+    >;
+    // Approve: one aggregate feeds count and oldest.
+    let approveStats: ReturnType<
+      MembershipRequestsService['pendingInSectionsStats']
+    >;
+    const approveStatsOnce: MembershipStats = (sectionWhere) =>
+      (approveStats ??=
+        this.membershipRequests.pendingInSectionsStats(sectionWhere));
+    const verifyOnlyWork = async () => {
+      const current = await membershipReach();
+      if (current?.mode !== 'verify-only') {
+        throw new Error('verify-only work requested outside verify-only reach');
+      }
+      return (verifyWork ??= this.membershipRequests.verifyWorkAcrossSections(
+        current.sectionIds,
+      ));
+    };
 
-    const entries: Array<[ReviewQueueKey, boolean, () => Promise<number>]> = [
+    const entries: QueueEntry[] = [
       [
         'transfers',
         hasPermission('requests:read'),
         async () => (await pendingRequests()).transfers,
+        async () => (await oldestVisibleRequests()).transfers,
       ],
       [
         'role_assignments',
         hasPermission('requests:read'),
         async () => (await pendingRequests()).role_assignments,
+        async () => (await oldestVisibleRequests()).role_assignments,
       ],
       [
         'membership',
         hasPermission(APPROVE_MEMBERSHIP) || hasPermission(VERIFY_CONSENT),
-        () => this.countMembership(actorId, resolved),
+        async () =>
+          this.countMembership(
+            await membershipReach(),
+            approveStatsOnce,
+            verifyOnlyWork,
+          ),
+        async () =>
+          this.oldestMembership(
+            await membershipReach(),
+            approveStatsOnce,
+            verifyOnlyWork,
+          ),
       ],
       [
         'club_enrollments',
         hasPermission('club_enrollments:validate'),
         () => this.enrollmentReview.countPending(actorId),
+        () => this.enrollmentReview.oldestPending(actorId),
       ],
       [
         'honors',
         hasPermission('validation:read'),
         () => this.validation.countPendingHonors(actorId),
+        () => this.validation.oldestPendingHonors(actorId),
       ],
       [
         'evidence',
         hasPermission('validation:review') && hasRole(EVIDENCE_REVIEW_ROLES),
         () => this.evidenceReview.countPending(actorId),
+        () => this.evidenceReview.oldestPending(actorId),
       ],
       [
         'instructor_proposals',
         hasRole(FIELD_REVIEW_ROLES),
         () => this.instructorProposals.countPending(actorId),
+        () => this.instructorProposals.oldestPending(actorId),
       ],
       [
         'investitures',
@@ -160,62 +236,95 @@ export class ReviewQueueCountsService {
             year.year_id,
           );
         },
+        async () => {
+          const year = await this.ecclesiasticalYear.getCurrentYear();
+          return this.investitures.oldestPendingRequest(
+            resolved.authorization,
+            actorId,
+            year.year_id,
+          );
+        },
       ],
       [
         'certificate_imports',
         hasRole(FIELD_REVIEW_ROLES),
         () => this.certificateImports.countPending(actorId),
+        () => this.certificateImports.oldestPending(actorId),
       ],
       [
         'institutional_certificates',
         hasRole([GlobalRole.SUPER_ADMIN]),
         () => this.institutionalCertificates.countPendingReview(actorId),
+        () => this.institutionalCertificates.oldestPendingReview(actorId),
       ],
       [
         'certification_requirements',
         hasPermission('certifications:review'),
         () => this.certificationReview.countTray(certificationActor),
+        () => this.certificationReview.oldestTray(certificationActor),
       ],
       [
         'certification_final',
         hasPermission('certifications:review'),
         () => this.certificationCloseout.countFinalTray(certificationActor),
+        () => this.certificationCloseout.oldestFinalTray(certificationActor),
       ],
       [
         'service_credentials',
         hasPermission('service_credentials:review'),
         () => this.serviceCredentials.countPending(actorId),
+        () => this.serviceCredentials.oldestPending(actorId),
       ],
       [
         'evidence_folders',
         hasPermission('annual_folders:evaluate'),
         () => this.annualFolders.countEvaluationQueue(actorId),
+        () => this.annualFolders.oldestEvaluationQueue(actorId),
       ],
     ];
 
     const settled = await Promise.all(
-      entries.map(async ([key, allowed, count]) => ({
-        key,
-        value: allowed ? await this.safely(key, count) : null,
-      })),
+      entries.map(async ([key, allowed, count, oldest]) => {
+        const value = allowed ? await this.safely(key, 'count', count) : null;
+        if (!options.includeOldest) return { key, value, oldest: null };
+        // Only a visible queue with something waiting is read for its age.
+        const date =
+          value !== null && value > 0
+            ? await this.safely(key, 'oldest', oldest)
+            : null;
+        return { key, value, oldest: date ? date.toISOString() : null };
+      }),
     );
 
     const counts = {} as ReviewQueueCounts;
-    for (const { key, value } of settled) {
+    const oldest = {} as ReviewQueueOldest;
+    for (const { key, value, oldest: date } of settled) {
       counts[key] = value;
+      oldest[key] = date;
     }
-    return counts;
+    return options.includeOldest ? { counts, oldest } : counts;
   }
 
   private async countMembership(
-    actorId: string,
-    resolved: ResolvedAuthorizationProfile,
+    reach: MembershipReach | null,
+    stats: MembershipStats,
+    verifyWork: MembershipWork,
   ): Promise<number> {
-    const reach = await this.membershipReach(actorId, resolved);
     if (!reach) return 0;
     return reach.mode === 'approve'
-      ? this.membershipRequests.countPendingInSections(reach.sectionWhere)
-      : this.membershipRequests.countVerifyWorkAcrossSections(reach.sectionIds);
+      ? (await stats(reach.sectionWhere)).count
+      : (await verifyWork()).count;
+  }
+
+  private async oldestMembership(
+    reach: MembershipReach | null,
+    stats: MembershipStats,
+    verifyWork: MembershipWork,
+  ): Promise<Date | null> {
+    if (!reach) return null;
+    return reach.mode === 'approve'
+      ? (await stats(reach.sectionWhere)).oldest
+      : (await verifyWork()).oldest;
   }
 
   /**
@@ -346,12 +455,13 @@ export class ReviewQueueCountsService {
     return roles.some((role) => held.includes(role.toLowerCase()));
   }
 
-  private async safely(
+  private async safely<T>(
     key: ReviewQueueKey,
-    count: () => Promise<number>,
-  ): Promise<number | null> {
+    what: 'count' | 'oldest',
+    read: () => Promise<T>,
+  ): Promise<T | null> {
     try {
-      return await count();
+      return await read();
     } catch (error: unknown) {
       if (
         error instanceof HttpException &&
@@ -360,7 +470,7 @@ export class ReviewQueueCountsService {
         return null;
       }
       this.logger.error(
-        `Review queue count "${key}" failed: ${
+        `Review queue ${what} "${key}" failed: ${
           error instanceof Error ? error.message : String(error)
         }`,
         error instanceof Error ? error.stack : undefined,

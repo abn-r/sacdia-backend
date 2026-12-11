@@ -184,13 +184,45 @@ export class ClubEnrollmentReviewService {
    * year. Uses the same base where as `findQueue`, so count and queue agree.
    */
   async countPending(actorId: string): Promise<number> {
+    return this.prisma.club_enrollments.count({
+      where: await this.pendingWhere(actorId),
+    });
+  }
+
+  /**
+   * Oldest pending-validation enrollment, from the same `where` as
+   * `countPending`. The queue shows its age as `submitted_at ?? created_at`,
+   * so rows never submitted are aggregated on `created_at` apart and the
+   * earlier of the two wins.
+   */
+  async oldestPending(actorId: string): Promise<Date | null> {
+    const where = await this.pendingWhere(actorId);
+    const [submitted, neverSubmitted] = await Promise.all([
+      this.prisma.club_enrollments.aggregate({
+        where,
+        _min: { submitted_at: true },
+      }),
+      this.prisma.club_enrollments.aggregate({
+        where: { AND: [where, { submitted_at: null }] },
+        _min: { created_at: true },
+      }),
+    ]);
+    const candidates = [
+      submitted._min.submitted_at,
+      neverSubmitted._min.created_at,
+    ].filter((date): date is Date => date !== null);
+    if (candidates.length === 0) return null;
+    return candidates.reduce((a, b) => (a < b ? a : b));
+  }
+
+  private async pendingWhere(
+    actorId: string,
+  ): Promise<Prisma.club_enrollmentsWhereInput> {
     const channels = await this.resolveChannels(actorId);
     const base = await this.queueBaseWhere(channels, {});
-    return this.prisma.club_enrollments.count({
-      where: {
-        AND: [base, { status: CLUB_ENROLLMENT_STATUS.PENDING_VALIDATION }],
-      },
-    });
+    return {
+      AND: [base, { status: CLUB_ENROLLMENT_STATUS.PENDING_VALIDATION }],
+    };
   }
 
   // ========================================
