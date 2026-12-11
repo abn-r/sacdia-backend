@@ -162,6 +162,9 @@ describe('section rankings territory coverage (union-division-app-surface B8)', 
       sectionRanking: {
         findMany: jest.fn().mockResolvedValue([]),
         count: jest.fn().mockResolvedValue(0),
+        aggregate: jest
+          .fn()
+          .mockResolvedValue({ _avg: { composite_score_pct: null } }),
       },
       enrollmentRanking: { findMany: jest.fn().mockResolvedValue([]) },
       club_sections: {

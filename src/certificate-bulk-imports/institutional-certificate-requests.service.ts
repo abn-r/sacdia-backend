@@ -235,8 +235,23 @@ export class InstitutionalCertificateRequestsService {
   async countPendingReview(reviewerId: string): Promise<number> {
     await this.assertSuperAdmin(reviewerId);
     return this.prisma.institutional_certificate_requests.count({
-      where: { status: 'PENDING_REVIEW', active: true },
+      where: this.pendingReviewWhere(),
     });
+  }
+
+  /** Oldest of `countPendingReview`: same `where`, one aggregate. */
+  async oldestPendingReview(reviewerId: string): Promise<Date | null> {
+    await this.assertSuperAdmin(reviewerId);
+    const { _min } =
+      await this.prisma.institutional_certificate_requests.aggregate({
+        where: this.pendingReviewWhere(),
+        _min: { created_at: true },
+      });
+    return _min.created_at;
+  }
+
+  private pendingReviewWhere(): Prisma.institutional_certificate_requestsWhereInput {
+    return { status: 'PENDING_REVIEW', active: true };
   }
 
   async listForReview(

@@ -649,6 +649,32 @@ export class EvidenceReviewService {
     return this.getCombinedPendingCount(scopedClubSectionIds);
   }
 
+  /**
+   * Oldest of `countPending`: the earlier of the oldest class and honor
+   * submission, from the same two `where` builders and section scope.
+   */
+  async oldestPending(actorId: string): Promise<Date | null> {
+    const scopedClubSectionIds =
+      await this.resolveCoordinatorSectionScope(actorId);
+    if (scopedClubSectionIds?.length === 0) {
+      return null;
+    }
+    const [classes, honors] = await Promise.all([
+      this.prisma.class_section_progress.aggregate({
+        where: this.buildClassPendingWhere(scopedClubSectionIds),
+        _min: { submitted_at: true },
+      }),
+      this.prisma.users_honors.aggregate({
+        where: this.buildHonorPendingWhere(scopedClubSectionIds),
+        _min: { submitted_at: true },
+      }),
+    ]);
+    const dates = [classes._min.submitted_at, honors._min.submitted_at].filter(
+      (date): date is Date => date !== null,
+    );
+    return dates.length === 0 ? null : dates.reduce((a, b) => (a < b ? a : b));
+  }
+
   private async getCombinedPendingCount(
     scopedClubSectionIds?: number[],
   ): Promise<number> {

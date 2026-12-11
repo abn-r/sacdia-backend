@@ -13,7 +13,11 @@ import {
   AppForbiddenException,
   AppNotFoundException,
 } from '../../common/errors/app.exception';
-import { AuthorizationContextService } from '../../common/services/authorization-context.service';
+import {
+  AuthorizationContextService,
+  type ResolvedAuthorizationProfile,
+} from '../../common/services/authorization-context.service';
+import { resolveActorTerritoryScope } from '../../common/authorization/actor-territory-scope';
 import { ErrorCode } from '../../common/errors/error-codes';
 import {
   RANKING_AXES,
@@ -88,7 +92,69 @@ export class AnnualRankingConfigService {
     private readonly authorizationContext: AuthorizationContextService,
   ) {}
 
-  list(filters: AnnualRankingConfigListFilters = {}) {
+  /**
+   * Active configs the actor's territory covers, plus (for a local-field
+   * actor) the union config its field inherits. Without a territorial tier
+   * the list is empty; a territorial role without its territory id is 403.
+   * Filtered in memory: the active list is small and the hierarchy check
+   * stays the one the writes use.
+   */
+  async list(
+    filters: AnnualRankingConfigListFilters,
+    profile: ResolvedAuthorizationProfile | undefined,
+  ) {
+    const tier = resolveActorTerritoryScope(profile);
+    if (tier.level === 'unconfigured') {
+      throw new AppForbiddenException(ErrorCode.ADMIN_USER_SCOPE_MISSING);
+    }
+    if (tier.level === 'open' || !profile) return [];
+
+    const rows = await this.findActiveConfigs(filters);
+    if (tier.level === 'all') return rows;
+
+    const inheritedUnionId =
+      tier.level === 'local_field'
+        ? (tier.unionId ??
+          (
+            await this.prisma.local_fields.findUnique({
+              where: { local_field_id: tier.localFieldId },
+              select: { union_id: true },
+            })
+          )?.union_id ??
+          null)
+        : null;
+
+    return rows.filter((row) => {
+      const hierarchy =
+        row.local_field_id !== null
+          ? {
+              division_id: row.local_field?.unions?.division_id ?? null,
+              union_id: row.local_field?.union_id ?? null,
+              local_field_id: row.local_field_id,
+            }
+          : {
+              division_id: row.union?.division_id ?? null,
+              union_id: row.union_id,
+              local_field_id: null,
+            };
+      if (
+        this.authorizationContext.canAccessHierarchyScope(
+          profile,
+          hierarchy,
+          'historical-read',
+        )
+      ) {
+        return true;
+      }
+      return (
+        inheritedUnionId !== null &&
+        row.local_field_id === null &&
+        row.union_id === inheritedUnionId
+      );
+    });
+  }
+
+  private findActiveConfigs(filters: AnnualRankingConfigListFilters) {
     return this.prisma.annual_ranking_configs.findMany({
       where: {
         active: true,
@@ -103,7 +169,20 @@ export class AnnualRankingConfigService {
           ? { club_type_id: filters.clubTypeId }
           : {}),
       },
-      include: this.activeConfigInclude(),
+      include: {
+        ...this.activeConfigInclude(),
+        union: {
+          select: { union_id: true, name: true, division_id: true },
+        },
+        local_field: {
+          select: {
+            local_field_id: true,
+            name: true,
+            union_id: true,
+            unions: { select: { division_id: true } },
+          },
+        },
+      },
       orderBy: [
         { union_id: 'asc' },
         { local_field_id: 'asc' },

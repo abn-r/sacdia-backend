@@ -23,6 +23,9 @@ function setup() {
   const prisma = {
     investiture_authorization_requests: {
       findMany: jest.fn().mockResolvedValue([]),
+      aggregate: jest
+        .fn()
+        .mockResolvedValue({ _min: { created_at: new Date('2026-07-01') } }),
     },
     investiture_authorization_people: {
       count: jest.fn().mockResolvedValue(6),
@@ -94,6 +97,39 @@ describe('InvestitureAuthorizationRequestService.countPendingPeople', () => {
     ).rejects.toBeInstanceOf(AppForbiddenException);
     expect(
       prisma.investiture_authorization_people.count,
+    ).not.toHaveBeenCalled();
+  });
+
+  it('oldestPendingRequest aggregates the requests with PENDING people over the same year and section scope as the count', async () => {
+    const { service, prisma } = setup();
+    const authorization = snapshot(['director-lf'], 7);
+
+    await service.countPendingPeople(authorization, 'actor-1', YEAR);
+    const oldest = await service.oldestPendingRequest(
+      authorization,
+      'actor-1',
+      YEAR,
+    );
+
+    const countWhere =
+      prisma.investiture_authorization_people.count.mock.calls[0][0].where;
+    expect(
+      prisma.investiture_authorization_requests.aggregate,
+    ).toHaveBeenCalledWith({
+      where: { ...countWhere.request, people: { some: { status: 'PENDING' } } },
+      _min: { created_at: true },
+    });
+    expect(oldest).toEqual(new Date('2026-07-01'));
+  });
+
+  it('oldestPendingRequest is forbidden when the actor authorizes no section', async () => {
+    const { service, prisma } = setup();
+
+    await expect(
+      service.oldestPendingRequest(snapshot(['user']), 'actor-1', YEAR),
+    ).rejects.toBeInstanceOf(AppForbiddenException);
+    expect(
+      prisma.investiture_authorization_requests.aggregate,
     ).not.toHaveBeenCalled();
   });
 });

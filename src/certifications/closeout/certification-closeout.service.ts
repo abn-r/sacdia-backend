@@ -279,6 +279,19 @@ export class CertificationCloseoutService {
     return where ? this.prisma.users_certifications.count({ where }) : 0;
   }
 
+  /** Oldest of `countFinalTray`: same `where`, one aggregate. */
+  async oldestFinalTray(
+    actor: CertificationCloseoutReviewActor,
+  ): Promise<Date | null> {
+    const where = await this.buildFinalTrayWhere(actor);
+    if (!where) return null;
+    const { _min } = await this.prisma.users_certifications.aggregate({
+      where,
+      _min: { submitted_at: true },
+    });
+    return _min.submitted_at;
+  }
+
   async getFinalTray(actor: CertificationCloseoutReviewActor) {
     const where = await this.buildFinalTrayWhere(actor);
     if (!where) {

@@ -23,7 +23,19 @@ export interface AnnualRankingLeaderboardRowDto {
   components: AnnualRankingProgressComponentDto[];
 }
 
+/** A section of the population with no evaluated folder for the year. */
+export interface AnnualRankingWithoutEvaluatedFolderDto {
+  club_id: number;
+  club_name: string;
+  club_section_id: number;
+  /** Null when the section has no enrollment for the year. */
+  club_enrollment_id: string | null;
+  /** `annual_folders.status` (open, submitted, under_evaluation...); null without folder. */
+  folder_status: string | null;
+}
+
 export interface AnnualRankingLeaderboardResponseDto {
   data: AnnualRankingLeaderboardRowDto[];
   total: number;
+  without_evaluated_folder: AnnualRankingWithoutEvaluatedFolderDto[];
 }

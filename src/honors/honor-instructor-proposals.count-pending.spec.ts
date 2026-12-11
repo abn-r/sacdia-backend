@@ -14,6 +14,9 @@ function setup(reviewer: { local_field_id: number | null; roles: string[] }) {
     honor_instructor_proposals: {
       findMany: jest.fn().mockResolvedValue([]),
       count: jest.fn().mockResolvedValue(4),
+      aggregate: jest
+        .fn()
+        .mockResolvedValue({ _min: { created_at: new Date('2026-06-01') } }),
     },
   };
   const memberScope = {
@@ -60,5 +63,21 @@ describe('HonorInstructorProposalsService.countPending', () => {
       status: 403,
     });
     expect(prisma.honor_instructor_proposals.count).not.toHaveBeenCalled();
+  });
+
+  it('oldestPending aggregates over the same where as the count', async () => {
+    const { service, prisma } = setup({
+      local_field_id: 7,
+      roles: ['director-lf'],
+    });
+
+    await service.countPending('actor-1');
+    const oldest = await service.oldestPending('actor-1');
+
+    expect(prisma.honor_instructor_proposals.aggregate).toHaveBeenCalledWith({
+      where: prisma.honor_instructor_proposals.count.mock.calls[0][0].where,
+      _min: { created_at: true },
+    });
+    expect(oldest).toEqual(new Date('2026-06-01'));
   });
 });

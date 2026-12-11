@@ -6,6 +6,9 @@ function setup() {
     certification_section_progress: {
       findMany: jest.fn().mockResolvedValue([]),
       count: jest.fn().mockResolvedValue(5),
+      aggregate: jest
+        .fn()
+        .mockResolvedValue({ _min: { submitted_at: new Date('2026-10-01') } }),
     },
   };
   const memberScope = {
@@ -49,5 +52,32 @@ describe('CertificationReviewService.countTray', () => {
     await expect(service.getTray(actor)).resolves.toEqual([]);
     await expect(service.countTray(actor)).resolves.toBe(0);
     expect(prisma.certification_section_progress.count).not.toHaveBeenCalled();
+  });
+
+  it('oldestTray aggregates over the same where as the count', async () => {
+    const { service, prisma } = setup();
+    const actor = { userId: 'a', localFieldId: 7, globalAccess: false };
+
+    await service.countTray(actor);
+    const oldest = await service.oldestTray(actor);
+
+    expect(
+      prisma.certification_section_progress.aggregate,
+    ).toHaveBeenCalledWith({
+      where: prisma.certification_section_progress.count.mock.calls[0][0].where,
+      _min: { submitted_at: true },
+    });
+    expect(oldest).toEqual(new Date('2026-10-01'));
+  });
+
+  it('oldestTray is null without querying when the actor has no scope', async () => {
+    const { service, prisma } = setup();
+
+    await expect(
+      service.oldestTray({ userId: 'a', globalAccess: false }),
+    ).resolves.toBeNull();
+    expect(
+      prisma.certification_section_progress.aggregate,
+    ).not.toHaveBeenCalled();
   });
 });

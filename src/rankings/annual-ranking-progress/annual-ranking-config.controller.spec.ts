@@ -76,14 +76,24 @@ describe('AnnualRankingConfigController', () => {
   it('lists configs using optional scope query filters', async () => {
     service.list.mockResolvedValueOnce([configRow] as never);
 
-    const result = await controller.list(undefined, 4, 1, 2);
+    const authorizationProfile = { profile: { user_id: USER_ID } };
+    const result = await controller.list(
+      { authorizationProfile },
+      undefined,
+      4,
+      1,
+      2,
+    );
 
     expect(result).toEqual({ status: 'success', data: [configRow], total: 1 });
-    expect(service.list).toHaveBeenCalledWith({
-      localFieldId: 4,
-      ecclesiasticalYearId: 1,
-      clubTypeId: 2,
-    });
+    expect(service.list).toHaveBeenCalledWith(
+      {
+        localFieldId: 4,
+        ecclesiasticalYearId: 1,
+        clubTypeId: 2,
+      },
+      authorizationProfile,
+    );
   });
 
   it('creates an annual ranking config using the authenticated user id', async () => {

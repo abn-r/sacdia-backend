@@ -1,5 +1,15 @@
 import { Injectable } from '@nestjs/common';
+import type { Prisma } from '@prisma/client';
 import { PrismaService } from '../../../prisma/prisma.service';
+
+/**
+ * Members that count toward a section's average: scored, operational
+ * enrollments. The section composite and its composition share it.
+ */
+export const MEMBER_AGG_WHERE = {
+  composite_score_pct: { not: null },
+  enrollment: { record_kind: 'OPERATIONAL' },
+} satisfies Prisma.EnrollmentRankingWhereInput;
 
 export interface SectionAggregateResult {
   composite_score_pct: number | null;
@@ -18,8 +28,7 @@ export class SectionAggregationService {
       where: {
         club_section_id: sectionId,
         ecclesiastical_year_id: ecclesiasticalYearId,
-        composite_score_pct: { not: null },
-        enrollment: { record_kind: 'OPERATIONAL' },
+        ...MEMBER_AGG_WHERE,
       },
       select: { composite_score_pct: true },
     });

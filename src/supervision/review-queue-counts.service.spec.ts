@@ -59,29 +59,61 @@ const profile = (
     },
   }) as never;
 
+const day = (n: number) => new Date(Date.UTC(2026, 0, n));
+
 describe('ReviewQueueCountsService', () => {
   const authorizationContext = { resolveUserAuthorization: jest.fn() };
   const ecclesiasticalYear = { getCurrentYear: jest.fn() };
   const actorSectionScope = { resolve: jest.fn() };
-  const requests = { countPendingVisible: jest.fn() };
+  const requests = {
+    countPendingVisible: jest.fn(),
+    oldestPendingVisible: jest.fn(),
+  };
   const membershipRequests = {
-    countPendingInSections: jest.fn(),
-    countVerifyWorkAcrossSections: jest.fn(),
+    pendingInSectionsStats: jest.fn(),
+    verifyWorkAcrossSections: jest.fn(),
     countPendingBySection: jest.fn(),
     countVerifyWorkBySection: jest.fn(),
     sectionNames: jest.fn(),
   };
-  const enrollmentReview = { countPending: jest.fn() };
-  const validation = { countPendingHonors: jest.fn() };
-  const evidenceReview = { countPending: jest.fn() };
-  const instructorProposals = { countPending: jest.fn() };
-  const investitures = { countPendingPeople: jest.fn() };
-  const certificateImports = { countPending: jest.fn() };
-  const institutionalCertificates = { countPendingReview: jest.fn() };
-  const certificationReview = { countTray: jest.fn() };
-  const certificationCloseout = { countFinalTray: jest.fn() };
-  const serviceCredentials = { countPending: jest.fn() };
-  const annualFolders = { countEvaluationQueue: jest.fn() };
+  const enrollmentReview = {
+    countPending: jest.fn(),
+    oldestPending: jest.fn(),
+  };
+  const validation = {
+    countPendingHonors: jest.fn(),
+    oldestPendingHonors: jest.fn(),
+  };
+  const evidenceReview = { countPending: jest.fn(), oldestPending: jest.fn() };
+  const instructorProposals = {
+    countPending: jest.fn(),
+    oldestPending: jest.fn(),
+  };
+  const investitures = {
+    countPendingPeople: jest.fn(),
+    oldestPendingRequest: jest.fn(),
+  };
+  const certificateImports = {
+    countPending: jest.fn(),
+    oldestPending: jest.fn(),
+  };
+  const institutionalCertificates = {
+    countPendingReview: jest.fn(),
+    oldestPendingReview: jest.fn(),
+  };
+  const certificationReview = { countTray: jest.fn(), oldestTray: jest.fn() };
+  const certificationCloseout = {
+    countFinalTray: jest.fn(),
+    oldestFinalTray: jest.fn(),
+  };
+  const serviceCredentials = {
+    countPending: jest.fn(),
+    oldestPending: jest.fn(),
+  };
+  const annualFolders = {
+    countEvaluationQueue: jest.fn(),
+    oldestEvaluationQueue: jest.fn(),
+  };
 
   const service = new ReviewQueueCountsService(
     authorizationContext as never,
@@ -117,8 +149,14 @@ describe('ReviewQueueCountsService', () => {
       role_assignments: 2,
     });
     actorSectionScope.resolve.mockResolvedValue({ all: true });
-    membershipRequests.countPendingInSections.mockResolvedValue(3);
-    membershipRequests.countVerifyWorkAcrossSections.mockResolvedValue(30);
+    membershipRequests.pendingInSectionsStats.mockResolvedValue({
+      count: 3,
+      oldest: day(3),
+    });
+    membershipRequests.verifyWorkAcrossSections.mockResolvedValue({
+      count: 30,
+      oldest: day(30),
+    });
     enrollmentReview.countPending.mockResolvedValue(4);
     validation.countPendingHonors.mockResolvedValue(5);
     evidenceReview.countPending.mockResolvedValue(6);
@@ -131,6 +169,21 @@ describe('ReviewQueueCountsService', () => {
     certificationCloseout.countFinalTray.mockResolvedValue(12);
     serviceCredentials.countPending.mockResolvedValue(13);
     annualFolders.countEvaluationQueue.mockResolvedValue(14);
+    requests.oldestPendingVisible.mockResolvedValue({
+      transfers: day(1),
+      role_assignments: day(2),
+    });
+    enrollmentReview.oldestPending.mockResolvedValue(day(4));
+    validation.oldestPendingHonors.mockResolvedValue(day(5));
+    evidenceReview.oldestPending.mockResolvedValue(day(6));
+    instructorProposals.oldestPending.mockResolvedValue(day(7));
+    investitures.oldestPendingRequest.mockResolvedValue(day(8));
+    certificateImports.oldestPending.mockResolvedValue(day(9));
+    institutionalCertificates.oldestPendingReview.mockResolvedValue(day(10));
+    certificationReview.oldestTray.mockResolvedValue(day(11));
+    certificationCloseout.oldestFinalTray.mockResolvedValue(day(12));
+    serviceCredentials.oldestPending.mockResolvedValue(day(13));
+    annualFolders.oldestEvaluationQueue.mockResolvedValue(day(14));
   });
 
   afterEach(() => errorSpy.mockRestore());
@@ -184,7 +237,7 @@ describe('ReviewQueueCountsService', () => {
     });
     expect(requests.countPendingVisible).toHaveBeenCalledTimes(1);
     expect(requests.countPendingVisible).toHaveBeenCalledWith('actor-1');
-    expect(membershipRequests.countPendingInSections).toHaveBeenCalledWith(
+    expect(membershipRequests.pendingInSectionsStats).toHaveBeenCalledWith(
       null,
     );
     expect(investitures.countPendingPeople).toHaveBeenCalledWith(
@@ -277,6 +330,168 @@ describe('ReviewQueueCountsService', () => {
     expect(counts.institutional_certificates).toBeNull();
   });
 
+  describe('include oldest', () => {
+    const oldestFor = (n: number) => day(n).toISOString();
+
+    it('adds oldest next to counts, one ISO date per queue', async () => {
+      superAdmin();
+
+      const result = await service.getCounts('actor-1', {
+        includeOldest: true,
+      });
+
+      expect(result.oldest).toEqual({
+        transfers: oldestFor(1),
+        role_assignments: oldestFor(2),
+        membership: oldestFor(3),
+        club_enrollments: oldestFor(4),
+        honors: oldestFor(5),
+        evidence: oldestFor(6),
+        instructor_proposals: oldestFor(7),
+        investitures: oldestFor(8),
+        certificate_imports: oldestFor(9),
+        institutional_certificates: oldestFor(10),
+        certification_requirements: oldestFor(11),
+        certification_final: oldestFor(12),
+        service_credentials: oldestFor(13),
+        evidence_folders: oldestFor(14),
+      });
+      expect(result.counts.transfers).toBe(1);
+      expect(requests.oldestPendingVisible).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not change the shape without include: no oldest key, no oldest read', async () => {
+      superAdmin();
+
+      const counts = await service.getCounts('actor-1');
+
+      expect(Object.keys(counts).sort()).toEqual([...ALL_KEYS].sort());
+      expect(counts).not.toHaveProperty('oldest');
+      expect(requests.oldestPendingVisible).not.toHaveBeenCalled();
+      expect(enrollmentReview.oldestPending).not.toHaveBeenCalled();
+      expect(annualFolders.oldestEvaluationQueue).not.toHaveBeenCalled();
+    });
+
+    it('is null, and reads nothing, where the count is 0 or null', async () => {
+      authorizationContext.resolveUserAuthorization.mockResolvedValue(
+        profile(['user'], ['validation:read', 'club_enrollments:validate']),
+      );
+      validation.countPendingHonors.mockResolvedValue(0);
+      enrollmentReview.countPending.mockRejectedValue(
+        new ForbiddenException('nope'),
+      );
+      investitures.countPendingPeople.mockRejectedValue(
+        new AppForbiddenException(ErrorCode.INVESTITURE_REQUEST_FORBIDDEN),
+      );
+
+      const { counts, oldest } = await service.getCounts('actor-1', {
+        includeOldest: true,
+      });
+
+      expect(counts.honors).toBe(0);
+      expect(counts.club_enrollments).toBeNull();
+      expect(counts.transfers).toBeNull();
+      for (const key of ALL_KEYS) {
+        expect(oldest[key]).toBeNull();
+      }
+      expect(validation.oldestPendingHonors).not.toHaveBeenCalled();
+      expect(enrollmentReview.oldestPending).not.toHaveBeenCalled();
+      expect(requests.oldestPendingVisible).not.toHaveBeenCalled();
+    });
+
+    it('a failing oldest only nulls its own key and is logged', async () => {
+      superAdmin();
+      certificateImports.oldestPending.mockRejectedValue(new Error('db down'));
+
+      const { counts, oldest } = await service.getCounts('actor-1', {
+        includeOldest: true,
+      });
+
+      expect(counts.certificate_imports).toBe(9);
+      expect(oldest.certificate_imports).toBeNull();
+      expect(oldest.institutional_certificates).toBe(oldestFor(10));
+      expect(errorSpy).toHaveBeenCalledTimes(1);
+      expect(errorSpy.mock.calls[0][0]).toContain('oldest');
+      expect(errorSpy.mock.calls[0][0]).toContain('certificate_imports');
+    });
+
+    it('treats a Forbidden oldest like a Forbidden count: null, not logged', async () => {
+      superAdmin();
+      validation.oldestPendingHonors.mockRejectedValue(
+        new AppForbiddenException(ErrorCode.ADMIN_USER_SCOPE_MISSING),
+      );
+
+      const { counts, oldest } = await service.getCounts('actor-1', {
+        includeOldest: true,
+      });
+
+      expect(counts.honors).toBe(5);
+      expect(oldest.honors).toBeNull();
+      expect(errorSpy).not.toHaveBeenCalled();
+    });
+
+    it('is null for a queue whose service has no pending date', async () => {
+      superAdmin();
+      annualFolders.oldestEvaluationQueue.mockResolvedValue(null);
+
+      const { oldest } = await service.getCounts('actor-1', {
+        includeOldest: true,
+      });
+
+      expect(oldest.evidence_folders).toBeNull();
+    });
+
+    it('membership: approver reads the approve oldest, verify-only reads the verify oldest, with one reach lookup', async () => {
+      authorizationContext.resolveUserAuthorization.mockResolvedValue(
+        profile(['user'], ['club_members:approve']),
+      );
+      actorSectionScope.resolve.mockResolvedValue({
+        all: false,
+        sectionIds: [5],
+        clubs: null,
+      });
+
+      const approver = await service.getCounts('actor-1', {
+        includeOldest: true,
+      });
+
+      // One aggregate feeds the count and the oldest.
+      expect(membershipRequests.pendingInSectionsStats).toHaveBeenCalledTimes(
+        1,
+      );
+      expect(membershipRequests.pendingInSectionsStats).toHaveBeenCalledWith({
+        club_section_id: { in: [5] },
+      });
+      expect(approver.counts.membership).toBe(3);
+      expect(approver.oldest.membership).toBe(oldestFor(3));
+      expect(actorSectionScope.resolve).toHaveBeenCalledTimes(1);
+
+      actorSectionScope.resolve.mockClear();
+      authorizationContext.resolveUserAuthorization.mockResolvedValue(
+        profile(['coordinator'], ['consent:verify']),
+      );
+      actorSectionScope.resolve.mockResolvedValue({
+        all: false,
+        sectionIds: [7, 8],
+        clubs: null,
+      });
+
+      const verifyOnly = await service.getCounts('actor-1', {
+        includeOldest: true,
+      });
+
+      // One lookup feeds both the count and the oldest.
+      expect(membershipRequests.verifyWorkAcrossSections).toHaveBeenCalledTimes(
+        1,
+      );
+      expect(membershipRequests.verifyWorkAcrossSections).toHaveBeenCalledWith([
+        7, 8,
+      ]);
+      expect(verifyOnly.counts.membership).toBe(30);
+      expect(verifyOnly.oldest.membership).toBe(oldestFor(30));
+    });
+  });
+
   describe('membership', () => {
     it('counts the sections of the approve scope for an approver', async () => {
       authorizationContext.resolveUserAuthorization.mockResolvedValue(
@@ -294,7 +509,7 @@ describe('ReviewQueueCountsService', () => {
         club: 'club_members:approve',
         global: 'club_members:approve',
       });
-      expect(membershipRequests.countPendingInSections).toHaveBeenCalledWith({
+      expect(membershipRequests.pendingInSectionsStats).toHaveBeenCalledWith({
         club_section_id: { in: [5] },
       });
       expect(counts.membership).toBe(3);
@@ -312,10 +527,10 @@ describe('ReviewQueueCountsService', () => {
 
       const counts = await service.getCounts('actor-1');
 
-      expect(
-        membershipRequests.countVerifyWorkAcrossSections,
-      ).toHaveBeenCalledWith([7, 8]);
-      expect(membershipRequests.countPendingInSections).not.toHaveBeenCalled();
+      expect(membershipRequests.verifyWorkAcrossSections).toHaveBeenCalledWith([
+        7, 8,
+      ]);
+      expect(membershipRequests.pendingInSectionsStats).not.toHaveBeenCalled();
       expect(counts.membership).toBe(30);
     });
 

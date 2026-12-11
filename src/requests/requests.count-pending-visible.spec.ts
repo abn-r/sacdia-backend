@@ -11,10 +11,16 @@ function setup(persona: Persona) {
     role_assignment_requests: {
       findMany: jest.fn().mockResolvedValue([]),
       count: jest.fn().mockResolvedValue(4),
+      aggregate: jest
+        .fn()
+        .mockResolvedValue({ _min: { created_at: new Date('2026-01-02') } }),
     },
     club_transfer_requests: {
       findMany: jest.fn().mockResolvedValue([]),
       count: jest.fn().mockResolvedValue(3),
+      aggregate: jest
+        .fn()
+        .mockResolvedValue({ _min: { created_at: new Date('2026-01-01') } }),
     },
     club_sections: { count: jest.fn().mockResolvedValue(0) },
   };
@@ -71,4 +77,27 @@ describe('RequestsService.countPendingVisible', () => {
       expect(counts).toEqual({ transfers: 3, role_assignments: 4 });
     },
   );
+
+  it('oldestPendingVisible aggregates over the same where as the counts', async () => {
+    const { service, prisma, actorId } = setup('clubDirector');
+
+    await service.countPendingVisible(actorId);
+    const oldest = await service.oldestPendingVisible(actorId);
+
+    const transferCount = prisma.club_transfer_requests.count.mock.calls[0][0];
+    const assignmentCount =
+      prisma.role_assignment_requests.count.mock.calls[0][0];
+    expect(prisma.club_transfer_requests.aggregate).toHaveBeenCalledWith({
+      where: transferCount.where,
+      _min: { created_at: true },
+    });
+    expect(prisma.role_assignment_requests.aggregate).toHaveBeenCalledWith({
+      where: assignmentCount.where,
+      _min: { created_at: true },
+    });
+    expect(oldest).toEqual({
+      transfers: new Date('2026-01-01'),
+      role_assignments: new Date('2026-01-02'),
+    });
+  });
 });

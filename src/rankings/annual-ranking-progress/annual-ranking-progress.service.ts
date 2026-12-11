@@ -55,8 +55,15 @@ export class AnnualRankingProgressService {
             local_field_id: true,
             local_fields: {
               select: {
+                name: true,
                 union_id: true,
-                unions: { select: { division_id: true } },
+                unions: {
+                  select: {
+                    name: true,
+                    division_id: true,
+                    divisions: { select: { name: true } },
+                  },
+                },
               },
             },
           },
@@ -137,6 +144,7 @@ export class AnnualRankingProgressService {
       ? await this.getPendingItems(enrollment.club_enrollment_id)
       : [];
 
+    const localField = section.clubs.local_fields;
     return {
       section_id: section.club_section_id,
       club_id: section.clubs.club_id,
@@ -144,6 +152,14 @@ export class AnnualRankingProgressService {
       club_type: {
         club_type_id: section.club_types.club_type_id,
         name: section.club_types.name,
+      },
+      territory: {
+        local_field_id: section.clubs.local_field_id,
+        local_field_name: localField?.name ?? null,
+        union_id: localField?.union_id ?? null,
+        union_name: localField?.unions?.name ?? null,
+        division_id: localField?.unions?.division_id ?? null,
+        division_name: localField?.unions?.divisions?.name ?? null,
       },
       year: {
         ecclesiastical_year_id: yearId,
@@ -266,6 +282,24 @@ export class AnnualRankingProgressService {
       ) {
         throw new AppForbiddenException(ErrorCode.GUARD_PERMISSION_DENIED);
       }
+      return;
+    }
+
+    // Union and division leadership read the sections of their own
+    // territory, but only with a global (not club-scoped) rankings:read.
+    // Outside it they fall through to the branches below, which end in 403.
+    const tier = actor.territorialTier();
+    if (
+      (tier.level === 'union' || tier.level === 'division') &&
+      profile.authorization.grants.global_roles.some((grant) =>
+        grant.permissions.includes('rankings:read'),
+      ) &&
+      actorCanAccessHierarchyScope(tier, {
+        local_field_id: scope.localFieldId,
+        union_id: scope.unionId,
+        division_id: scope.divisionId,
+      })
+    ) {
       return;
     }
 

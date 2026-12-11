@@ -912,18 +912,52 @@ export class InvestitureAuthorizationRequestService {
     actorId: string,
     ecclesiasticalYearId: number,
   ): Promise<number> {
+    const request = await this.pendingPeopleRequestWhere(
+      authorization,
+      actorId,
+      ecclesiasticalYearId,
+    );
+    return this.prisma.investiture_authorization_people.count({
+      where: { status: 'PENDING', request },
+    });
+  }
+
+  /**
+   * Oldest request with PENDING people, over the same year and section scope
+   * as `countPendingPeople`. A person has no age of their own here: the wait
+   * is the one of the request that carries them.
+   */
+  async oldestPendingRequest(
+    authorization: AuthorizationSnapshot,
+    actorId: string,
+    ecclesiasticalYearId: number,
+  ): Promise<Date | null> {
+    const request = await this.pendingPeopleRequestWhere(
+      authorization,
+      actorId,
+      ecclesiasticalYearId,
+    );
+    const { _min } =
+      await this.prisma.investiture_authorization_requests.aggregate({
+        where: { ...request, people: { some: { status: 'PENDING' } } },
+        _min: { created_at: true },
+      });
+    return _min.created_at;
+  }
+
+  /** Year and section scope shared by the count and the oldest. */
+  private async pendingPeopleRequestWhere(
+    authorization: AuthorizationSnapshot,
+    actorId: string,
+    ecclesiasticalYearId: number,
+  ): Promise<Prisma.investiture_authorization_requestsWhereInput> {
     const sectionIds = isSuperAdminSnapshot(authorization)
       ? null
       : await this.authorizerSectionIds(authorization, actorId);
-    return this.prisma.investiture_authorization_people.count({
-      where: {
-        status: 'PENDING',
-        request: {
-          ecclesiastical_year_id: ecclesiasticalYearId,
-          ...(sectionIds ? { club_section_id: { in: [...sectionIds] } } : {}),
-        },
-      },
-    });
+    return {
+      ecclesiastical_year_id: ecclesiasticalYearId,
+      ...(sectionIds ? { club_section_id: { in: [...sectionIds] } } : {}),
+    };
   }
 
   async readForAuthorizer(

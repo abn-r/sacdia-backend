@@ -242,6 +242,19 @@ export class HonorInstructorProposalsService {
     return this.prisma.honor_instructor_proposals.count({ where });
   }
 
+  /** Oldest of `countPending`: same `where`, one aggregate. */
+  async oldestPending(reviewerId: string): Promise<Date | null> {
+    const where = await this.buildQueueWhere(
+      reviewerId,
+      HonorInstructorProposalQueueStatus.PENDING,
+    );
+    const { _min } = await this.prisma.honor_instructor_proposals.aggregate({
+      where,
+      _min: { created_at: true },
+    });
+    return _min.created_at;
+  }
+
   async list(reviewerId: string, query: ListHonorInstructorProposalsDto) {
     const page = Math.max(query.page ?? 1, 1);
     const limit = Math.min(Math.max(query.limit ?? 20, 1), 100);

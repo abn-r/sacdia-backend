@@ -4,6 +4,10 @@
  * Run:
  *   pnpm exec tsx prisma/seeds/test-users.seed.ts
  *
+ * Opt-in global account (super-admin-test@sacdia.com): only seeded when
+ * SEED_SUPER_ADMIN=true. Use it on the development branch only:
+ *   SEED_SUPER_ADMIN=true pnpm exec tsx prisma/seeds/test-users.seed.ts
+ *
  * Idempotent: safe to re-run. Refreshes password hash and resets state on each run.
  *
  * Created during session 2026-04-14 as part of "Camino C" (quirurgical fix + SDD preparation).
@@ -57,8 +61,11 @@ type GlobalUserSpec = {
    * - union: union 20; admin anchors to it and division roles resolve their
    *   division from it.
    * - local_field: local field 4 (and union 20).
+   * - global: no union and no local field; only super-admin is truly global.
    */
-  scope: 'union' | 'local_field';
+  scope: 'union' | 'local_field' | 'global';
+  /** Seeded only when this env var is exactly 'true'. */
+  requiresEnv?: string;
 };
 
 type ClubUserSpec = {
@@ -107,6 +114,18 @@ const GLOBAL_USERS: GlobalUserSpec[] = [
     scope: 'union',
   },
   {
+    // Opt-in: the password is shared and lives in this repo, so a global
+    // account must only ever exist in the development branch. Without
+    // SEED_SUPER_ADMIN=true it is skipped entirely (an existing account is
+    // left untouched).
+    email: 'super-admin-test@sacdia.com',
+    name: 'Super',
+    lastName: 'Admin Test',
+    roleName: 'super-admin',
+    scope: 'global',
+    requiresEnv: 'SEED_SUPER_ADMIN',
+  },
+  {
     // assistant-admin anchors like admin (union first). It is an alias of
     // admin in the role guards (global-role-aliases.ts) but not in every
     // capability (users.manage_in_scope, users.update_admin_fields): this
@@ -153,6 +172,17 @@ const GLOBAL_USERS: GlobalUserSpec[] = [
     email: 'coordinator@sacdia.com',
     name: 'Coordinator',
     lastName: 'Test',
+    roleName: 'coordinator',
+    scope: 'local_field',
+  },
+  {
+    // Never give this account sections in Coordinación: with zero sections the
+    // backend answers ADMIN_USER_SCOPE_MISSING (operations-dashboard-scope
+    // service, resolveCoordinatorScope), which is how to see the panel's
+    // "no scope" states.
+    email: 'coordinator-unassigned@sacdia.com',
+    name: 'Coordinator',
+    lastName: 'Unassigned Test',
     roleName: 'coordinator',
     scope: 'local_field',
   },
@@ -395,12 +425,21 @@ async function main() {
   console.log('--- GLOBAL users (users_roles) ---\n');
 
   const globalUserIds = new Map<string, string>();
+  const seededEmails: string[] = [];
 
   for (const spec of GLOBAL_USERS) {
+    if (spec.requiresEnv && process.env[spec.requiresEnv] !== 'true') {
+      console.log(
+        `  - ${spec.email} skipped (opt-in). Enable with ${spec.requiresEnv}=true, development branch only.`,
+      );
+      continue;
+    }
+
     const roleId = await resolveRoleId(spec.roleName, 'GLOBAL');
 
     const localFieldId = spec.scope === 'local_field' ? LOCAL_FIELD_ID : null;
-    const unionId = UNION_ID; // every global user in this seed belongs to UMI
+    // Every global user belongs to UMI except the truly global scope.
+    const unionId = spec.scope === 'global' ? null : UNION_ID;
 
     const { user_id } = await upsertUserWithCredentials({
       email: spec.email,
@@ -413,6 +452,7 @@ async function main() {
     });
 
     globalUserIds.set(spec.email, user_id);
+    seededEmails.push(spec.email);
     await ensureBaseUserRole(user_id, baseUserRoleId);
 
     // Upsert users_roles (global role assignment)
@@ -434,7 +474,7 @@ async function main() {
     });
 
     console.log(
-      `  ✓ ${spec.email.padEnd(32)} → ${spec.roleName.padEnd(18)} (scope: ${spec.scope}, LF: ${localFieldId ?? '-'}, Union: ${unionId})`,
+      `  ✓ ${spec.email.padEnd(32)} → ${spec.roleName.padEnd(18)} (scope: ${spec.scope}, LF: ${localFieldId ?? '-'}, Union: ${unionId ?? '-'})`,
     );
   }
 
@@ -535,7 +575,9 @@ async function main() {
   console.log('Credentials for all test users:');
   console.log(`  Password: ${PASSWORD}\n`);
   console.log('Emails:');
-  [...GLOBAL_USERS, ...CLUB_USERS].forEach((u) => console.log(`  - ${u.email}`));
+  [...seededEmails, ...CLUB_USERS.map((u) => u.email)].forEach((email) =>
+    console.log(`  - ${email}`),
+  );
   console.log('\nTo verify in DB:');
   console.log(`  SELECT email, active, local_field_id, union_id FROM users WHERE email LIKE '%@sacdia.com' ORDER BY email;\n`);
 }

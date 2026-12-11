@@ -78,6 +78,7 @@ function setup() {
       findUnique: jest.fn(),
       findMany: jest.fn(async () => [row()]),
       count: jest.fn(async () => 1),
+      aggregate: jest.fn(),
       groupBy: jest.fn(async () => [
         { status: 'pending_validation', _count: { _all: 4 } },
         { status: 'active', _count: { _all: 6 } },
@@ -356,6 +357,39 @@ describe('ClubEnrollmentReviewService.countPending', () => {
     expect(ctx.scope.sectionsWhere).toHaveBeenCalledWith(CHANNELS);
     const where = ctx.prisma.club_enrollments.count.mock.calls[0][0].where;
     expect(JSON.stringify(where)).toContain(JSON.stringify(SECTIONS_WHERE));
+  });
+});
+
+describe('ClubEnrollmentReviewService.oldestPending', () => {
+  it('aggregates over the same where as the count and takes the earlier of submitted_at and created_at', async () => {
+    const ctx = setup();
+    ctx.prisma.club_enrollments.aggregate
+      .mockResolvedValueOnce({ _min: { submitted_at: new Date('2026-03-05') } })
+      .mockResolvedValueOnce({ _min: { created_at: new Date('2026-03-01') } });
+
+    await ctx.service.countPending(REVIEWER);
+    const oldest = await ctx.service.oldestPending(REVIEWER);
+
+    const countWhere = ctx.prisma.club_enrollments.count.mock.calls[0][0].where;
+    const [submittedCall, neverCall] =
+      ctx.prisma.club_enrollments.aggregate.mock.calls;
+    expect(submittedCall[0]).toEqual({
+      where: countWhere,
+      _min: { submitted_at: true },
+    });
+    expect(neverCall[0]).toEqual({
+      where: { AND: [countWhere, { submitted_at: null }] },
+      _min: { created_at: true },
+    });
+    expect(oldest).toEqual(new Date('2026-03-01'));
+  });
+
+  it('is null when nothing is pending', async () => {
+    const ctx = setup();
+    ctx.prisma.club_enrollments.aggregate.mockResolvedValue({
+      _min: { submitted_at: null, created_at: null },
+    });
+    await expect(ctx.service.oldestPending(REVIEWER)).resolves.toBeNull();
   });
 });
 

@@ -178,6 +178,16 @@ export class CertificationReviewService {
       : 0;
   }
 
+  /** Oldest of `countTray`: same `where`, one aggregate. */
+  async oldestTray(actor: CertificationReviewActor): Promise<Date | null> {
+    const where = await this.buildTrayWhere(actor);
+    if (!where) return null;
+    const { _min } = await this.prisma.certification_section_progress.aggregate(
+      { where, _min: { submitted_at: true } },
+    );
+    return _min.submitted_at;
+  }
+
   async getTray(
     actor: CertificationReviewActor,
     query: { status?: CertificationRequirementStatus } = {},

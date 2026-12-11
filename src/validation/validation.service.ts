@@ -178,6 +178,17 @@ export class ValidationService {
     return where ? this.prisma.users_honors.count({ where }) : 0;
   }
 
+  /** Oldest of `countPendingHonors`: same `where`, one aggregate. */
+  async oldestPendingHonors(actorId: string): Promise<Date | null> {
+    const where = await this.buildPendingHonorsWhere(actorId);
+    if (!where) return null;
+    const { _min } = await this.prisma.users_honors.aggregate({
+      where,
+      _min: { submitted_at: true },
+    });
+    return _min.submitted_at;
+  }
+
   private pendingMemberWhere(
     scope: ActorSectionScope,
     clubSectionId?: number,

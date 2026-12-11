@@ -9,6 +9,7 @@ import { ErrorCode } from '../../common/errors/error-codes';
 import { SectionRankingResponseDto } from './dto/section-ranking-response.dto';
 import { MemberRankingResponseDto } from '../member-rankings/dto/member-ranking-response.dto';
 import type { ResolvedAuthorizationProfile } from '../../common/services/authorization-context.service';
+import { AUTHORIZATION_RESOURCE_KEY } from '../../common/decorators/authorization-resource.decorator';
 
 // ---------------------------------------------------------------------------
 // Shared mock data
@@ -25,6 +26,12 @@ const mockSectionRow: SectionRankingResponseDto = {
   active_enrollment_count: 12,
   awarded_category: null,
   composite_calculated_at: '2026-04-01T00:00:00.000Z',
+  club_id: 99,
+  club_name: 'Orión',
+  club_type_id: 2,
+  local_field_id: 4,
+  local_field_name: 'Centro',
+  composition: { class_pct: 80, investiture_pct: 70, camporee_pct: null },
 };
 
 const mockMemberRow: MemberRankingResponseDto = {
@@ -353,6 +360,74 @@ describe('SectionRankingsController', () => {
       expect(result[0].rank_position).toBe(1);
       expect(result[1].rank_position).toBe(2);
       expect(result[2].rank_position).toBeNull();
+    });
+  });
+  describe('GET / — V2 filters', () => {
+    it('binds local_field_id and union_id to the caller scope', () => {
+      expect(
+        Reflect.getMetadata(
+          AUTHORIZATION_RESOURCE_KEY,
+          SectionRankingsController.prototype.list,
+        ),
+      ).toEqual({
+        type: 'active_assignment',
+        bind: [
+          {
+            kind: 'local_field',
+            source: 'query',
+            field: 'local_field_id',
+            optional: true,
+          },
+          { kind: 'union', source: 'query', field: 'union_id', optional: true },
+        ],
+      });
+    });
+
+    it('forwards the territory, type and sort filters', async () => {
+      mockService.list.mockResolvedValueOnce({
+        data: [],
+        total: 0,
+        page: 1,
+        limit: 20,
+      });
+
+      await controller.list(
+        { authorizationProfile: directorProfile },
+        YEAR_ID,
+        undefined,
+        undefined,
+        undefined,
+        4,
+        3,
+        2,
+        'progress_asc',
+      );
+
+      expect(mockService.list).toHaveBeenCalledWith(
+        expect.objectContaining({
+          localFieldId: 4,
+          unionId: 3,
+          clubTypeId: 2,
+          sort: 'progress_asc',
+        }),
+      );
+    });
+
+    it('without the new parameters nothing new reaches the service', async () => {
+      mockService.list.mockResolvedValueOnce({
+        data: [],
+        total: 0,
+        page: 1,
+        limit: 20,
+      });
+
+      await controller.list({ authorizationProfile: directorProfile }, YEAR_ID);
+
+      const [params] = mockService.list.mock.calls[0];
+      expect(params.localFieldId).toBeUndefined();
+      expect(params.unionId).toBeUndefined();
+      expect(params.clubTypeId).toBeUndefined();
+      expect(params.sort).toBeUndefined();
     });
   });
 });

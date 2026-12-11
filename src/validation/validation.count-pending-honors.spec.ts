@@ -11,6 +11,9 @@ function setup(persona: Persona) {
     users_honors: {
       findMany: jest.fn().mockResolvedValue([]),
       count: jest.fn().mockResolvedValue(5),
+      aggregate: jest
+        .fn()
+        .mockResolvedValue({ _min: { submitted_at: new Date('2026-02-01') } }),
     },
   };
   const authorizationContext = {
@@ -67,5 +70,26 @@ describe('ValidationService.countPendingHonors', () => {
     expect(count).toBe(0);
     expect(prisma.users_honors.findMany).not.toHaveBeenCalled();
     expect(prisma.users_honors.count).not.toHaveBeenCalled();
+  });
+
+  it('oldestPendingHonors aggregates over the same where as the count', async () => {
+    const { service, prisma, actorId } = setup('clubDirector');
+
+    await service.countPendingHonors(actorId);
+    const oldest = await service.oldestPendingHonors(actorId);
+
+    const countWhere = prisma.users_honors.count.mock.calls[0][0].where;
+    expect(prisma.users_honors.aggregate).toHaveBeenCalledWith({
+      where: countWhere,
+      _min: { submitted_at: true },
+    });
+    expect(oldest).toEqual(new Date('2026-02-01'));
+  });
+
+  it('oldestPendingHonors is null without querying when the actor reviews nowhere', async () => {
+    const { service, prisma, actorId } = setup('member');
+
+    await expect(service.oldestPendingHonors(actorId)).resolves.toBeNull();
+    expect(prisma.users_honors.aggregate).not.toHaveBeenCalled();
   });
 });

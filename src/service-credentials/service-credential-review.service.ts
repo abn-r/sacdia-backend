@@ -95,11 +95,26 @@ export class ServiceCredentialReviewService {
    * PENDING_REVIEW (this is `meta.counts.pending` with no search).
    */
   async countPending(actorId: string): Promise<number> {
+    return this.prisma.service_credentials.count({
+      where: await this.pendingWhere(actorId),
+    });
+  }
+
+  /** Oldest of `countPending`: same `where`, one aggregate. */
+  async oldestPending(actorId: string): Promise<Date | null> {
+    const { _min } = await this.prisma.service_credentials.aggregate({
+      where: await this.pendingWhere(actorId),
+      _min: { created_at: true },
+    });
+    return _min.created_at;
+  }
+
+  private async pendingWhere(
+    actorId: string,
+  ): Promise<Prisma.service_credentialsWhereInput> {
     const channels = await this.scope.resolveChannels(actorId);
     const base = await this.visibleWhere(actorId, channels);
-    return this.prisma.service_credentials.count({
-      where: { AND: [base, { status: 'PENDING_REVIEW' }] },
-    });
+    return { AND: [base, { status: 'PENDING_REVIEW' }] };
   }
 
   async list(actorId: string, query: ReviewServiceCredentialsQueryDto) {

@@ -20,6 +20,7 @@ describe('AnnualFoldersService.countEvaluationQueue', () => {
   const mockPrismaService = {
     annual_folders: { count: jest.fn(), findMany: jest.fn() },
     users_roles: { findFirst: jest.fn() },
+    annual_folder_section_submissions: { groupBy: jest.fn() },
   };
 
   const build = async (roleName: string | null, ids = {}) => {
@@ -81,5 +82,48 @@ describe('AnnualFoldersService.countEvaluationQueue', () => {
       code: ErrorCode.ADMIN_USER_SCOPE_MISSING,
     });
     expect(mockPrismaService.annual_folders.count).not.toHaveBeenCalled();
+  });
+
+  it('oldestEvaluationQueue groups over the same where as the count and takes the smallest latest submission', async () => {
+    await build(GlobalRole.DIRECTOR_DIA, { division: 7 });
+    mockPrismaService.annual_folders.count.mockResolvedValue(2);
+    mockPrismaService.annual_folder_section_submissions.groupBy.mockResolvedValue(
+      [
+        {
+          annual_folder_id: 'f1',
+          _max: { submitted_at: new Date('2026-05-10') },
+        },
+        {
+          annual_folder_id: 'f2',
+          _max: { submitted_at: new Date('2026-05-02') },
+        },
+      ],
+    );
+
+    await service.countEvaluationQueue('dia-1');
+    const oldest = await service.oldestEvaluationQueue('dia-1');
+
+    const countWhere =
+      mockPrismaService.annual_folders.count.mock.calls[0][0].where;
+    expect(
+      mockPrismaService.annual_folder_section_submissions.groupBy,
+    ).toHaveBeenCalledWith({
+      by: ['annual_folder_id'],
+      where: { annual_folder: countWhere },
+      _max: { submitted_at: true },
+    });
+    expect(oldest).toEqual(new Date('2026-05-02'));
+  });
+
+  it('oldestEvaluationQueue is null when no folder has a submission', async () => {
+    await build(null);
+    mockPrismaService.users_roles.findFirst.mockResolvedValue({
+      user_role_id: 'sa',
+    });
+    mockPrismaService.annual_folder_section_submissions.groupBy.mockResolvedValue(
+      [],
+    );
+
+    await expect(service.oldestEvaluationQueue('sa-1')).resolves.toBeNull();
   });
 });
