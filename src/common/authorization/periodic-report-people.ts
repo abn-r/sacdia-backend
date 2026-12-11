@@ -35,19 +35,74 @@ function overlapWhere(sectionIds: number[], range: PeriodDateRange) {
   };
 }
 
+/** One assignment of a section that overlaps a period. */
+export interface PeriodAssignmentRow {
+  user_id: string;
+  club_section_id: number | null;
+  /** DATE column, UTC midnight. */
+  start_date: Date;
+  end_date: Date | null;
+  role_name: string | null;
+}
+
+/**
+ * Every assignment of the sections that overlaps the period, active or
+ * already ended (the members rule of the periodic reports). Callers narrow it
+ * to a sub-range in memory with `assignmentOverlaps`, which applies the same
+ * date rule, so one query serves several days of the period.
+ */
+export async function findPeriodAssignments(
+  prisma: Pick<PrismaService, 'club_role_assignments'>,
+  sectionIds: number[],
+  range: PeriodDateRange,
+): Promise<PeriodAssignmentRow[]> {
+  if (sectionIds.length === 0) return [];
+  const rows = await prisma.club_role_assignments.findMany({
+    where: overlapWhere(sectionIds, range),
+    select: {
+      user_id: true,
+      club_section_id: true,
+      start_date: true,
+      end_date: true,
+      roles: { select: { role_name: true } },
+    },
+  });
+  return rows.map((row) => ({
+    user_id: row.user_id,
+    club_section_id: row.club_section_id ?? null,
+    start_date: row.start_date,
+    end_date: row.end_date ?? null,
+    // Optional chaining: test doubles of this query often omit the role.
+    role_name:
+      (row.roles as { role_name?: string } | undefined)?.role_name ?? null,
+  }));
+}
+
+/**
+ * In-memory twin of the date part of `overlapWhere` (the status part is
+ * already applied by `findPeriodAssignments`): the assignment started before
+ * the period ends and did not end before it starts.
+ */
+export function assignmentOverlaps(
+  assignment: { start_date: Date | null; end_date: Date | null },
+  range: PeriodDateRange,
+): boolean {
+  if (!assignment.start_date) return false;
+  return (
+    assignment.start_date.getTime() < range.endExclusiveDate.getTime() &&
+    (assignment.end_date === null ||
+      assignment.end_date.getTime() >= range.startDate.getTime())
+  );
+}
+
 /** Distinct user ids with an assignment in the sections that overlaps the period. */
 export async function findPeriodMemberIds(
   prisma: Pick<PrismaService, 'club_role_assignments'>,
   sectionIds: number[],
   range: PeriodDateRange,
 ): Promise<string[]> {
-  if (sectionIds.length === 0) return [];
-  const rows = await prisma.club_role_assignments.findMany({
-    where: overlapWhere(sectionIds, range),
-    select: { user_id: true },
-    distinct: ['user_id'],
-  });
-  return rows.map((row) => row.user_id);
+  const rows = await findPeriodAssignments(prisma, sectionIds, range);
+  return [...new Set(rows.map((row) => row.user_id))];
 }
 
 /**

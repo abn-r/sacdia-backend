@@ -1,4 +1,5 @@
 import { SetMetadata } from '@nestjs/common';
+import type { PermissionKey } from '../authorization/generated/permission-keys';
 
 export const AUTHORIZATION_RESOURCE_KEY = 'authorization_resource';
 
@@ -80,10 +81,13 @@ export type AuthorizationResourceMetadata = {
   instanceTypeSource?: AuthorizationResourceValueSource;
   instanceTypeField?: string;
   /**
-   * Opt-in, per route; honored for `club`, `club_section`, `club_assignment`
-   * and `monthly_report` resources only (`club`: read-only club detail; the
-   * coordinator passes when the scope covers one of the club's sections, see
-   * ClubPolicy). A GLOBAL coordinator / zone-coordinator /
+   * Opt-in, per route; honored for `club`, `club_section`, `club_assignment`,
+   * `monthly_report`, `activity` and `activity_series` resources only (`club`:
+   * read-only club detail; the coordinator passes when the scope covers one of
+   * the club's sections, see ClubPolicy; `activity` / `activity_series`:
+   * read-only activity routes, the coordinator passes when the scope covers
+   * one participating section, owner or active instance, joint included).
+   * A GLOBAL coordinator / zone-coordinator /
    * general-coordinator passes the section scope check when a coordinator
    * ROLE carries the route's required permission(s) and the canonical
    * coordinator scope (coordinator_assignments) covers the resolved section.
@@ -92,15 +96,30 @@ export type AuthorizationResourceMetadata = {
    */
   coordinatorSections?: boolean;
   /**
-   * Opt-in, per route; honored for `club` resources only (read-only club
-   * detail, section members and history). When the generic and coordinator
-   * checks refuse, a GLOBAL pastor passes if the club belongs to a district
-   * they serve (`district_investiture_pastors`) while they can authorize.
+   * Opt-in, per route; honored for `club`, `activity` and `activity_series`
+   * resources only (read-only club detail, section members and history; the
+   * activity list, detail, attendance, own RSVP read and series detail). When
+   * the generic and coordinator checks refuse, a GLOBAL pastor passes if the
+   * club (for activities: the activity's club) belongs to a district they
+   * serve (`district_investiture_pastors`) while they can authorize; the
+   * request then carries `pastorDistrictGrant = true`.
    * Never set it on routes that write or that return health or contact data.
    * Section members are allowed by product decision (read-only, the pastor
    * holds `club_roles:read`); the handler must stay a plain read.
    */
   pastorDistrict?: boolean;
+  /**
+   * Opt-in, per route; honored for `activity` resources only. When the scope
+   * check is met through TERRITORY (`canManageClub`), the actor's global
+   * grants (global roles other than the base `user` role and the coordinator
+   * roles, plus direct grants) must ALSO carry every permission listed here;
+   * otherwise only an active club assignment in a participating section lets
+   * the request in, and the denial is `ACTIVITY_TERRITORY_READ_ONLY`. Club
+   * staff (active assignment) are not affected. Used on roll-taking routes so
+   * a territorial role that keeps `attendance:manage` for other modules
+   * (camporees, QR) but is read-only on activities cannot take attendance.
+   */
+  territoryAlsoRequires?: PermissionKey[];
   /**
    * Opt-in, per route; honored for `union_camporee` only. Non-safe HTTP
    * methods require the organizing union's hierarchy (owner scope): a

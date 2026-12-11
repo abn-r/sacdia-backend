@@ -36,9 +36,13 @@ describe('ActivitiesService', () => {
     classes: {
       findMany: jest.fn(),
     },
+    enrollments: {
+      findMany: jest.fn(),
+    },
     ecclesiastical_years: {
       findFirst: jest.fn(),
       findUnique: jest.fn(),
+      findMany: jest.fn(),
     },
     activity_series: {
       create: jest.fn(),
@@ -123,6 +127,9 @@ describe('ActivitiesService', () => {
         {
           ...mockActivities[0],
           instances: [],
+          club_id: null,
+          club_name: null,
+          series: null,
           audience: 'all',
           audience_classes: [],
         },
@@ -162,6 +169,9 @@ describe('ActivitiesService', () => {
         {
           ...mockActivities[0],
           instances: [],
+          club_id: null,
+          club_name: null,
+          series: null,
           audience: 'all',
           audience_classes: [],
         },
@@ -360,6 +370,9 @@ describe('ActivitiesService', () => {
       expect(result).toEqual({
         ...rest,
         instances: [],
+        club_id: null,
+        club_name: null,
+        series: null,
         audience: 'all',
         audience_classes: [],
         attendee_profiles: [],
@@ -541,6 +554,9 @@ describe('ActivitiesService', () => {
       expect(result).toEqual({
         ...rest,
         instances: [],
+        club_id: null,
+        club_name: null,
+        series: null,
         audience: 'all',
         audience_classes: [],
       });
@@ -662,6 +678,9 @@ describe('ActivitiesService', () => {
       expect(result).toEqual({
         ...rest,
         instances: [],
+        club_id: null,
+        club_name: null,
+        series: null,
         image: undefined,
         users: undefined,
         audience: 'all',
@@ -1448,6 +1467,814 @@ describe('ActivitiesService', () => {
           }),
         }),
       );
+    });
+  });
+
+  describe('admin panel contract (B1)', () => {
+    const day = (iso: string) => new Date(`${iso}T00:00:00Z`);
+    const club = {
+      club_id: 3,
+      club_sections: [
+        { club_section_id: 7, club_type_id: 1 },
+        { club_section_id: 8, club_type_id: 2 },
+      ],
+    };
+    const ownerSection = {
+      club_section_id: 7,
+      main_club_id: 3,
+      club_types: { name: 'Conquistadores' },
+      clubs: { name: 'Club Orión' },
+    };
+    const instance = (sectionId: number) => ({
+      activity_instance_id: sectionId * 10,
+      club_section_id: sectionId,
+      club_sections: {
+        club_section_id: sectionId,
+        main_club_id: 3,
+        club_types: { name: `T${sectionId}` },
+      },
+    });
+    const activity = (over: Record<string, unknown> = {}) => ({
+      activity_id: 1,
+      name: 'Gran evento',
+      active: true,
+      audience: 'all',
+      classes: null,
+      is_joint: true,
+      attendees: ['u7a', 'u7c', 'u8a', 'x1'],
+      activity_date: day('2026-05-10'),
+      activity_time: '09:00',
+      club_section_id: 7,
+      club_sections: ownerSection,
+      activity_instances: [instance(7), instance(8)],
+      ...over,
+    });
+    /**
+     * Section 7: u7a (member), u7b (director), u7c (joins 2026-05-20, after
+     * the activity). Section 8: u8a (member), u8x (ended in March).
+     */
+    const assignmentRows = [
+      ['u7a', 7, '2026-01-01', null, 'member'],
+      ['u7b', 7, '2026-01-01', null, 'director'],
+      ['u7c', 7, '2026-05-20', null, 'member'],
+      ['u8a', 8, '2026-01-01', null, 'member'],
+      ['u8x', 8, '2026-01-01', '2026-03-31', 'member'],
+    ].map(([user, section, start, end, role]) => ({
+      user_id: user as string,
+      club_section_id: section as number,
+      start_date: day(start as string),
+      end_date: end ? day(end as string) : null,
+      roles: { role_name: role as string },
+    }));
+    /** Applies the overlap where of findPeriodAssignments to the fixture. */
+    const fakeAssignments = async (args: any) => {
+      const lt: Date = args.where.start_date.lt;
+      const gte: Date = args.where.AND[1].OR[1].end_date.gte;
+      return assignmentRows.filter(
+        (row) =>
+          args.where.club_section_id.in.includes(row.club_section_id) &&
+          row.start_date < lt &&
+          (row.end_date === null || row.end_date >= gte),
+      );
+    };
+    const classesFixture = () => {
+      mockPrismaService.classes.findMany.mockResolvedValue([
+        { class_id: 21, name: 'Amigo', asset_code: null, club_type_id: 1 },
+      ]);
+      mockPrismaService.ecclesiastical_years.findMany.mockResolvedValue([
+        {
+          year_id: 5,
+          start_date: day('2026-01-01'),
+          end_date: day('2026-12-31'),
+        },
+      ]);
+      mockPrismaService.club_sections.findMany.mockResolvedValue([
+        { club_section_id: 7, club_type_id: 1 },
+        { club_section_id: 8, club_type_id: 2 },
+      ]);
+      // u8a's class 21 is of club type 1, not section 8's type 2.
+      mockPrismaService.enrollments.findMany.mockResolvedValue([
+        {
+          user_id: 'u7a',
+          class_id: 21,
+          ecclesiastical_year_id: 5,
+          classes: { club_type_id: 1 },
+        },
+        {
+          user_id: 'u8a',
+          class_id: 21,
+          ecclesiastical_year_id: 5,
+          classes: { club_type_id: 1 },
+        },
+      ]);
+    };
+    const listQuarter = (view: Record<string, boolean>) =>
+      service.findByClub(
+        3,
+        { from: '2026-04-01', to: '2026-06-30' },
+        undefined,
+        null,
+        null,
+        view,
+      );
+
+    beforeEach(() => {
+      mockPrismaService.clubs.findUnique.mockResolvedValue(club);
+      mockPrismaService.activities.count.mockResolvedValue(1);
+      mockPrismaService.classes.findMany.mockResolvedValue([]);
+      mockPrismaService.users.findMany.mockResolvedValue([]);
+      mockPrismaService.club_role_assignments.findMany.mockImplementation(
+        fakeAssignments,
+      );
+    });
+
+    it('adds the flat club_id and club_name of the owner section', async () => {
+      mockPrismaService.activities.findUnique.mockResolvedValue(activity());
+
+      const result: any = await service.findOne(1);
+
+      expect(result.club_id).toBe(3);
+      expect(result.club_name).toBe('Club Orión');
+      // Nested objects stay as they were.
+      expect(result.club_sections).toEqual(ownerSection);
+      expect(result.instances).toEqual([
+        { section_id: 7, club_id: 3, club_type_name: 'T7' },
+        { section_id: 8, club_id: 3, club_type_name: 'T8' },
+      ]);
+      expect(result.section_attendance).toBeUndefined();
+      expect(
+        mockPrismaService.activities.findUnique.mock.calls[0][0].include
+          .club_sections.select.clubs,
+      ).toEqual({ select: { name: true } });
+    });
+
+    it('list without from/to keeps the created_at desc order and no date filter', async () => {
+      mockPrismaService.activities.findMany.mockResolvedValue([activity()]);
+
+      const result: any = await service.findByClub(3, {}, undefined, null);
+
+      const args = mockPrismaService.activities.findMany.mock.calls[0][0];
+      expect(args.orderBy).toEqual({ created_at: 'desc' });
+      expect(args.where.AND).toBeUndefined();
+      expect(result.data[0].club_id).toBe(3);
+      expect(result.data[0].section_attendance).toBeUndefined();
+      expect(
+        mockPrismaService.club_role_assignments.findMany,
+      ).not.toHaveBeenCalled();
+    });
+
+    it('list with from/to/sectionId filters by activity_date and participation, ordered by date', async () => {
+      mockPrismaService.activities.findMany.mockResolvedValue([]);
+
+      await service.findByClub(
+        3,
+        { from: '2026-04-01', to: '2026-06-30', sectionId: 8 },
+        undefined,
+        null,
+      );
+
+      const args = mockPrismaService.activities.findMany.mock.calls[0][0];
+      expect(args.where.AND).toEqual([
+        {
+          activity_date: {
+            gte: new Date('2026-04-01T00:00:00Z'),
+            lt: new Date('2026-07-01T00:00:00Z'),
+          },
+        },
+        {
+          OR: [
+            { club_section_id: 8 },
+            {
+              activity_instances: {
+                some: { club_section_id: 8, active: true },
+              },
+            },
+          ],
+        },
+      ]);
+      expect(args.orderBy).toEqual([
+        { activity_date: 'asc' },
+        { activity_time: 'asc' },
+        { activity_id: 'asc' },
+      ]);
+      expect(mockPrismaService.activities.count.mock.calls[0][0].where).toBe(
+        args.where,
+      );
+    });
+
+    it('a one-sided range bounds one end and still orders by date', async () => {
+      mockPrismaService.activities.findMany.mockResolvedValue([]);
+
+      await service.findByClub(3, { to: '2026-06-30' }, undefined, null);
+
+      const args = mockPrismaService.activities.findMany.mock.calls[0][0];
+      expect(args.where.AND).toEqual([
+        { activity_date: { lt: new Date('2026-07-01T00:00:00Z') } },
+      ]);
+      expect(args.orderBy[0]).toEqual({ activity_date: 'asc' });
+    });
+
+    it('keeps the club-section actor scoped to its own section', async () => {
+      mockPrismaService.activities.findMany.mockResolvedValue([]);
+
+      await service.findByClub(
+        3,
+        { from: '2026-04-01', to: '2026-06-30', sectionId: 8 },
+        undefined,
+        7,
+      );
+
+      const where =
+        mockPrismaService.activities.findMany.mock.calls[0][0].where;
+      expect(where.activity_instances).toEqual({
+        some: { active: true, club_section_id: 7 },
+      });
+    });
+
+    it('coordinator read (B2): only activities a covered section takes part in, section_attendance of covered sections only', async () => {
+      mockPrismaService.activities.findMany.mockResolvedValue([activity()]);
+
+      const result: any = await service.findByClub(
+        3,
+        { from: '2026-04-01', to: '2026-06-30' },
+        undefined,
+        null,
+        null,
+        { sectionAttendance: true, coveredSectionIds: [8] },
+      );
+
+      const where =
+        mockPrismaService.activities.findMany.mock.calls[0][0].where;
+      expect(where.AND).toContainEqual({
+        OR: [
+          {
+            OR: [
+              { club_section_id: 8 },
+              {
+                activity_instances: {
+                  some: { club_section_id: 8, active: true },
+                },
+              },
+            ],
+          },
+        ],
+      });
+      expect(result.data[0].section_attendance).toEqual([
+        { club_section_id: 8, present: 1, expected: 1 },
+      ]);
+    });
+
+    it('coordinator read (B2) with no covered section answers an empty page without querying activities', async () => {
+      const result = await service.findByClub(3, {}, undefined, null, null, {
+        coveredSectionIds: [],
+      });
+
+      expect(result.data).toEqual([]);
+      expect(mockPrismaService.activities.findMany).not.toHaveBeenCalled();
+    });
+
+    it('coordinator detail (B2): section_attendance of covered sections only', async () => {
+      mockPrismaService.activities.findUnique.mockResolvedValue(activity());
+
+      const result: any = await service.findOne(1, null, {
+        sectionAttendance: true,
+        coveredSectionIds: [7],
+      });
+
+      expect(
+        result.section_attendance.map((row: any) => row.club_section_id),
+      ).toEqual([7]);
+    });
+
+    it('list section_attendance: present over [from, to], expected on each date, ONE assignments query for the page', async () => {
+      mockPrismaService.activities.findMany.mockResolvedValue([
+        activity(),
+        activity({
+          activity_id: 2,
+          is_joint: false,
+          attendees: ['u7a', 'x1'],
+          activity_instances: [instance(7)],
+        }),
+        activity({
+          activity_id: 3,
+          attendees: null,
+          activity_date: day('2026-06-01'),
+        }),
+        activity({
+          activity_id: 4,
+          is_joint: false,
+          attendees: [],
+          activity_instances: [instance(7)],
+        }),
+      ]);
+      mockPrismaService.activities.count.mockResolvedValue(4);
+
+      const result: any = await listQuarter({ sectionAttendance: true });
+
+      expect(
+        result.data.map((row: any) => [
+          row.activity_id,
+          row.section_attendance,
+        ]),
+      ).toEqual([
+        // u7c joined after 05-10: member of the period (present) but not
+        // expected that day.
+        [
+          1,
+          [
+            { club_section_id: 7, present: 2, expected: 2 },
+            { club_section_id: 8, present: 1, expected: 1 },
+          ],
+        ],
+        [2, [{ club_section_id: 7, present: 2, expected: 2 }]],
+        [
+          3,
+          [
+            { club_section_id: 7, present: null, expected: 3 },
+            { club_section_id: 8, present: null, expected: 1 },
+          ],
+        ],
+        [4, [{ club_section_id: 7, present: 0, expected: 2 }]],
+      ]);
+      const calls = mockPrismaService.club_role_assignments.findMany.mock.calls;
+      expect(calls).toHaveLength(1);
+      const [args] = calls[0];
+      expect(args.where.club_section_id).toEqual({ in: [7, 8] });
+      expect(args.where.start_date).toEqual({
+        lt: new Date('2026-07-01T00:00:00Z'),
+      });
+      expect(args.where.AND).toContainEqual({
+        OR: [
+          { end_date: null },
+          { end_date: { gte: new Date('2026-04-01T00:00:00Z') } },
+        ],
+      });
+      // No classes audience on the page: no class lookups.
+      expect(mockPrismaService.enrollments.findMany).not.toHaveBeenCalled();
+      expect(
+        mockPrismaService.ecclesiastical_years.findMany,
+      ).not.toHaveBeenCalled();
+    });
+
+    it('list with classes audiences still uses a fixed number of queries', async () => {
+      classesFixture();
+      mockPrismaService.activities.findMany.mockResolvedValue([
+        activity({ audience: 'classes', classes: [21] }),
+        activity({ activity_id: 2, audience: 'classes', classes: [21] }),
+        activity({ activity_id: 3, audience: 'board' }),
+      ]);
+
+      await listQuarter({ sectionAttendance: true });
+
+      expect(
+        mockPrismaService.club_role_assignments.findMany,
+      ).toHaveBeenCalledTimes(1);
+      expect(
+        mockPrismaService.ecclesiastical_years.findMany,
+      ).toHaveBeenCalledTimes(1);
+      expect(mockPrismaService.club_sections.findMany).toHaveBeenCalledTimes(1);
+      expect(mockPrismaService.enrollments.findMany).toHaveBeenCalledTimes(1);
+      expect(
+        mockPrismaService.enrollments.findMany.mock.calls[0][0].where,
+      ).toEqual({
+        user_id: { in: ['u7a', 'u7b', 'u7c', 'u8a'] },
+        active: true,
+        record_kind: 'OPERATIONAL',
+        ecclesiastical_year_id: { in: [5] },
+        classes: { club_type_id: { in: [1, 2] } },
+      });
+    });
+
+    it.each([
+      ['all', {}, [2, 1]],
+      ['board', { audience: 'board' }, [1, 0]],
+      // Section 7: u7a (class 21) + u7b (board). Section 8: u8a's class 21
+      // is of another club type.
+      ['classes', { audience: 'classes', classes: [21] }, [2, 0]],
+      [
+        'non-joint',
+        { is_joint: false, activity_instances: [instance(7)] },
+        [2],
+      ],
+    ])(
+      'list and detail give the same expected (%s)',
+      async (_label, over, expected) => {
+        classesFixture();
+        mockPrismaService.activities.findMany.mockResolvedValue([
+          activity(over),
+        ]);
+        mockPrismaService.activities.findUnique.mockResolvedValue(
+          activity(over),
+        );
+
+        // A one-month list range against the detail's whole quarter.
+        const list: any = await service.findByClub(
+          3,
+          { from: '2026-05-01', to: '2026-05-31' },
+          undefined,
+          null,
+          null,
+          { sectionAttendance: true },
+        );
+        const detail: any = await service.findOne(1, null, {
+          sectionAttendance: true,
+        });
+
+        const fromList = list.data[0].section_attendance.map(
+          (entry: any) => entry.expected,
+        );
+        const fromDetail = detail.section_attendance.map(
+          (entry: any) => entry.expected,
+        );
+        expect(fromList).toEqual(expected);
+        expect(fromDetail).toEqual(fromList);
+      },
+    );
+
+    it('detail: present narrows with the calendar quarter, one assignments query', async () => {
+      mockPrismaService.activities.findUnique.mockResolvedValue(activity());
+
+      const result: any = await service.findOne(1, null, {
+        sectionAttendance: true,
+      });
+
+      expect(result.section_attendance).toEqual([
+        { club_section_id: 7, present: 2, expected: 2 },
+        { club_section_id: 8, present: 1, expected: 1 },
+      ]);
+      const calls = mockPrismaService.club_role_assignments.findMany.mock.calls;
+      expect(calls).toHaveLength(1);
+      expect(calls[0][0].where.start_date).toEqual({
+        lt: new Date('2026-07-01T00:00:00Z'),
+      });
+      expect(calls[0][0].where.AND).toContainEqual({
+        OR: [
+          { end_date: null },
+          { end_date: { gte: new Date('2026-04-01T00:00:00Z') } },
+        ],
+      });
+      expect(mockPrismaService.enrollments.findMany).not.toHaveBeenCalled();
+    });
+
+    it('detail without activity_date returns an empty section_attendance', async () => {
+      mockPrismaService.activities.findUnique.mockResolvedValue(
+        activity({ activity_date: null }),
+      );
+
+      const result: any = await service.findOne(1, null, {
+        sectionAttendance: true,
+      });
+
+      expect(result.section_attendance).toEqual([]);
+    });
+
+    it('a linked device never gets section_attendance (list and detail)', async () => {
+      mockPrismaService.activities.findMany.mockResolvedValue([activity()]);
+      mockPrismaService.activities.findUnique.mockResolvedValue(activity());
+
+      const list: any = await listQuarter({
+        sectionAttendance: true,
+        withoutMemberLists: true,
+      });
+      const detail: any = await service.findOne(1, null, {
+        sectionAttendance: true,
+        withoutMemberLists: true,
+      });
+
+      expect(list.data[0].attendees).toBeUndefined();
+      expect(list.data[0].section_attendance).toBeUndefined();
+      expect(detail.attendees).toBeUndefined();
+      expect(detail.section_attendance).toBeUndefined();
+      expect(
+        mockPrismaService.club_role_assignments.findMany,
+      ).not.toHaveBeenCalled();
+    });
+
+    it('roster: keeps the five fields, dedupe and order, and adds each member sections', async () => {
+      mockPrismaService.activities.findUnique.mockResolvedValue({
+        activity_id: 1,
+        platform: 0,
+        club_section_id: 7,
+        attendees: ['u-both'],
+        rsvp: null,
+        activity_instances: [{ club_section_id: 7 }, { club_section_id: 8 }],
+      });
+      mockPrismaService.ecclesiastical_years.findFirst.mockResolvedValue({
+        year_id: 9,
+      });
+      const person = (id: string, name: string) => ({
+        user_id: id,
+        name,
+        paternal_last_name: 'Paz',
+        maternal_last_name: null,
+        user_image: null,
+      });
+      // Newest assignment first (orderBy start_date desc): u-both's section 8
+      // assignment wins the dedupe.
+      mockPrismaService.club_role_assignments.findMany.mockResolvedValue([
+        {
+          user_id: 'u-both',
+          club_section_id: 8,
+          roles: { role_name: 'counselor' },
+          club_sections: { club_type_id: 2 },
+          users: person('u-both', 'Beto'),
+        },
+        {
+          user_id: 'u-one',
+          club_section_id: 7,
+          roles: { role_name: 'member' },
+          club_sections: { club_type_id: 1 },
+          users: person('u-one', 'Ana'),
+        },
+        {
+          user_id: 'u-both',
+          club_section_id: 7,
+          roles: { role_name: 'member' },
+          club_sections: { club_type_id: 1 },
+          users: person('u-both', 'Beto'),
+        },
+      ]);
+      mockPrismaService.enrollments.findMany.mockResolvedValue([
+        { user_id: 'u-one', classes: { name: 'Amigo', club_type_id: 1 } },
+        { user_id: 'u-one', classes: { name: 'Viejo', club_type_id: 1 } },
+        { user_id: 'u-both', classes: { name: 'Guía', club_type_id: 1 } },
+      ]);
+
+      const result = await service.getAttendanceRoster(1);
+
+      expect(result.members).toEqual([
+        {
+          user_id: 'u-one',
+          name: 'Ana Paz',
+          user_image: null,
+          rsvp: null,
+          confirmed: false,
+          club_section_id: 7,
+          club_section_ids: [7],
+          sections: [
+            { club_section_id: 7, role_name: 'member', class_name: 'Amigo' },
+          ],
+        },
+        {
+          user_id: 'u-both',
+          name: 'Beto Paz',
+          user_image: null,
+          rsvp: null,
+          confirmed: true,
+          club_section_id: 8,
+          club_section_ids: [7, 8],
+          sections: [
+            { club_section_id: 7, role_name: 'member', class_name: 'Guía' },
+            { club_section_id: 8, role_name: 'counselor', class_name: null },
+          ],
+        },
+      ]);
+      // One class query for the whole roster, current year.
+      expect(mockPrismaService.enrollments.findMany).toHaveBeenCalledTimes(1);
+      expect(
+        mockPrismaService.enrollments.findMany.mock.calls[0][0].where,
+      ).toEqual({
+        user_id: { in: ['u-both', 'u-one'] },
+        active: true,
+        record_kind: 'OPERATIONAL',
+        ecclesiastical_year_id: 9,
+        classes: { club_type_id: { in: [2, 1] } },
+      });
+    });
+
+    it('series lists every session in date order, cancelled ones included', async () => {
+      mockPrismaService.activity_series.findUnique.mockResolvedValue({
+        activity_series_id: 4,
+        club_id: 3,
+        ecclesiastical_year_id: 9,
+        name: 'Reunión',
+        description: null,
+        club_type_id: 1,
+        club_section_id: 7,
+        is_joint: false,
+        activity_time: '10:00',
+        duration_days: 0,
+        activity_place: 'Iglesia',
+        platform: 0,
+        activity_type_id: 1,
+        first_date: new Date('2026-03-01T00:00:00Z'),
+        kind: 'weekly',
+        interval_days: null,
+        weekdays: [7],
+        until_date: new Date('2026-03-15T00:00:00Z'),
+        active: true,
+        activity_series_sections: [{ club_section_id: 7 }],
+      });
+      mockPrismaService.activities.findMany.mockResolvedValue([
+        {
+          activity_id: 11,
+          active: true,
+          activity_date: new Date('2026-03-01T00:00:00Z'),
+          activity_time: '10:00',
+        },
+        {
+          activity_id: 12,
+          active: false,
+          activity_date: new Date('2026-03-08T00:00:00Z'),
+          activity_time: '10:30',
+        },
+      ]);
+
+      const result = await service.findActivitySeries(
+        4,
+        new Date('2026-03-05T18:00:00Z'),
+      );
+
+      expect(result.sessions).toEqual([
+        {
+          activity_id: 11,
+          activity_date: '2026-03-01',
+          activity_time: '10:00',
+          active: true,
+        },
+        {
+          activity_id: 12,
+          activity_date: '2026-03-08',
+          activity_time: '10:30',
+          active: false,
+        },
+      ]);
+      expect(result.counts).toEqual({
+        total: 2,
+        active: 1,
+        upcoming: 0,
+        past: 1,
+      });
+      expect(
+        mockPrismaService.activities.findMany.mock.calls[0][0].orderBy,
+      ).toEqual([{ activity_date: 'asc' }, { activity_id: 'asc' }]);
+    });
+
+    describe('B3: series and section_members', () => {
+      const seriesRow = {
+        activity_series_id: 4,
+        kind: 'weekly',
+        interval_days: null,
+        weekdays: [7],
+        until_date: day('2026-06-28'),
+      };
+      const expectedSeries = {
+        activity_series_id: 4,
+        kind: 'weekly',
+        interval_days: null,
+        weekdays: [7],
+        until_date: '2026-06-28',
+      };
+      const clubWithStates = {
+        club_id: 3,
+        club_sections: [
+          { club_section_id: 7, club_type_id: 1, active: true },
+          { club_section_id: 8, club_type_id: 2, active: true },
+          { club_section_id: 9, club_type_id: 3, active: false },
+          { club_section_id: 10, club_type_id: 4, active: true },
+        ],
+      };
+      /** The section_members query: the one bounded to a single day. */
+      const todayCalls = () =>
+        mockPrismaService.club_role_assignments.findMany.mock.calls.filter(
+          ([args]: any[]) =>
+            args.where.start_date.lt.getTime() -
+              args.where.AND[1].OR[1].end_date.gte.getTime() ===
+            24 * 60 * 60 * 1000,
+        );
+
+      beforeEach(() => {
+        mockPrismaService.clubs.findUnique.mockResolvedValue(clubWithStates);
+        jest.useFakeTimers({
+          now: new Date('2026-05-15T18:00:00Z'),
+          doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'],
+        });
+      });
+
+      afterEach(() => {
+        jest.useRealTimers();
+      });
+
+      it('series: the recurrence on list and detail, null for a one-off activity', async () => {
+        mockPrismaService.activities.findMany.mockResolvedValue([
+          activity({ activity_series_id: 4, activity_series: seriesRow }),
+          activity({
+            activity_id: 2,
+            activity_series_id: null,
+            activity_series: null,
+          }),
+        ]);
+        mockPrismaService.activities.findUnique.mockResolvedValue(
+          activity({ activity_series_id: 4, activity_series: seriesRow }),
+        );
+
+        const list: any = await service.findByClub(3, {}, undefined, null);
+        const detail: any = await service.findOne(1);
+
+        expect(list.data.map((row: any) => row.series)).toEqual([
+          expectedSeries,
+          null,
+        ]);
+        // The flat id stays; the raw relation is not echoed.
+        expect(list.data[0].activity_series_id).toBe(4);
+        expect(list.data[0].activity_series).toBeUndefined();
+        expect(detail.series).toEqual(expectedSeries);
+        expect(
+          mockPrismaService.activities.findMany.mock.calls[0][0].include
+            .activity_series,
+        ).toEqual({
+          select: {
+            activity_series_id: true,
+            kind: true,
+            interval_days: true,
+            weekdays: true,
+            until_date: true,
+          },
+        });
+      });
+
+      it('section_members: every active section, people covering today, zeros listed, one query', async () => {
+        mockPrismaService.activities.findMany.mockResolvedValue([activity()]);
+
+        const result: any = await listQuarter({ sectionAttendance: true });
+
+        // 2026-05-15: u7c only joins on 05-20; u8x ended in March; 9 is inactive.
+        expect(result.section_members).toEqual([
+          { club_section_id: 7, members: 2 },
+          { club_section_id: 8, members: 1 },
+          { club_section_id: 10, members: 0 },
+        ]);
+        const calls = todayCalls();
+        expect(calls).toHaveLength(1);
+        expect(calls[0][0].where.club_section_id).toEqual({ in: [7, 8, 10] });
+        expect(calls[0][0].where.start_date).toEqual({
+          lt: day('2026-05-16'),
+        });
+        expect(Object.keys(result)).toEqual([
+          'data',
+          'meta',
+          'section_members',
+        ]);
+      });
+
+      it('section_members: a coordinator gets only the covered sections', async () => {
+        mockPrismaService.activities.findMany.mockResolvedValue([activity()]);
+
+        const result: any = await listQuarter({
+          sectionAttendance: true,
+          coveredSectionIds: [8, 9],
+        } as any);
+
+        expect(result.section_members).toEqual([
+          { club_section_id: 8, members: 1 },
+        ]);
+      });
+
+      it('section_members: a coordinator covering nothing gets an empty list', async () => {
+        const result: any = await listQuarter({
+          sectionAttendance: true,
+          coveredSectionIds: [],
+        } as any);
+
+        expect(result.data).toEqual([]);
+        expect(result.section_members).toEqual([]);
+      });
+
+      it('section_members: a club-section actor gets only its own section', async () => {
+        mockPrismaService.activities.findMany.mockResolvedValue([]);
+        mockPrismaService.ecclesiastical_years.findFirst.mockResolvedValue(
+          null,
+        );
+
+        const result: any = await service.findByClub(
+          3,
+          { from: '2026-04-01', to: '2026-06-30' },
+          undefined,
+          7,
+          'u7a',
+          { sectionAttendance: true },
+        );
+
+        expect(result.section_members).toEqual([
+          { club_section_id: 7, members: 2 },
+        ]);
+      });
+
+      it('section_members is absent without the include and for a linked device', async () => {
+        mockPrismaService.activities.findMany.mockResolvedValue([activity()]);
+
+        const plain: any = await listQuarter({});
+        const device: any = await listQuarter({
+          sectionAttendance: true,
+          withoutMemberLists: true,
+        });
+
+        expect(plain).not.toHaveProperty('section_members');
+        expect(device).not.toHaveProperty('section_members');
+        expect(
+          mockPrismaService.club_role_assignments.findMany,
+        ).not.toHaveBeenCalled();
+      });
     });
   });
 });

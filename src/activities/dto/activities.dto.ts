@@ -432,4 +432,30 @@ export class ActivityFiltersDto {
   @Type(() => Number)
   @IsInt()
   seriesId?: number;
+
+  @ApiPropertyOptional({
+    description:
+      'Primera activity_date incluida (YYYY-MM-DD). Con from o to el orden pasa a activity_date, activity_time, activity_id ascendente.',
+    example: '2026-04-01',
+  })
+  @IsOptional()
+  @Matches(/^\d{4}-\d{2}-\d{2}$/)
+  from?: string;
+
+  @ApiPropertyOptional({
+    description: 'Última activity_date incluida (YYYY-MM-DD)',
+    example: '2026-06-30',
+  })
+  @IsOptional()
+  @Matches(/^\d{4}-\d{2}-\d{2}$/)
+  to?: string;
+
+  @ApiPropertyOptional({
+    description:
+      'Solo actividades en las que participa la sección (dueña o instancia activa)',
+  })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  sectionId?: number;
 }
