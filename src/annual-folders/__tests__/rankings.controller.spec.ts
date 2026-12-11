@@ -1,7 +1,14 @@
+import { GUARDS_METADATA } from '@nestjs/common/constants';
 import { Test, TestingModule } from '@nestjs/testing';
 import { RankingsController } from '../rankings.controller';
 import { RankingsService } from '../rankings.service';
-import { JwtAuthGuard, PermissionsGuard } from '../../common/guards';
+import {
+  GlobalRolesGuard,
+  JwtAuthGuard,
+  PermissionsGuard,
+} from '../../common/guards';
+import { GLOBAL_ROLES_KEY } from '../../common/decorators/global-roles.decorator';
+import { PERMISSIONS_KEY } from '../../common/decorators/permissions.decorator';
 import {
   AuthorizationContextService,
   type ResolvedAuthorizationProfile,
@@ -67,6 +74,8 @@ describe('RankingsController', () => {
       .overrideGuard(JwtAuthGuard)
       .useValue({ canActivate: jest.fn().mockReturnValue(true) })
       .overrideGuard(PermissionsGuard)
+      .useValue({ canActivate: jest.fn().mockReturnValue(true) })
+      .overrideGuard(GlobalRolesGuard)
       .useValue({ canActivate: jest.fn().mockReturnValue(true) })
       .compile();
 
@@ -288,6 +297,26 @@ describe('RankingsController', () => {
       await expect(controller.getBreakdown('missing-uuid', 99)).rejects.toThrow(
         'enrollment not found',
       );
+    });
+  });
+
+  describe('POST recalculate', () => {
+    const handler = RankingsController.prototype.recalculate;
+
+    it('is gated to admin and super-admin global roles (H4)', () => {
+      expect(Reflect.getMetadata(GLOBAL_ROLES_KEY, handler)).toEqual([
+        'admin',
+        'super-admin',
+      ]);
+      expect(Reflect.getMetadata(GUARDS_METADATA, handler)).toContain(
+        GlobalRolesGuard,
+      );
+    });
+
+    it('keeps the rankings:recalculate permission', () => {
+      expect(
+        JSON.stringify(Reflect.getMetadata(PERMISSIONS_KEY, handler)),
+      ).toContain('rankings:recalculate');
     });
   });
 });

@@ -194,6 +194,9 @@ describe('Section Rankings E2E (/api/v1/section-rankings)', () => {
 
     jest.spyOn(prisma.sectionRanking, 'findMany').mockResolvedValue([]);
     jest.spyOn(prisma.sectionRanking, 'count').mockResolvedValue(0);
+    jest
+      .spyOn(prisma.sectionRanking, 'aggregate')
+      .mockResolvedValue({ _avg: { composite_score_pct: null } });
 
     const response = await request(app.getHttpServer())
       .get('/api/v1/section-rankings')

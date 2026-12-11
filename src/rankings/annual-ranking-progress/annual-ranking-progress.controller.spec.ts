@@ -4,6 +4,7 @@ import { AnnualRankingProgressService } from './annual-ranking-progress.service'
 import { JwtAuthGuard, PermissionsGuard } from '../../common/guards';
 import type { AnnualRankingProgressResponseDto } from './dto/annual-ranking-progress-response.dto';
 import type { ResolvedAuthorizationProfile } from '../../common/services/authorization-context.service';
+import { AUTHORIZATION_RESOURCE_KEY } from '../../common/decorators/authorization-resource.decorator';
 
 const SECTION_ID = 2;
 const YEAR_ID = 1;
@@ -15,6 +16,14 @@ const progressResponse: AnnualRankingProgressResponseDto = {
   club_type: {
     club_type_id: 1,
     name: 'Aventureros',
+  },
+  territory: {
+    local_field_id: 4,
+    local_field_name: 'Centro Veracruz',
+    union_id: 2,
+    union_name: 'Unión Mexicana del Sur',
+    division_id: 9,
+    division_name: 'Interamericana',
   },
   year: {
     ecclesiastical_year_id: YEAR_ID,
@@ -119,5 +128,22 @@ describe('AnnualRankingProgressController', () => {
       YEAR_ID,
       authorizationProfile,
     );
+  });
+  it('keeps the club_section_membership bind that admits union and division leadership (H3)', () => {
+    expect(
+      Reflect.getMetadata(
+        AUTHORIZATION_RESOURCE_KEY,
+        AnnualRankingProgressController.prototype.getProgress,
+      ),
+    ).toEqual({
+      type: 'active_assignment',
+      bind: [
+        {
+          kind: 'club_section_membership',
+          source: 'param',
+          field: 'sectionId',
+        },
+      ],
+    });
   });
 });

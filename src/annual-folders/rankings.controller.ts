@@ -25,9 +25,14 @@ import {
 import { RankingsService } from './rankings.service';
 import {
   AuthorizationResource,
+  GlobalRoles,
   RequirePermissions,
 } from '../common/decorators';
-import { JwtAuthGuard, PermissionsGuard } from '../common/guards';
+import {
+  GlobalRolesGuard,
+  JwtAuthGuard,
+  PermissionsGuard,
+} from '../common/guards';
 import {
   AuthorizationContextService,
   type ResolvedAuthorizationProfile,
@@ -300,6 +305,11 @@ export class RankingsController {
   @Post('recalculate')
   @HttpCode(HttpStatus.ACCEPTED)
   @RequirePermissions('rankings:recalculate')
+  // Seeds also grant the permission to field, union and division roles; the
+  // role gate keeps the system-wide run to administration (ADMIN admits
+  // assistant-admin through its alias).
+  @UseGuards(GlobalRolesGuard)
+  @GlobalRoles(GlobalRole.ADMIN, GlobalRole.SUPER_ADMIN)
   // Rate limit: 1 call per 5 minutes — this endpoint enqueues a full system-wide
   // DB transaction; even a single extra concurrent run can DoS the DB.
   @Throttle(namedThrottle({ ttl: 300_000, limit: 1 }))
@@ -336,7 +346,8 @@ export class RankingsController {
   @ApiResponse({ status: 401, description: 'Missing or invalid JWT' })
   @ApiResponse({
     status: 403,
-    description: 'Insufficient permissions (rankings:recalculate required)',
+    description:
+      'Insufficient permissions (rankings:recalculate and an admin, assistant-admin or super-admin global role required)',
   })
   @ApiResponse({ status: 404, description: 'Year not found or no active year' })
   @ApiResponse({

@@ -47,25 +47,37 @@ export class AnnualRankingConfigController {
   @ApiOperation({
     summary: 'List annual ranking point budgets',
     description:
-      'Returns union or local-field annual ranking configurations and component point budgets, optionally filtered by scope.',
+      "Returns union or local-field annual ranking configurations and component point budgets, optionally filtered by scope. Trimmed to the caller's territory.",
   })
   @ApiQuery({ name: 'union_id', required: false, type: Number })
   @ApiQuery({ name: 'local_field_id', required: false, type: Number })
   @ApiQuery({ name: 'year_id', required: false, type: Number })
   @ApiQuery({ name: 'club_type_id', required: false, type: Number })
-  @ApiResponse({ status: 200, description: 'Annual ranking configs' })
+  @ApiResponse({
+    status: 200,
+    description:
+      "Annual ranking configs inside the caller's territory (plus the union config a local field inherits); empty without a territorial role",
+  })
+  @ApiResponse({
+    status: 403,
+    description: 'ADMIN_USER_SCOPE_MISSING: territorial role without territory',
+  })
   async list(
+    @Req() req: any,
     @Query('union_id') unionId?: number | string,
     @Query('local_field_id') localFieldId?: number | string,
     @Query('year_id') yearId?: number | string,
     @Query('club_type_id') clubTypeId?: number | string,
   ) {
-    const data = await this.service.list({
-      unionId: optionalInt(unionId),
-      localFieldId: optionalInt(localFieldId),
-      ecclesiasticalYearId: optionalInt(yearId),
-      clubTypeId: optionalInt(clubTypeId),
-    });
+    const data = await this.service.list(
+      {
+        unionId: optionalInt(unionId),
+        localFieldId: optionalInt(localFieldId),
+        ecclesiasticalYearId: optionalInt(yearId),
+        clubTypeId: optionalInt(clubTypeId),
+      },
+      req?.authorizationProfile,
+    );
 
     return { status: 'success' as const, data, total: data.length };
   }

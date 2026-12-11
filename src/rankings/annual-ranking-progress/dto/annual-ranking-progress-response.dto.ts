@@ -33,6 +33,15 @@ export interface AnnualRankingProgressPendingItemDto {
   action_label: string;
 }
 
+export interface AnnualRankingProgressTerritoryDto {
+  local_field_id: number;
+  local_field_name: string | null;
+  union_id: number | null;
+  union_name: string | null;
+  division_id: number | null;
+  division_name: string | null;
+}
+
 export interface AnnualRankingProgressResponseDto {
   section_id: number;
   club_id: number;
@@ -41,6 +50,7 @@ export interface AnnualRankingProgressResponseDto {
     club_type_id: number;
     name: string | null;
   };
+  territory: AnnualRankingProgressTerritoryDto;
   year: {
     ecclesiastical_year_id: number;
   };

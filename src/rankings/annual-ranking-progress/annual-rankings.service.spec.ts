@@ -1,5 +1,9 @@
 import { Test } from '@nestjs/testing';
-import { AnnualRankingsService } from './annual-rankings.service';
+import {
+  AnnualRankingsService,
+  leaderboardRowsWhere,
+  progressPopulationWhere,
+} from './annual-rankings.service';
 import { PrismaService } from '../../prisma/prisma.service';
 import { AnnualRankingConfigService } from './annual-ranking-config.service';
 import { RankingTierCalculatorService } from './services/ranking-tier-calculator.service';
@@ -121,6 +125,7 @@ describe('AnnualRankingsService', () => {
           start_date: new Date('2026-01-01T00:00:00Z'),
         }),
       },
+      club_sections: { findMany: jest.fn().mockResolvedValue([]) },
       club_annual_rankings: {
         findMany: jest.fn().mockResolvedValue([
           makeRankingRow({
@@ -419,6 +424,127 @@ describe('AnnualRankingsService', () => {
           ecclesiastical_year_id: YEAR_ID,
           award_category_id: '00000000-0000-0000-0000-000000000000',
         }),
+      }),
+    );
+  });
+});
+
+describe('AnnualRankingsService without_evaluated_folder', () => {
+  const populationSection = (
+    sectionId: number,
+    clubName: string,
+    enrollment: { id: string; status: string | null } | null,
+  ) => ({
+    club_section_id: sectionId,
+    clubs: { club_id: sectionId + 100, name: clubName },
+    club_enrollments: enrollment
+      ? [
+          {
+            club_enrollment_id: enrollment.id,
+            annual_folder:
+              enrollment.status !== null ? { status: enrollment.status } : null,
+          },
+        ]
+      : [],
+  });
+
+  let prisma: any;
+  let service: AnnualRankingsService;
+
+  beforeEach(() => {
+    prisma = {
+      ranking_tiers: { findMany: jest.fn().mockResolvedValue(tierRows) },
+      ecclesiastical_years: {
+        findUnique: jest.fn().mockResolvedValue({ start_date: null }),
+      },
+      club_annual_rankings: {
+        findMany: jest.fn().mockResolvedValue([
+          makeRankingRow({
+            enrollmentId: 'enrollment-evaluated',
+            clubId: 11,
+            clubName: 'Club Evaluado',
+            folder: 0,
+            finance: 0,
+            camporee: 0,
+          }),
+        ]),
+      },
+      club_sections: {
+        findMany: jest.fn().mockResolvedValue([
+          populationSection(1, 'Orión', {
+            id: 'enrollment-open',
+            status: 'open',
+          }),
+          populationSection(2, 'Club Evaluado', {
+            id: 'enrollment-evaluated',
+            status: 'evaluated',
+          }),
+          populationSection(3, 'Águilas', null),
+        ]),
+      },
+    };
+    service = new AnnualRankingsService(
+      prisma,
+      { getByScope: jest.fn().mockResolvedValue(configRow) } as any,
+      new RankingTierCalculatorService(),
+      {
+        computePoints: jest
+          .fn()
+          .mockResolvedValue({ axes: [], components: [], currentPoints: 0 }),
+        calendarYearFromStartDate: jest.fn().mockReturnValue(2026),
+        percentage: jest.fn().mockReturnValue(0),
+      } as any,
+    );
+  });
+
+  it('lists the field sections without an evaluated folder, by club name', async () => {
+    const result = await service.getLeaderboard({
+      localFieldId: LOCAL_FIELD_ID,
+      yearId: YEAR_ID,
+      clubTypeId: CLUB_TYPE_ID,
+    });
+
+    expect(result.without_evaluated_folder).toEqual([
+      {
+        club_id: 103,
+        club_name: 'Águilas',
+        club_section_id: 3,
+        club_enrollment_id: null,
+        folder_status: null,
+      },
+      {
+        club_id: 101,
+        club_name: 'Orión',
+        club_section_id: 1,
+        club_enrollment_id: 'enrollment-open',
+        folder_status: 'open',
+      },
+    ]);
+    expect(result.total).toBe(1);
+  });
+
+  it('reads the population with the shared builder, for the same field and type', async () => {
+    await service.getLeaderboard({
+      localFieldId: LOCAL_FIELD_ID,
+      yearId: YEAR_ID,
+      clubTypeId: CLUB_TYPE_ID,
+    });
+
+    const call = prisma.club_sections.findMany.mock.calls[0][0];
+    expect(call.where).toEqual(
+      progressPopulationWhere({
+        localFieldIds: [LOCAL_FIELD_ID],
+        clubTypeId: CLUB_TYPE_ID,
+      }),
+    );
+    expect(call.select.club_enrollments.where).toEqual({
+      ecclesiastical_year_id: YEAR_ID,
+    });
+    expect(prisma.club_annual_rankings.findMany.mock.calls[0][0].where).toEqual(
+      leaderboardRowsWhere({
+        yearId: YEAR_ID,
+        clubTypeId: CLUB_TYPE_ID,
+        localFieldIds: [LOCAL_FIELD_ID],
       }),
     );
   });

@@ -23,7 +23,15 @@ const sectionRow = {
     club_id: CLUB_ID,
     name: 'Halcones',
     local_field_id: LOCAL_FIELD_ID,
-    local_fields: { union_id: 2 },
+    local_fields: {
+      name: 'Centro Veracruz',
+      union_id: 2,
+      unions: {
+        name: 'Unión Mexicana del Sur',
+        division_id: 9,
+        divisions: { name: 'Interamericana' },
+      },
+    },
   },
 };
 
@@ -600,6 +608,96 @@ describe('AnnualRankingProgressService', () => {
           adminProfile('super-admin', {}),
         ),
       ).resolves.toMatchObject({ section_id: SECTION_ID });
+    });
+  });
+  it('returns the territory of the section club', async () => {
+    const result = await service.getSectionProgress(
+      SECTION_ID,
+      YEAR_ID,
+      makeProfile(),
+    );
+
+    expect(result.territory).toEqual({
+      local_field_id: LOCAL_FIELD_ID,
+      local_field_name: 'Centro Veracruz',
+      union_id: 2,
+      union_name: 'Unión Mexicana del Sur',
+      division_id: 9,
+      division_name: 'Interamericana',
+    });
+  });
+
+  describe('union and division leadership (H3)', () => {
+    const leaderProfile = (
+      role: string,
+      global: Record<string, unknown>,
+      globalPermissions: string[] = ['rankings:read'],
+    ): ResolvedAuthorizationProfile => {
+      const profile = makeProfile({
+        clubId: 999,
+        sectionId: 999,
+        localFieldId: 999,
+        permissions: [],
+      });
+      profile.authorization.grants.global_roles = [
+        { role_name: role, permissions: globalPermissions } as any,
+      ];
+      profile.authorization.effective.permissions = globalPermissions;
+      profile.authorization.effective.scope.global = global;
+      return profile;
+    };
+
+    it('lets a union director read a club of its union', async () => {
+      await expect(
+        service.getSectionProgress(
+          SECTION_ID,
+          YEAR_ID,
+          leaderProfile('director-union', { union: { id: 2 } }),
+        ),
+      ).resolves.toMatchObject({ section_id: SECTION_ID });
+    });
+
+    it('denies a union director a club of another union', async () => {
+      await expect(
+        service.getSectionProgress(
+          SECTION_ID,
+          YEAR_ID,
+          leaderProfile('director-union', { union: { id: 3 } }),
+        ),
+      ).rejects.toBeInstanceOf(AppForbiddenException);
+    });
+
+    it('lets a division director read a club of its division', async () => {
+      await expect(
+        service.getSectionProgress(
+          SECTION_ID,
+          YEAR_ID,
+          leaderProfile('director-dia', { division: { id: 9 } }),
+        ),
+      ).resolves.toMatchObject({ section_id: SECTION_ID });
+    });
+
+    it('denies a division director a club of another division', async () => {
+      await expect(
+        service.getSectionProgress(
+          SECTION_ID,
+          YEAR_ID,
+          leaderProfile('assistant-dia', { division: { id: 10 } }),
+        ),
+      ).rejects.toBeInstanceOf(AppForbiddenException);
+    });
+
+    it('denies a union director without a global rankings:read', async () => {
+      const profile = leaderProfile('director-union', { union: { id: 2 } }, [
+        'section_rankings:read_union',
+      ]);
+      // A club-scoped rankings:read does not open the territory branch.
+      profile.authorization.grants.club_assignments[0].permissions = [
+        'rankings:read',
+      ];
+      await expect(
+        service.getSectionProgress(SECTION_ID, YEAR_ID, profile),
+      ).rejects.toBeInstanceOf(AppForbiddenException);
     });
   });
 });

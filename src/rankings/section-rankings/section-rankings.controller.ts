@@ -4,6 +4,7 @@ import {
   Param,
   Query,
   UseGuards,
+  ParseEnumPipe,
   ParseIntPipe,
   Req,
   Logger,
@@ -16,13 +17,17 @@ import {
   ApiResponse,
   ApiTags,
 } from '@nestjs/swagger';
-import { SectionRankingsService } from './section-rankings.service';
+import {
+  SECTION_RANKING_SORTS,
+  SectionRankingsService,
+  type SectionRankingSort,
+} from './section-rankings.service';
 import {
   AuthorizationResource,
   RequirePermissions,
 } from '../../common/decorators';
 import { JwtAuthGuard, PermissionsGuard } from '../../common/guards';
-import { SectionRankingResponseDto } from './dto/section-ranking-response.dto';
+import { SectionRankingListResponseDto } from './dto/section-ranking-response.dto';
 import { MemberRankingResponseDto } from '../member-rankings/dto/member-ranking-response.dto';
 
 @ApiTags('Section Rankings')
@@ -101,6 +106,18 @@ export class SectionRankingsController {
   }
 
   @Get()
+  @AuthorizationResource({
+    type: 'active_assignment',
+    bind: [
+      {
+        kind: 'local_field',
+        source: 'query',
+        field: 'local_field_id',
+        optional: true,
+      },
+      { kind: 'union', source: 'query', field: 'union_id', optional: true },
+    ],
+  })
   @RequirePermissions({
     permissions: [
       'section_rankings:read_club',
@@ -117,23 +134,26 @@ export class SectionRankingsController {
       'Returns a paginated list of section rankings filtered by the caller RBAC scope. ' +
       'Director-club callers see only sections in their own club. ' +
       'Global admins see all sections. ' +
-      'Ordered by rank_position ASC NULLS LAST.',
+      'Ordered by rank_position ASC NULLS LAST (sort=rank, default) or by composite_score_pct ASC NULLS LAST (sort=progress_asc). ' +
+      "local_field_id, union_id and club_type_id narrow the caller's scope (ANDed); the territory ids are bound to the caller. " +
+      '`summary` counts the filtered sections by score band.',
   })
   @ApiQuery({ name: 'year_id', required: true, type: Number })
   @ApiQuery({ name: 'club_id', required: false, type: Number })
+  @ApiQuery({ name: 'local_field_id', required: false, type: Number })
+  @ApiQuery({ name: 'union_id', required: false, type: Number })
+  @ApiQuery({ name: 'club_type_id', required: false, type: Number })
+  @ApiQuery({
+    name: 'sort',
+    required: false,
+    enum: ['rank', 'progress_asc'],
+  })
   @ApiQuery({ name: 'page', required: false, type: Number })
   @ApiQuery({ name: 'limit', required: false, type: Number })
   @ApiResponse({
     status: 200,
     description: 'Paginated list of section rankings',
-    schema: {
-      example: {
-        data: [],
-        total: 0,
-        page: 1,
-        limit: 20,
-      },
-    },
+    type: SectionRankingListResponseDto,
   })
   @ApiResponse({ status: 401, description: 'Missing or invalid JWT' })
   @ApiResponse({
@@ -147,12 +167,15 @@ export class SectionRankingsController {
     @Query('club_id') clubIdRaw?: string,
     @Query('page') pageRaw?: string,
     @Query('limit') limitRaw?: string,
-  ): Promise<{
-    data: SectionRankingResponseDto[];
-    total: number;
-    page: number;
-    limit: number;
-  }> {
+    @Query('local_field_id', new ParseIntPipe({ optional: true }))
+    localFieldId?: number,
+    @Query('union_id', new ParseIntPipe({ optional: true }))
+    unionId?: number,
+    @Query('club_type_id', new ParseIntPipe({ optional: true }))
+    clubTypeId?: number,
+    @Query('sort', new ParseEnumPipe(SECTION_RANKING_SORTS, { optional: true }))
+    sort?: SectionRankingSort,
+  ): Promise<SectionRankingListResponseDto> {
     this.logger.log(`list: yearId=${yearId} clubId=${clubIdRaw}`);
     return this.service.list({
       profile: req.authorizationProfile ?? req.authorization,
@@ -160,6 +183,10 @@ export class SectionRankingsController {
       yearId,
       page: pageRaw !== undefined ? Number(pageRaw) : 1,
       limit: limitRaw !== undefined ? Number(limitRaw) : 20,
+      localFieldId,
+      unionId,
+      clubTypeId,
+      sort,
     });
   }
 }

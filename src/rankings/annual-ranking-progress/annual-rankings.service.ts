@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import type { Prisma } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import { AppForbiddenException } from '../../common/errors/app.exception';
 import { ErrorCode } from '../../common/errors/error-codes';
@@ -18,12 +19,58 @@ import type { AnnualRankingProgressTierDto } from './dto/annual-ranking-progress
 import type {
   AnnualRankingLeaderboardResponseDto,
   AnnualRankingLeaderboardRowDto,
+  AnnualRankingWithoutEvaluatedFolderDto,
 } from './dto/annual-ranking-leaderboard-response.dto';
 import { GlobalRole } from '../../common/authorization/roles';
 import { ActorScope } from '../../common/authorization/actor-scope';
 import { ADMIN_SCOPE_ROLES } from '../../common/authorization/role-sets';
 
 const GENERAL_RANKING_CATEGORY_ID = '00000000-0000-0000-0000-000000000000';
+
+/**
+ * An enrollment counts as "evaluated" when it has the general row in
+ * `club_annual_rankings` for the year, attributed to one of the local fields
+ * (its hierarchy context, or the club's current field when it has none). The
+ * leaderboard and the territory summary share this rule.
+ */
+export function leaderboardRowsWhere(params: {
+  yearId: number;
+  clubTypeId?: number;
+  localFieldIds: number[];
+}): Prisma.club_annual_rankingsWhereInput {
+  return {
+    ...(params.clubTypeId !== undefined
+      ? { club_type_id: params.clubTypeId }
+      : {}),
+    ecclesiastical_year_id: params.yearId,
+    award_category_id: GENERAL_RANKING_CATEGORY_ID,
+    OR: [
+      { hierarchy_context: { local_field_id: { in: params.localFieldIds } } },
+      {
+        hierarchy_context_id: null,
+        club_enrollment: {
+          club_section: {
+            clubs: { local_field_id: { in: params.localFieldIds } },
+          },
+        },
+      },
+    ],
+  };
+}
+
+/** Sections that can earn annual progress: active, in active clubs of those fields. */
+export function progressPopulationWhere(params: {
+  localFieldIds: number[];
+  clubTypeId?: number;
+}): Prisma.club_sectionsWhereInput {
+  return {
+    active: true,
+    ...(params.clubTypeId !== undefined
+      ? { club_type_id: params.clubTypeId }
+      : {}),
+    clubs: { active: true, local_field_id: { in: params.localFieldIds } },
+  };
+}
 
 interface LeaderboardQuery {
   localFieldId: number;
@@ -46,7 +93,7 @@ export class AnnualRankingsService {
   ): Promise<AnnualRankingLeaderboardResponseDto> {
     await this.assertCanReadLocalField(profile, query.localFieldId);
 
-    const [config, tiers, rows, year] = await Promise.all([
+    const [config, tiers, rows, year, population] = await Promise.all([
       this.configService.getByScope({
         localFieldId: query.localFieldId,
         ecclesiasticalYearId: query.yearId,
@@ -54,22 +101,11 @@ export class AnnualRankingsService {
       }),
       this.getActiveTiers(),
       this.prisma.club_annual_rankings.findMany({
-        where: {
-          club_type_id: query.clubTypeId,
-          ecclesiastical_year_id: query.yearId,
-          award_category_id: GENERAL_RANKING_CATEGORY_ID,
-          OR: [
-            { hierarchy_context: { local_field_id: query.localFieldId } },
-            {
-              hierarchy_context_id: null,
-              club_enrollment: {
-                club_section: {
-                  clubs: { local_field_id: query.localFieldId },
-                },
-              },
-            },
-          ],
-        },
+        where: leaderboardRowsWhere({
+          yearId: query.yearId,
+          clubTypeId: query.clubTypeId,
+          localFieldIds: [query.localFieldId],
+        }),
         include: {
           hierarchy_context: {
             select: { local_field_id: true, union_id: true },
@@ -95,6 +131,24 @@ export class AnnualRankingsService {
       this.prisma.ecclesiastical_years.findUnique({
         where: { year_id: query.yearId },
         select: { start_date: true },
+      }),
+      // Ids and names only, never scored.
+      this.prisma.club_sections.findMany({
+        where: progressPopulationWhere({
+          localFieldIds: [query.localFieldId],
+          clubTypeId: query.clubTypeId,
+        }),
+        select: {
+          club_section_id: true,
+          clubs: { select: { club_id: true, name: true } },
+          club_enrollments: {
+            where: { ecclesiastical_year_id: query.yearId },
+            select: {
+              club_enrollment_id: true,
+              annual_folder: { select: { status: true } },
+            },
+          },
+        },
       }),
     ]);
 
@@ -160,7 +214,48 @@ export class AnnualRankingsService {
     return {
       data: ranked,
       total: ranked.length,
+      without_evaluated_folder: this.withoutEvaluatedFolder(
+        population,
+        new Set(rows.map((row) => row.club_enrollment_id)),
+      ),
     };
+  }
+
+  private withoutEvaluatedFolder(
+    population: Array<{
+      club_section_id: number;
+      clubs: { club_id: number; name: string } | null;
+      club_enrollments: Array<{
+        club_enrollment_id: string;
+        annual_folder: { status: string } | null;
+      }>;
+    }>,
+    evaluatedEnrollmentIds: Set<string>,
+  ): AnnualRankingWithoutEvaluatedFolderDto[] {
+    const result: AnnualRankingWithoutEvaluatedFolderDto[] = [];
+    for (const section of population) {
+      if (!section.clubs) continue;
+      // (club_section_id, year) is unique: at most one enrollment.
+      const enrollment = section.club_enrollments[0] ?? null;
+      if (
+        enrollment &&
+        evaluatedEnrollmentIds.has(enrollment.club_enrollment_id)
+      ) {
+        continue;
+      }
+      result.push({
+        club_id: section.clubs.club_id,
+        club_name: section.clubs.name,
+        club_section_id: section.club_section_id,
+        club_enrollment_id: enrollment?.club_enrollment_id ?? null,
+        folder_status: enrollment?.annual_folder?.status ?? null,
+      });
+    }
+    return result.sort(
+      (a, b) =>
+        a.club_name.localeCompare(b.club_name, 'es') ||
+        a.club_section_id - b.club_section_id,
+    );
   }
 
   private async getActiveTiers(): Promise<RankingTierInput[]> {

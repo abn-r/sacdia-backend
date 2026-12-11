@@ -7,6 +7,28 @@ import {
   AppNotFoundException,
 } from '../../common/errors/app.exception';
 import { ErrorCode } from '../../common/errors/error-codes';
+import type { ResolvedAuthorizationProfile } from '../../common/services/authorization-context.service';
+import {
+  actorCanAccessHierarchyScope,
+  resolveActorTerritoryScope,
+} from '../../common/authorization/actor-territory-scope';
+
+/** Minimal profile: one global role and its territory ids. */
+function territoryProfile(
+  role: string,
+  global: Record<string, unknown>,
+): ResolvedAuthorizationProfile {
+  return {
+    authorization: {
+      grants: {
+        global_roles: [{ role_name: role, permissions: [] }],
+        club_assignments: [],
+      },
+      active_assignment: { assignment_id: null },
+      effective: { permissions: [], scope: { global } },
+    },
+  } as unknown as ResolvedAuthorizationProfile;
+}
 
 const USER_ID = '104a2549-2056-4b9b-aaeb-51d8fd43191d';
 const CONFIG_ID = 'f0000000-0000-4000-8000-000000000001';
@@ -573,11 +595,14 @@ describe('AnnualRankingConfigService', () => {
   it('lists configs with optional scope filters', async () => {
     prisma.annual_ranking_configs.findMany.mockResolvedValueOnce([configRow]);
 
-    const result = await service.list({
-      localFieldId: 4,
-      ecclesiasticalYearId: 1,
-      clubTypeId: 2,
-    });
+    const result = await service.list(
+      {
+        localFieldId: 4,
+        ecclesiasticalYearId: 1,
+        clubTypeId: 2,
+      },
+      territoryProfile('super-admin', {}),
+    );
 
     expect(result).toEqual([configRow]);
     expect(prisma.annual_ranking_configs.findMany).toHaveBeenCalledWith({
@@ -597,6 +622,101 @@ describe('AnnualRankingConfigService', () => {
         { ecclesiastical_year_id: 'desc' },
         { club_type_id: 'asc' },
       ],
+    });
+  });
+
+  describe('list trimmed to the actor territory (H1)', () => {
+    // Division 1: union 2 (fields 4, 5). Division 9: union 3 (field 6).
+    const unionConfig = (unionId: number, divisionId: number) => ({
+      ...configRow,
+      annual_ranking_config_id: `union-${unionId}`,
+      union_id: unionId,
+      local_field_id: null,
+      union: { union_id: unionId, name: 'U', division_id: divisionId },
+      local_field: null,
+    });
+    const fieldConfig = (
+      localFieldId: number,
+      unionId: number,
+      divisionId: number,
+    ) => ({
+      ...configRow,
+      annual_ranking_config_id: `field-${localFieldId}`,
+      union_id: null,
+      local_field_id: localFieldId,
+      union: null,
+      local_field: {
+        local_field_id: localFieldId,
+        name: 'C',
+        union_id: unionId,
+        unions: { division_id: divisionId },
+      },
+    });
+    const rows = [
+      unionConfig(2, 1),
+      unionConfig(3, 9),
+      fieldConfig(4, 2, 1),
+      fieldConfig(5, 2, 1),
+      fieldConfig(6, 3, 9),
+    ];
+    const ids = (list: Array<{ annual_ranking_config_id: string }>) =>
+      list.map((row) => row.annual_ranking_config_id);
+
+    beforeEach(() => {
+      prisma.annual_ranking_configs.findMany.mockResolvedValue(rows);
+      authorizationContext.canAccessHierarchyScope.mockImplementation(
+        (resolved, scope) =>
+          actorCanAccessHierarchyScope(
+            resolveActorTerritoryScope(resolved),
+            scope,
+          ),
+      );
+    });
+
+    it('a local field sees its own config and its union one', async () => {
+      prisma.local_fields.findUnique.mockResolvedValueOnce({ union_id: 2 });
+      const result = await service.list(
+        {},
+        territoryProfile('director-lf', { local_field: { id: 4 } }),
+      );
+      expect(ids(result)).toEqual(['union-2', 'field-4']);
+    });
+
+    it('a union sees its own config and those of its fields', async () => {
+      const result = await service.list(
+        {},
+        territoryProfile('director-union', { union: { id: 2 } }),
+      );
+      expect(ids(result)).toEqual(['union-2', 'field-4', 'field-5']);
+    });
+
+    it('a division sees the configs of its division', async () => {
+      const result = await service.list(
+        {},
+        territoryProfile('director-dia', { division: { id: 9 } }),
+      );
+      expect(ids(result)).toEqual(['union-3', 'field-6']);
+    });
+
+    it('super-admin sees every config', async () => {
+      const result = await service.list(
+        {},
+        territoryProfile('super-admin', {}),
+      );
+      expect(ids(result)).toEqual(ids(rows));
+    });
+
+    it('a territorial role without its territory is 403', async () => {
+      await expect(
+        service.list({}, territoryProfile('director-union', {})),
+      ).rejects.toMatchObject({ code: ErrorCode.ADMIN_USER_SCOPE_MISSING });
+      expect(prisma.annual_ranking_configs.findMany).not.toHaveBeenCalled();
+    });
+
+    it('an actor without a territorial tier gets an empty list', async () => {
+      const result = await service.list({}, territoryProfile('director', {}));
+      expect(result).toEqual([]);
+      expect(prisma.annual_ranking_configs.findMany).not.toHaveBeenCalled();
     });
   });
 
