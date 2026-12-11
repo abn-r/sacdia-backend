@@ -31,6 +31,7 @@ import { NotificationsService } from '../notifications/notifications.service';
 import { AchievementsService } from '../achievements/achievements.service';
 import {
   ACTIVITY_SERIES_MAX_OCCURRENCES,
+  addCalendarDays,
   addDuration,
   calendarDateInTimeZone,
   durationDays,
@@ -45,6 +46,37 @@ import {
   parseActivityAudience,
   type ActivityAudience,
 } from './activity-audience';
+import {
+  findPeriodAssignments,
+  type PeriodDateRange,
+} from '../common/authorization/periodic-report-people';
+import {
+  participatingSectionIds,
+  sectionParticipationWhere,
+} from '../reports/periodic-report-activities';
+import {
+  addDaysUtc,
+  quarterOf,
+  quarterPeriod,
+} from '../reports/periodic-report-period';
+import {
+  buildClassIndex,
+  membersBySection,
+  sectionAttendanceFromAssignments,
+  type ClassIndex,
+  type SectionAttendance,
+} from './activity-section-attendance';
+
+/** Columns of an activity that `section_attendance` reads. */
+type SectionAttendanceActivity = {
+  activity_date: Date | null;
+  attendees: unknown;
+  is_joint: boolean;
+  audience: string | null;
+  classes: unknown;
+  club_section_id: number | null;
+  activity_instances: ReadonlyArray<{ club_section_id: number | null }>;
+};
 
 /**
  * How the caller may see an activity. A linked device (a child's paired phone,
@@ -54,6 +86,27 @@ import {
  */
 export interface ActivityViewOptions {
   withoutMemberLists?: boolean;
+  /**
+   * Adds `section_attendance` (opt-in, admin panel). The list needs a
+   * `from`/`to` range; the detail uses the calendar quarter of the activity.
+   */
+  sectionAttendance?: boolean;
+  /**
+   * A coordinator read (`coordinatorSectionGrant`): only these sections. The
+   * list keeps the activities in which one of them takes part (owner or
+   * active instance) and `section_attendance` lists only them; the detail
+   * narrows `section_attendance` the same way. Undefined: no narrowing.
+   */
+  coveredSectionIds?: readonly number[];
+}
+
+/** One session of an activity series (`GET activity-series/:id`). */
+export interface ActivitySeriesSession {
+  activity_id: number;
+  /** YYYY-MM-DD. */
+  activity_date: string;
+  activity_time: string | null;
+  active: boolean;
 }
 
 /** The activity payload minus every field that lists other members. */
@@ -65,6 +118,103 @@ export function withoutMemberLists<T extends object>(
   delete rest.rsvp;
   delete rest.attendee_profiles;
   return rest as Omit<T, 'attendees' | 'rsvp' | 'attendee_profiles'>;
+}
+
+/** `section_attendance` rows of the covered sections only (coordinator reads). */
+export function onlyCoveredSections(
+  rows: SectionAttendance[],
+  covered: readonly number[] | undefined,
+): SectionAttendance[] {
+  if (!covered) return rows;
+  return rows.filter((row) => covered.includes(row.club_section_id));
+}
+
+/**
+ * `activity_date` bounds of the list's inclusive `from`/`to` (YYYY-MM-DD,
+ * already validated): `gte` the first day, `lt` the day after the last.
+ * Null without either end.
+ */
+function listDateBounds(
+  from: string | undefined,
+  to: string | undefined,
+): { gte?: Date; lt?: Date } | null {
+  if (from === undefined && to === undefined) return null;
+  return {
+    ...(from !== undefined && { gte: toUtcDate(from) }),
+    ...(to !== undefined && { lt: toUtcDate(addCalendarDays(to, 1)) }),
+  };
+}
+
+/** People of one section today (`section_members` of the list). */
+export interface SectionMemberCount {
+  club_section_id: number;
+  members: number;
+}
+
+/** The list response: the page plus, with the include, `section_members`. */
+export type ActivityListResult = PaginatedResult<any> & {
+  section_members?: SectionMemberCount[];
+};
+
+/**
+ * Active sections of the club the actor may see, in club order: only the
+ * covered ones for a coordinator, only their own for a club-section actor,
+ * every one otherwise (territory / club-wide readers and pastors).
+ */
+export function visibleActiveSectionIds(
+  sections: ReadonlyArray<{ club_section_id: number; active: boolean }>,
+  userSectionId: number | null,
+  covered: readonly number[] | undefined,
+): number[] {
+  return sections
+    .filter((section) => section.active)
+    .map((section) => section.club_section_id)
+    .filter((id) =>
+      covered
+        ? covered.includes(id)
+        : userSectionId == null || id === userSectionId,
+    );
+}
+
+/** One section of a roster member: role held there and current class. */
+export interface AttendanceRosterSection {
+  club_section_id: number;
+  role_name: string | null;
+  class_name: string | null;
+}
+
+/** A member of `GET activities/:id/attendance-roster`. */
+export interface AttendanceRosterMember {
+  user_id: string;
+  name: string;
+  user_image: string | null;
+  rsvp: 'going' | 'not_going' | null;
+  confirmed: boolean;
+  /** Section of the assignment that wins the dedupe (newest start_date). */
+  club_section_id: number;
+  /** Every participating section the person belongs to, activity order. */
+  club_section_ids: number[];
+  sections: AttendanceRosterSection[];
+}
+
+function rosterSection(
+  sectionId: number,
+  assignment: {
+    user_id: string;
+    roles: { role_name: string } | null;
+    club_sections: { club_type_id: number } | null;
+  },
+  classNames: ReadonlyMap<string, string>,
+): AttendanceRosterSection {
+  const clubTypeId = assignment.club_sections?.club_type_id;
+  return {
+    club_section_id: sectionId,
+    role_name: assignment.roles?.role_name ?? null,
+    class_name:
+      clubTypeId === undefined
+        ? null
+        : (classNames.get(`${clubTypeId}:${assignment.user_id}`) ?? null),
+  };
 }
 
 @Injectable()
@@ -93,6 +243,7 @@ export class ActivitiesService {
         club_section_id: true,
         main_club_id: true,
         club_types: { select: { name: true } },
+        clubs: { select: { name: true } },
       },
     },
     activity_instances: {
@@ -108,6 +259,16 @@ export class ActivitiesService {
             club_types: { select: { name: true } },
           },
         },
+      },
+    },
+    // Recurrence of the series the activity belongs to (exposed as `series`).
+    activity_series: {
+      select: {
+        activity_series_id: true,
+        kind: true,
+        interval_days: true,
+        weekdays: true,
+        until_date: true,
       },
     },
   } as const;
@@ -128,7 +289,7 @@ export class ActivitiesService {
     userSectionId?: number | null,
     viewerUserId?: string | null,
     view?: ActivityViewOptions,
-  ): Promise<PaginatedResult<any>> {
+  ): Promise<ActivityListResult> {
     // The member audience filter does not depend on the club row, so it
     // resolves in parallel with the club lookup instead of after it.
     const audienceFilterPromise =
@@ -144,7 +305,7 @@ export class ActivitiesService {
       where: { club_id: clubId },
       select: {
         club_sections: {
-          select: { club_section_id: true, club_type_id: true },
+          select: { club_section_id: true, club_type_id: true, active: true },
         },
       },
     });
@@ -152,6 +313,26 @@ export class ActivitiesService {
     if (!club) {
       throw new AppNotFoundException(ErrorCode.ACTIVITY_CLUB_NOT_FOUND);
     }
+
+    // `section_members` goes with `include=section_attendance`, never to a
+    // linked device. It starts now so it runs alongside the page queries.
+    const sectionMembersPromise =
+      view?.sectionAttendance && !view.withoutMemberLists
+        ? this.sectionMembersToday(
+            visibleActiveSectionIds(
+              club.club_sections,
+              userSectionId ?? null,
+              view.coveredSectionIds,
+            ),
+          )
+        : null;
+    sectionMembersPromise?.catch(() => undefined);
+    const withSectionMembers = async (
+      result: PaginatedResult<any>,
+    ): Promise<ActivityListResult> =>
+      sectionMembersPromise
+        ? { ...result, section_members: await sectionMembersPromise }
+        : result;
 
     // Build the activity_instances filter.
     // - Admin bypass (userSectionId === null): show all instances of the club.
@@ -170,7 +351,9 @@ export class ActivitiesService {
         .map((section) => section.club_section_id);
 
       if (sectionIds.length === 0) {
-        return createPaginatedResult([], 0, pagination ?? new PaginationDto());
+        return withSectionMembers(
+          createPaginatedResult([], 0, pagination ?? new PaginationDto()),
+        );
       }
 
       instancesFilter = {
@@ -200,23 +383,65 @@ export class ActivitiesService {
       }),
     };
 
+    const dateBounds = listDateBounds(filters?.from, filters?.to);
+    const and: Prisma.activitiesWhereInput[] = [];
+    if (dateBounds) and.push({ activity_date: dateBounds });
+    if (filters?.sectionId !== undefined) {
+      and.push(sectionParticipationWhere(filters.sectionId));
+    }
+    const covered = view?.coveredSectionIds;
+    if (covered) {
+      if (covered.length === 0) {
+        return withSectionMembers(
+          createPaginatedResult([], 0, pagination ?? new PaginationDto()),
+        );
+      }
+      and.push({ OR: covered.map((id) => sectionParticipationWhere(id)) });
+    }
+
     if (audienceFilterPromise) {
       const audienceFilter = await audienceFilterPromise;
       if (audienceFilter) {
-        where.AND = [audienceFilter];
+        and.push(audienceFilter);
       }
     }
+    if (and.length > 0) where.AND = and;
+
+    // A date range lists the period in calendar order; without one the
+    // historical order (newest created first) stays for the mobile app.
+    const orderBy:
+      | Prisma.activitiesOrderByWithRelationInput
+      | Prisma.activitiesOrderByWithRelationInput[] = dateBounds
+      ? [
+          { activity_date: 'asc' },
+          { activity_time: 'asc' },
+          { activity_id: 'asc' },
+        ]
+      : { created_at: 'desc' };
 
     const [data, total] = await Promise.all([
       this.prisma.activities.findMany({
         where,
         include: this.activityInclude,
-        orderBy: { created_at: 'desc' },
+        orderBy,
         skip: pagination?.skip ?? 0,
         take: pagination?.take ?? 20,
       }),
       this.prisma.activities.count({ where }),
     ]);
+
+    // The controller only sets sectionAttendance with both ends present. A
+    // linked device never gets it (it is derived from who attended).
+    const sectionAttendance =
+      view?.sectionAttendance &&
+      !view.withoutMemberLists &&
+      dateBounds?.gte &&
+      dateBounds.lt
+        ? await this.listSectionAttendance(data, {
+            startDate: dateBounds.gte,
+            endExclusiveDate: dateBounds.lt,
+          })
+        : null;
 
     const signedActivities = await Promise.all(
       data.map((activity) =>
@@ -224,13 +449,180 @@ export class ActivitiesService {
       ),
     );
     const withAudience = await this.attachAudienceClasses(signedActivities);
+    const withSections = sectionAttendance
+      ? withAudience.map((activity) => ({
+          ...activity,
+          section_attendance: onlyCoveredSections(
+            sectionAttendance.get(activity.activity_id as number) ?? [],
+            covered,
+          ),
+        }))
+      : withAudience;
 
-    return createPaginatedResult(
-      view?.withoutMemberLists
-        ? withAudience.map(withoutMemberLists)
-        : withAudience,
-      total,
-      pagination ?? new PaginationDto(),
+    return withSectionMembers(
+      createPaginatedResult(
+        view?.withoutMemberLists
+          ? withSections.map(withoutMemberLists)
+          : withSections,
+        total,
+        pagination ?? new PaginationDto(),
+      ),
+    );
+  }
+
+  /**
+   * Distinct people of each section with an assignment covering TODAY (civil
+   * date in the project time zone), with the rule `expected` uses:
+   * `findPeriodAssignments` over a one-day range, then `assignmentOverlaps`.
+   * One query for every section; sections without people count 0.
+   */
+  private async sectionMembersToday(
+    sectionIds: number[],
+    now = new Date(),
+  ): Promise<SectionMemberCount[]> {
+    const startDate = toUtcDate(calendarDateInTimeZone(now));
+    const today: PeriodDateRange = {
+      startDate,
+      endExclusiveDate: addDaysUtc(startDate, 1),
+    };
+    const assignments = await findPeriodAssignments(
+      this.prisma,
+      sectionIds,
+      today,
+    );
+    const members = membersBySection(assignments, sectionIds, today);
+    return sectionIds.map((sectionId) => ({
+      club_section_id: sectionId,
+      members: members.get(sectionId)?.size ?? 0,
+    }));
+  }
+
+  /**
+   * `section_attendance` of a list page with a FIXED number of queries,
+   * whatever the page size: one `club_role_assignments` query for every
+   * participating section of the page overlapping `[from, to]`
+   * (`findPeriodAssignments`, the members rule of the periodic reports), plus
+   * three (years, sections, enrollments) only when an activity of the page has
+   * a `classes` audience. `present` uses each section's members of
+   * `[from, to]`; `expected` is counted per activity date in memory, exactly
+   * as the detail counts it.
+   */
+  private async listSectionAttendance(
+    rows: ReadonlyArray<SectionAttendanceActivity & { activity_id: number }>,
+    range: PeriodDateRange,
+  ): Promise<Map<number, SectionAttendance[]>> {
+    const sectionIds = [
+      ...new Set(rows.flatMap((row) => participatingSectionIds(row))),
+    ];
+    const assignments = await findPeriodAssignments(
+      this.prisma,
+      sectionIds,
+      range,
+    );
+    const classIndex = rows.some(
+      (row) => parseActivityAudience(row.audience) === 'classes',
+    )
+      ? await this.loadClassIndex(range, sectionIds, assignments)
+      : null;
+    return new Map(
+      rows.map((row) => [
+        row.activity_id,
+        sectionAttendanceFromAssignments(row, assignments, range, classIndex),
+      ]),
+    );
+  }
+
+  /**
+   * `section_attendance` of one activity. The membership period that narrows
+   * joint activities (`present`) is the calendar quarter containing
+   * `activity_date` (the quarterly report's period). `expected` counts each
+   * section's members on `activity_date` that the audience reaches (same
+   * computation as the list). One assignments query, plus three for a
+   * `classes` audience.
+   */
+  private async detailSectionAttendance(
+    activity: SectionAttendanceActivity,
+  ): Promise<SectionAttendance[]> {
+    const sectionIds = participatingSectionIds(activity);
+    const date = activity.activity_date;
+    if (!date || sectionIds.length === 0) return [];
+
+    const { year, quarter } = quarterOf(date);
+    const period = quarterPeriod(year, quarter);
+    const assignments = await findPeriodAssignments(
+      this.prisma,
+      sectionIds,
+      period,
+    );
+    const classIndex =
+      parseActivityAudience(activity.audience) === 'classes'
+        ? await this.loadClassIndex(
+            { startDate: date, endExclusiveDate: addDaysUtc(date, 1) },
+            sectionIds,
+            assignments,
+          )
+        : null;
+    return sectionAttendanceFromAssignments(
+      activity,
+      assignments,
+      period,
+      classIndex,
+    );
+  }
+
+  /**
+   * Classes of the assigned users, read like `resolveActivityViewer` reads
+   * them (active OPERATIONAL enrollment, newest first) but for every
+   * ecclesiastical year that overlaps `range`, in each section's club type.
+   */
+  private async loadClassIndex(
+    range: PeriodDateRange,
+    sectionIds: number[],
+    assignments: ReadonlyArray<{ user_id: string }>,
+  ): Promise<ClassIndex> {
+    const userIds = [...new Set(assignments.map((row) => row.user_id))];
+    const [years, sections] = await Promise.all([
+      this.prisma.ecclesiastical_years.findMany({
+        where: {
+          start_date: { lt: range.endExclusiveDate },
+          end_date: { gte: range.startDate },
+        },
+        select: { year_id: true, start_date: true, end_date: true },
+      }),
+      this.prisma.club_sections.findMany({
+        where: { club_section_id: { in: sectionIds } },
+        select: { club_section_id: true, club_type_id: true },
+      }),
+    ]);
+    const clubTypeIds = [...new Set(sections.map((row) => row.club_type_id))];
+    const enrollments =
+      userIds.length === 0 || years.length === 0
+        ? []
+        : await this.prisma.enrollments.findMany({
+            where: {
+              user_id: { in: userIds },
+              active: true,
+              record_kind: 'OPERATIONAL',
+              ecclesiastical_year_id: { in: years.map((row) => row.year_id) },
+              classes: { club_type_id: { in: clubTypeIds } },
+            },
+            select: {
+              user_id: true,
+              class_id: true,
+              ecclesiastical_year_id: true,
+              classes: { select: { club_type_id: true } },
+            },
+            orderBy: { enrollment_date: 'desc' },
+          });
+    return buildClassIndex(
+      years,
+      sections,
+      enrollments.map((row) => ({
+        user_id: row.user_id,
+        class_id: row.class_id,
+        ecclesiastical_year_id: row.ecclesiastical_year_id,
+        club_type_id: row.classes.club_type_id,
+      })),
     );
   }
 
@@ -258,7 +650,21 @@ export class ActivitiesService {
       }
     }
 
-    const presented = await this.presentActivity(activity);
+    const [basePresented, sectionAttendance] = await Promise.all([
+      this.presentActivity(activity),
+      view?.sectionAttendance && !view.withoutMemberLists
+        ? this.detailSectionAttendance(activity)
+        : Promise.resolve(null),
+    ]);
+    const presented = sectionAttendance
+      ? {
+          ...basePresented,
+          section_attendance: onlyCoveredSections(
+            sectionAttendance,
+            view?.coveredSectionIds,
+          ),
+        }
+      : basePresented;
     if (view?.withoutMemberLists) {
       // A child's phone never receives who else is going (names, avatars or ids).
       return withoutMemberLists(presented);
@@ -1013,6 +1419,9 @@ export class ActivitiesService {
       },
       select: {
         user_id: true,
+        club_section_id: true,
+        roles: { select: { role_name: true } },
+        club_sections: { select: { club_type_id: true } },
         users: {
           select: {
             user_id: true,
@@ -1028,19 +1437,36 @@ export class ActivitiesService {
 
     const confirmed = new Set(stringIdList(activity.attendees));
     const intentions = parseRsvpMap(activity.rsvp);
-    const byUser = new Map<
-      string,
-      {
-        user_id: string;
-        name: string;
-        user_image: string | null;
-        rsvp: 'going' | 'not_going' | null;
-        confirmed: boolean;
-      }
-    >();
+    const classNames = await this.currentClassNames(
+      yearId,
+      [...new Set(assignments.map((row) => row.user_id))],
+      [
+        ...new Set(
+          assignments.flatMap((row) =>
+            row.club_sections ? [row.club_sections.club_type_id] : [],
+          ),
+        ),
+      ],
+    );
+    const byUser = new Map<string, AttendanceRosterMember>();
 
     for (const assignment of assignments) {
-      if (byUser.has(assignment.user_id)) continue;
+      const sectionId = assignment.club_section_id;
+      const existing = byUser.get(assignment.user_id);
+      if (existing) {
+        // The first (newest) assignment already won the dedupe; later ones
+        // only add the other sections the person belongs to.
+        if (
+          sectionId != null &&
+          !existing.club_section_ids.includes(sectionId)
+        ) {
+          existing.club_section_ids.push(sectionId);
+          existing.sections.push(
+            rosterSection(sectionId, assignment, classNames),
+          );
+        }
+        continue;
+      }
       const user = assignment.users;
       byUser.set(assignment.user_id, {
         user_id: assignment.user_id,
@@ -1048,7 +1474,21 @@ export class ActivitiesService {
         user_image: user.user_image,
         rsvp: intentions[assignment.user_id] ?? null,
         confirmed: confirmed.has(assignment.user_id),
+        // Always set: the query filters club_section_id IN the activity sections.
+        club_section_id: sectionId as number,
+        club_section_ids: sectionId != null ? [sectionId] : [],
+        sections:
+          sectionId != null
+            ? [rosterSection(sectionId, assignment, classNames)]
+            : [],
       });
+    }
+    for (const member of byUser.values()) {
+      const order = (id: number) => sectionIds.indexOf(id);
+      member.club_section_ids.sort((a, b) => order(a) - order(b));
+      member.sections.sort(
+        (a, b) => order(a.club_section_id) - order(b.club_section_id),
+      );
     }
 
     const members = [...byUser.values()].sort((left, right) => {
@@ -1071,6 +1511,39 @@ export class ActivitiesService {
     );
 
     return { activity_id: activityId, members: signedMembers };
+  }
+
+  /**
+   * Name of each user's current class per club type: active OPERATIONAL
+   * enrollment of the ecclesiastical year, newest first (one query). Key:
+   * `${club_type_id}:${user_id}`.
+   */
+  private async currentClassNames(
+    yearId: number,
+    userIds: string[],
+    clubTypeIds: number[],
+  ): Promise<Map<string, string>> {
+    if (userIds.length === 0 || clubTypeIds.length === 0) return new Map();
+    const rows = await this.prisma.enrollments.findMany({
+      where: {
+        user_id: { in: userIds },
+        active: true,
+        record_kind: 'OPERATIONAL',
+        ecclesiastical_year_id: yearId,
+        classes: { club_type_id: { in: clubTypeIds } },
+      },
+      select: {
+        user_id: true,
+        classes: { select: { name: true, club_type_id: true } },
+      },
+      orderBy: { enrollment_date: 'desc' },
+    });
+    const names = new Map<string, string>();
+    for (const row of rows) {
+      const key = `${row.classes.club_type_id}:${row.user_id}`;
+      if (!names.has(key)) names.set(key, row.classes.name);
+    }
+    return names;
   }
 
   private assertVirtualActivity(platform: number) {
@@ -1425,10 +1898,27 @@ export class ActivitiesService {
       })
       .filter((instance: any) => Boolean(instance));
 
-    const { activity_instances: _ignored, ...rest } = activity;
+    const {
+      activity_instances: _ignored,
+      activity_series: seriesRow,
+      ...rest
+    } = activity;
 
     return {
       ...rest,
+      // Recurrence of the activity's series; null for a one-off activity.
+      series: seriesRow
+        ? {
+            activity_series_id: seriesRow.activity_series_id as number,
+            kind: seriesRow.kind as string,
+            interval_days: (seriesRow.interval_days as number | null) ?? null,
+            weekdays: (seriesRow.weekdays as number[] | undefined) ?? [],
+            until_date: isoDateFromDb(seriesRow.until_date as Date),
+          }
+        : null,
+      // Flat club of the owner section (the activities table has no club_id).
+      club_id: (rest.club_sections?.main_club_id as number | null) ?? null,
+      club_name: (rest.club_sections?.clubs?.name as string | null) ?? null,
       instances,
     };
   }
@@ -1719,7 +2209,13 @@ export class ActivitiesService {
     const today = calendarDateInTimeZone(now);
     const activities = await this.prisma.activities.findMany({
       where: { activity_series_id: seriesId },
-      select: { activity_id: true, active: true, activity_date: true },
+      select: {
+        activity_id: true,
+        active: true,
+        activity_date: true,
+        activity_time: true,
+      },
+      orderBy: [{ activity_date: 'asc' }, { activity_id: 'asc' }],
     });
 
     const total = activities.length;
@@ -1739,6 +2235,19 @@ export class ActivitiesService {
         (row) => row.club_section_id,
       ),
       counts: { total, active, upcoming, past },
+      // Every session, cancelled (inactive) ones included, in date order.
+      sessions: activities.flatMap((row): ActivitySeriesSession[] =>
+        row.activity_date
+          ? [
+              {
+                activity_id: row.activity_id,
+                activity_date: isoDateFromDb(row.activity_date),
+                activity_time: row.activity_time ?? null,
+                active: row.active,
+              },
+            ]
+          : [],
+      ),
     };
   }
 

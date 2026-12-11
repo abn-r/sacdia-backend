@@ -15,7 +15,10 @@ import {
   coordinatorRolePermissions,
   coordinatorScopeIncludesSection,
 } from '../../coordinator-section-scope';
-import { hasRequiredPermissions } from '../../permission-requirements';
+import {
+  getGlobalPermissions,
+  hasRequiredPermissions,
+} from '../../permission-requirements';
 
 export type AuthorizationSectionType =
   'adventurers' | 'pathfinders' | 'master_guilds';
@@ -41,7 +44,14 @@ export type CoordinatorSectionsCheck = {
 
 export type ResolvedJointActivityScope = {
   mainClubId: number;
+  /** Sections whose active club staff may act on the activity. */
   participatingSectionIds: number[];
+  /**
+   * Owning section, when known. Only the coordinator path reads it (a
+   * coordinator who covers the owner section reads the activity even when
+   * the owner has no active instance); club staff keep the rule above.
+   */
+  ownerSectionId?: number | null;
 };
 
 export function buildInstanceScopeFromSection(
@@ -162,6 +172,12 @@ export class InstanceScopeValidator {
    * coordinator authority over the section, not club authority, so a
    * permission that came from somewhere else (a club role in ANOTHER club
    * that happens to be the active one) must not widen what they see here.
+   *
+   * `territoryAlsoRequires` (routes that opted in, see
+   * AuthorizationResourceMetadata): the territory branch counts only when the
+   * actor's global grants also carry those permissions. When territory alone
+   * reached the club and no other branch lets the request in, the denial is
+   * ACTIVITY_TERRITORY_READ_ONLY instead of GUARD_CLUB_SCOPE_REQUIRED.
    */
   async validateInstanceScope(
     userId: string,
@@ -169,17 +185,20 @@ export class InstanceScopeValidator {
     resourceScope: ResolvedInstanceScope,
     coordinator?: CoordinatorSectionsCheck,
     request?: Record<string, unknown>,
+    territoryAlsoRequires?: readonly string[],
   ): Promise<boolean> {
+    let territoryDenied = false;
     if (coordinator?.clubAuthority ?? true) {
-      if (
-        await this.authorizationContext.canManageClub(
-          userId,
-          resourceScope.mainClubId,
-          resolved,
-        )
-      ) {
+      const territory = await this.territoryBranch(
+        userId,
+        resolved,
+        resourceScope.mainClubId,
+        territoryAlsoRequires,
+      );
+      if (territory === 'granted') {
         return true;
       }
+      territoryDenied = territory === 'read-only';
 
       const actor = ActorScope.from(resolved);
 
@@ -206,7 +225,42 @@ export class InstanceScopeValidator {
       return true;
     }
 
-    throw new AppForbiddenException(ErrorCode.GUARD_CLUB_SCOPE_REQUIRED);
+    throw new AppForbiddenException(
+      territoryDenied
+        ? ErrorCode.ACTIVITY_TERRITORY_READ_ONLY
+        : ErrorCode.GUARD_CLUB_SCOPE_REQUIRED,
+    );
+  }
+
+  /**
+   * The territory branch (`canManageClub`). With `territoryAlsoRequires`
+   * (see AuthorizationResourceMetadata), territory alone is not enough: the
+   * actor's global grants must also carry those permissions, else the branch
+   * answers 'read-only' and only the club branches can still let them in.
+   */
+  private async territoryBranch(
+    userId: string,
+    resolved: ResolvedAuthorizationProfile,
+    clubId: number,
+    territoryAlsoRequires: readonly string[] | undefined,
+  ): Promise<'granted' | 'read-only' | 'none'> {
+    if (
+      !(await this.authorizationContext.canManageClub(userId, clubId, resolved))
+    ) {
+      return 'none';
+    }
+    if (!territoryAlsoRequires || territoryAlsoRequires.length === 0) {
+      return 'granted';
+    }
+    const globalPermissions = getGlobalPermissions(resolved, {
+      excludeBaseRole: true,
+      excludeCoordinatorRoles: true,
+    });
+    return territoryAlsoRequires.every((permission) =>
+      globalPermissions.has(permission),
+    )
+      ? 'granted'
+      : 'read-only';
   }
 
   /**
@@ -281,37 +335,98 @@ export class InstanceScopeValidator {
    * The user is authorized if they have a club-level admin override OR
    * if their active section assignment is ANY of the participating sections.
    * This enables directors of any participating section to manage the joint activity.
+   *
+   * `coordinator`, `request` and `territoryAlsoRequires` follow
+   * validateInstanceScope. A coordinator passes when their canonical scope
+   * covers ANY participating section (owner included); the request then
+   * carries `coordinatorSectionGrant = true` and `coordinatorSectionIds`
+   * (the covered sections).
    */
   async validateJointActivityScope(
     userId: string,
     resolved: ResolvedAuthorizationProfile,
     resourceScope: ResolvedJointActivityScope,
+    coordinator?: CoordinatorSectionsCheck,
+    request?: Record<string, unknown>,
+    territoryAlsoRequires?: readonly string[],
   ): Promise<boolean> {
-    if (
-      await this.authorizationContext.canManageClub(
+    let territoryDenied = false;
+    if (coordinator?.clubAuthority ?? true) {
+      const territory = await this.territoryBranch(
         userId,
-        resourceScope.mainClubId,
         resolved,
-      )
-    ) {
-      return true;
+        resourceScope.mainClubId,
+        territoryAlsoRequires,
+      );
+      if (territory === 'granted') {
+        return true;
+      }
+      territoryDenied = territory === 'read-only';
+
+      const actor = ActorScope.from(resolved);
+
+      if (
+        actor.activeClubId === resourceScope.mainClubId &&
+        actor.activeSectionId !== undefined &&
+        resourceScope.participatingSectionIds.includes(actor.activeSectionId)
+      ) {
+        return true;
+      }
     }
 
-    const actor = ActorScope.from(resolved);
-
-    if (
-      actor.activeClubId !== resourceScope.mainClubId ||
-      actor.activeSectionId === undefined
-    ) {
-      throw new AppForbiddenException(ErrorCode.GUARD_CLUB_SCOPE_REQUIRED);
+    if (coordinator) {
+      const covered = await this.coveredActivitySections(
+        userId,
+        resolved,
+        coordinator,
+        resourceScope,
+      );
+      if (covered.length > 0) {
+        if (request) {
+          request.coordinatorSectionGrant = true;
+          request.coordinatorSectionIds = covered;
+        }
+        return true;
+      }
     }
 
-    if (
-      !resourceScope.participatingSectionIds.includes(actor.activeSectionId)
-    ) {
-      throw new AppForbiddenException(ErrorCode.GUARD_CLUB_SCOPE_REQUIRED);
-    }
+    throw new AppForbiddenException(
+      territoryDenied
+        ? ErrorCode.ACTIVITY_TERRITORY_READ_ONLY
+        : ErrorCode.GUARD_CLUB_SCOPE_REQUIRED,
+    );
+  }
 
-    return true;
+  /**
+   * Participating sections (owner first, then the others) that the
+   * coordinator's canonical scope covers. Empty, without touching the
+   * database, when no coordinator role carries the requirement.
+   */
+  private async coveredActivitySections(
+    userId: string,
+    resolved: ResolvedAuthorizationProfile,
+    coordinator: CoordinatorSectionsCheck,
+    resourceScope: ResolvedJointActivityScope,
+  ): Promise<number[]> {
+    if (!this.coordinatorRoleCarries(resolved, coordinator.requirement)) {
+      return [];
+    }
+    const candidates = [
+      ...new Set([
+        ...(resourceScope.ownerSectionId != null
+          ? [resourceScope.ownerSectionId]
+          : []),
+        ...resourceScope.participatingSectionIds,
+      ]),
+    ];
+    const covered: number[] = [];
+    for (const sectionId of candidates) {
+      if (
+        await coordinatorScopeIncludesSection(this.prisma, userId, sectionId)
+      ) {
+        covered.push(sectionId);
+      }
+    }
+    return covered;
   }
 }

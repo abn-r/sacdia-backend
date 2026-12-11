@@ -1,13 +1,11 @@
 import type { PrismaService } from '../../../../prisma/prisma.service';
-import { activePastorDistrictIds } from '../../../../investiture-requests/investiture-pastor-eligibility';
 import { AppForbiddenException } from '../../../errors/app.exception';
 import { ErrorCode } from '../../../errors/error-codes';
 import type { AuthorizationContextService } from '../../../services/authorization-context.service';
-import { ActorScope } from '../../actor-scope';
-import { GlobalRole } from '../../roles';
 import { getRequestValue, getRequiredNumericValue } from '../request-values';
 import type { PolicyContext, ResourcePolicy } from '../resource-policy';
 import { assertClubAccess } from '../scope/club-access';
+import { pastorServesClub } from '../scope/pastor-district';
 import type {
   CoordinatorSectionsCheck,
   InstanceScopeValidator,
@@ -51,7 +49,7 @@ export class ClubPolicy implements ResourcePolicy<'club'> {
       if (
         error instanceof AppForbiddenException &&
         resource.pastorDistrict === true &&
-        (await this.pastorServesClub(userId, resolved, clubId))
+        (await pastorServesClub(this.prisma, userId, resolved, clubId))
       ) {
         if (request) {
           request.pastorDistrictGrant = true;
@@ -60,25 +58,6 @@ export class ClubPolicy implements ResourcePolicy<'club'> {
       }
       throw error;
     }
-  }
-
-  private async pastorServesClub(
-    userId: string,
-    resolved: PolicyContext['resolved'],
-    clubId: number,
-  ): Promise<boolean> {
-    if (!this.prisma || !ActorScope.from(resolved).hasRole(GlobalRole.PASTOR)) {
-      return false;
-    }
-    const districtIds = await activePastorDistrictIds(this.prisma, userId);
-    if (districtIds.length === 0) {
-      return false;
-    }
-    const club = await this.prisma.clubs.findFirst({
-      where: { club_id: clubId, districlub_type_id: { in: districtIds } },
-      select: { club_id: true },
-    });
-    return club !== null;
   }
 
   private async resolveClubOrCoordinator(
