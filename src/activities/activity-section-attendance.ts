@@ -107,6 +107,27 @@ export function membersBySection(
   return bySection;
 }
 
+/**
+ * Attendee ids that a reader covering only `sectionIds` may see. Same
+ * attribution as `present`: a joint activity credits an attendee to the
+ * sections whose membership of the period includes them
+ * (`countSectionAttendance`); a non-joint one belongs to its only section.
+ * Keeps the order of `attendeeIds`.
+ */
+export function attendeesOfSections(
+  activity: { is_joint: boolean },
+  attendeeIds: ReadonlyArray<string>,
+  sectionIds: ReadonlyArray<number>,
+  assignments: ReadonlyArray<PeriodAssignmentRow>,
+  range: PeriodDateRange,
+): string[] {
+  if (!activity.is_joint) return [...attendeeIds];
+  const members = membersBySection(assignments, [...sectionIds], range);
+  return attendeeIds.filter((id) =>
+    sectionIds.some((sectionId) => members.get(sectionId)?.has(id)),
+  );
+}
+
 /** Ecclesiastical years and enrollments needed to know a member's class on a date. */
 export interface ClassIndex {
   years: ReadonlyArray<{ year_id: number; start_date: Date; end_date: Date }>;

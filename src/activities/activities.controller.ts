@@ -516,8 +516,15 @@ export class ActivitiesController {
   })
   @ApiParam({ name: 'activityId', type: Number })
   @ApiResponse({ status: 200, description: 'Lista de asistentes' })
-  async getAttendance(@Param('activityId', ParseIntPipe) activityId: number) {
-    return this.activitiesService.getAttendance(activityId);
+  async getAttendance(
+    @Param('activityId', ParseIntPipe) activityId: number,
+    @Request() req?: any,
+  ) {
+    // A coordinator only sees the attendees of the sections they cover.
+    return this.activitiesService.getAttendance(
+      activityId,
+      coordinatorSectionFilter(req),
+    );
   }
 
   @ActingScope('member:read')

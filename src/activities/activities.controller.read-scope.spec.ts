@@ -10,6 +10,7 @@ describe('ActivitiesController: coordinator and pastor reads', () => {
   const service = {
     findByClub: jest.fn().mockResolvedValue({ data: [], meta: {} }),
     findOne: jest.fn().mockResolvedValue({ activity_id: 1 }),
+    getAttendance: jest.fn().mockResolvedValue({ activity_id: 1 }),
   };
   const controller = new ActivitiesController(service as never);
 
@@ -115,5 +116,16 @@ describe('ActivitiesController: coordinator and pastor reads', () => {
       { userId: 'member-1', sectionId: 77 },
       expect.objectContaining({ coveredSectionIds: undefined }),
     );
+  });
+
+  it('attendance: the coordinator covered sections reach the service; everyone else gets undefined', async () => {
+    await controller.getAttendance(1, coordinatorReq);
+    expect(service.getAttendance).toHaveBeenLastCalledWith(1, [5]);
+
+    await controller.getAttendance(1, pastorReq);
+    expect(service.getAttendance).toHaveBeenLastCalledWith(1, undefined);
+
+    await controller.getAttendance(1, memberReq);
+    expect(service.getAttendance).toHaveBeenLastCalledWith(1, undefined);
   });
 });
