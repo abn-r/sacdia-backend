@@ -1858,6 +1858,24 @@ WHERE r.role_name IN ('director-lf', 'assistant-lf')
 ON CONFLICT (role_id, permission_id) DO NOTHING;
 
 -- ============================
+-- Union and division read-only on activities (decision 2026-12-10)
+-- ============================
+-- Va aquí, después de las copias de assistant-lf: unión y división leen las
+-- actividades pero no las crean, editan ni borran (los encabezados de esos
+-- roles dicen "Same permissions as assistant-lf": menos estos tres).
+-- Conservan attendance:manage y attendance:read (los usan los camporees de
+-- unión y POST /qr/scan); la API les cierra el pase de lista por territorio
+-- (territoryAlsoRequires). No se vuelve a otorgar más abajo. Mismas filas que
+-- la migración 20261210130000_revoke_union_division_activity_writes.
+DELETE FROM role_permissions rp
+USING roles r, permissions p
+WHERE rp.role_id = r.role_id
+  AND rp.permission_id = p.permission_id
+  AND r.role_name IN ('director-union', 'assistant-union', 'director-dia', 'assistant-dia')
+  AND r.role_category = 'GLOBAL'
+  AND p.permission_name IN ('activities:create', 'activities:update', 'activities:delete');
+
+-- ============================
 -- units:create / units:delete — create is club management; delete is direction
 -- ============================
 INSERT INTO role_permissions (role_permission_id, role_id, permission_id)

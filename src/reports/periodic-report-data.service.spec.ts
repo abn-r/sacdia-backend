@@ -464,20 +464,52 @@ describe('PeriodicReportDataService', () => {
       ...over,
     });
 
-    it('asks for active own or same-club joint activities by activity_date', async () => {
+    it('asks for active activities of the period the section takes part in (owner or active instance)', async () => {
       const { prisma, service } = build();
 
       await service.compute(7, q2);
 
       const where = prisma.activities.findMany.mock.calls[0][0].where;
       expect(where.active).toBe(true);
+      // A joint activity of another section is listed only when this section
+      // has an active instance in it.
       expect(where.OR).toEqual([
         { club_section_id: 7 },
-        { is_joint: true, club_sections: { is: { main_club_id: 10 } } },
+        { activity_instances: { some: { club_section_id: 7, active: true } } },
       ]);
       expect(prisma.activities.findMany.mock.calls[0][0].orderBy[0]).toEqual({
         activity_date: 'asc',
       });
+    });
+
+    it('a joint activity counts only this section members, also when this section owns it', async () => {
+      const { prisma, service } = build();
+      membersOnly(prisma); // the only member is u1
+      prisma.activities.findMany.mockResolvedValue([
+        row({
+          activity_id: 5,
+          is_joint: true,
+          club_section_id: 7,
+          attendees: ['u1', 'x1', 'x2'],
+        }),
+        row({ activity_id: 6, is_joint: false, attendees: ['u1', 'x1'] }),
+        row({ activity_id: 7, is_joint: true, attendees: [] }),
+        row({ activity_id: 8, is_joint: false, attendees: [] }),
+      ]);
+
+      const data = await service.compute(7, q2);
+
+      expect(
+        data.activities.map(({ activity_id, attendees }) => ({
+          activity_id,
+          attendees,
+        })),
+      ).toEqual([
+        { activity_id: 5, attendees: 1 },
+        { activity_id: 6, attendees: 2 },
+        { activity_id: 7, attendees: 0 },
+        { activity_id: 8, attendees: 0 },
+      ]);
     });
 
     it('counts own attendees as listed and narrows club-wide ones to this section members', async () => {

@@ -22,7 +22,7 @@ export type AssignmentQueryInventoryEntry = {
 const baseline = {
   'activities/activities-reminder.service.ts':
     'effectiveWhere|T09|2|2948ae2063cb',
-  'activities/activities.service.ts': 'effectiveWhere|T09|4|01e15b0aca14',
+  'activities/activities.service.ts': 'effectiveWhere|T09|4|6646d6eaec96',
   'admin/admin-reference.service.ts': 'effectiveWhere|T09|1|f9e0a7b798f8',
   'admin/admin-users.service.ts': 'effectiveWhere|T09|5|a9fbcc89fa75',
   'analytics/analytics.service.ts': 'effectiveWhere|T09|9|01ab8142bda8',
@@ -60,7 +60,7 @@ const baseline = {
   'common/authorization/actor-section-scope.ts':
     'effectiveWhere|T09|1|38b239a32e23',
   'common/authorization/periodic-report-people.ts':
-    'historicalWhere|allowlist|3|b07902fc4a9a',
+    'historicalWhere|allowlist|3|9a554caf4e7b',
   'common/authorization/reviewer-scope.service.ts':
     'effectiveWhere|T08|1|abb390052cb4',
   'common/authorization/section-board-snapshot.service.ts':

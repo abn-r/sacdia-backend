@@ -7,6 +7,7 @@ import { ErrorCode } from '../../../errors/error-codes';
 import type { AuthorizationResourceMetadata } from '../../../decorators/authorization-resource.decorator';
 import { getRequestValue, getRequiredNumericValue } from '../request-values';
 import type { PolicyContext, ResourcePolicy } from '../resource-policy';
+import { pastorServesClub } from '../scope/pastor-district';
 import {
   buildInstanceScopeFromSection,
   type InstanceScopeValidator,
@@ -22,28 +23,70 @@ export class ActivityPolicy implements ResourcePolicy<'activity'> {
     private readonly scopes: InstanceScopeValidator,
   ) {}
 
+  /**
+   * Staff of a participating section, territory (`canManageClub`) and, on
+   * routes that opted in, a coordinator who covers a participating section
+   * (`coordinatorSections`: `coordinatorSectionGrant` +
+   * `coordinatorSectionIds` on the request) or the pastor of the activity's
+   * club district (`pastorDistrict`: `pastorDistrictGrant`). Roll-taking
+   * routes set `territoryAlsoRequires` so a read-only territorial role cannot
+   * take attendance through territory.
+   */
   async resolve({
     userId,
     request,
     resolved,
+    requirement,
     resource,
   }: PolicyContext): Promise<boolean> {
     const activityScopeResult = await this.resolveActivityScope(
       request,
       resource,
     );
-    if ('participatingSectionIds' in activityScopeResult) {
-      return this.scopes.validateJointActivityScope(
+    const coordinator = this.scopes.coordinatorSectionsCheck(
+      resolved,
+      requirement,
+      resource,
+    );
+    const mainClubId = activityScopeResult.mainClubId;
+
+    try {
+      if ('participatingSectionIds' in activityScopeResult) {
+        return await this.scopes.validateJointActivityScope(
+          userId,
+          resolved,
+          activityScopeResult,
+          coordinator,
+          request,
+          resource.territoryAlsoRequires,
+        );
+      }
+      const allowed = await this.scopes.validateInstanceScope(
         userId,
         resolved,
         activityScopeResult,
+        coordinator,
+        request,
+        resource.territoryAlsoRequires,
       );
+      if (request?.coordinatorSectionGrant === true) {
+        request.coordinatorSectionIds = [activityScopeResult.instanceId];
+      }
+      return allowed;
+    } catch (error) {
+      if (
+        error instanceof AppForbiddenException &&
+        error.code === ErrorCode.GUARD_CLUB_SCOPE_REQUIRED &&
+        resource.pastorDistrict === true &&
+        (await pastorServesClub(this.prisma, userId, resolved, mainClubId))
+      ) {
+        if (request) {
+          request.pastorDistrictGrant = true;
+        }
+        return true;
+      }
+      throw error;
     }
-    return this.scopes.validateInstanceScope(
-      userId,
-      resolved,
-      activityScopeResult,
-    );
   }
 
   private async resolveActivityScope(
@@ -101,6 +144,7 @@ export class ActivityPolicy implements ResourcePolicy<'activity'> {
       return {
         mainClubId,
         participatingSectionIds,
+        ownerSectionId: activity.club_section_id,
       };
     }
 

@@ -27,7 +27,7 @@ describe('ActivitiesController: the agenda for a linked device (3b)', () => {
     expect(service.findOne).toHaveBeenCalledWith(
       1,
       { userId: 'child-1', sectionId: 5 },
-      { withoutMemberLists: expected },
+      { withoutMemberLists: expected, sectionAttendance: false },
     );
   });
 
@@ -50,6 +50,9 @@ describe('ActivitiesController: the agenda for a linked device (3b)', () => {
     const args = service.findByClub.mock.calls[0];
     expect(args[3]).toBe(5);
     expect(args[4]).toBe('child-1');
-    expect(args[5]).toEqual({ withoutMemberLists: expected });
+    expect(args[5]).toEqual({
+      withoutMemberLists: expected,
+      sectionAttendance: false,
+    });
   });
 });
