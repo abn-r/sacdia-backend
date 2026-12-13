@@ -506,6 +506,8 @@
   "INSURANCE_EVIDENCE_FILE_REQUIRED": "Un justificatif d'achat est requis",
   "INSURANCE_EVIDENCE_NOT_FOUND": "Justificatif d'achat introuvable",
   "INSURANCE_EVIDENCE_OUTSIDE_LOCAL_FIELD": "Vous n'avez pas accès au justificatif de ce champ local",
+  "INSURANCE_COVERAGE_SCOPE_FORBIDDEN": "Votre rôle n'a pas de territoire pour consulter la couverture d'assurance",
+  "INSURANCE_ANNUAL_CONFIG_NO_YEAR": "Aucune année ecclésiastique en cours pour configurer l'assurance annuelle",
   "CLUB_NOT_FOUND": "Club introuvable",
   "CLUB_SECTION_NOT_FOUND": "Section du club introuvable",
   "CLUB_TYPE_NOT_FOUND": "Type de club introuvable ou inactif",

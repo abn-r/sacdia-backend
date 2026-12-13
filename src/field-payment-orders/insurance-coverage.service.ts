@@ -52,6 +52,9 @@ export interface SectionPerson {
 export type PersonInsuranceStatus =
   'covered' | 'in_order' | 'in_review' | 'proof_rejected' | 'uninsured';
 
+/** How the purchase behind a coverage was classified against the deadline. */
+export type CoverageClassification = 'ORDINARY' | 'EXTRAORDINARY';
+
 export interface OverviewCoverage {
   source: 'paid_here' | 'paid_elsewhere' | 'reassigned';
   paid_in_section_name: string | null;
@@ -62,6 +65,8 @@ export interface OverviewCoverage {
   reassigned_from_name: string | null;
   reassigned_by_name: string | null;
   reassigned_at: string | null;
+  /** `null` for legacy purchases without classification. */
+  classification: CoverageClassification | null;
 }
 
 export interface OverviewPerson {
@@ -77,7 +82,18 @@ export interface OverviewPerson {
     folio: string;
     status: string;
     expires_at: string;
+    proof_submitted_at: string | null;
   } | null;
+}
+
+/** Person counts by status; shared by the section, club and territory views. */
+export interface PersonStatusCounts {
+  total: number;
+  covered: number;
+  uninsured: number;
+  in_order: number;
+  in_review: number;
+  proof_rejected: number;
 }
 
 export interface FreeCoverage {
@@ -125,6 +141,29 @@ export function formatUserName(user: UserNameFields | null | undefined) {
   return [user.name, user.paternal_last_name, user.maternal_last_name]
     .filter(Boolean)
     .join(' ');
+}
+
+/** Ids per `IN (...)` query, far below the bind-parameter limit. */
+const IN_CHUNK_SIZE = 5000;
+
+export const emptyStatusCounts = (): PersonStatusCounts => ({
+  total: 0,
+  covered: 0,
+  uninsured: 0,
+  in_order: 0,
+  in_review: 0,
+  proof_rejected: 0,
+});
+
+export function countStatuses(
+  people: ReadonlyArray<{ status: PersonInsuranceStatus }>,
+): PersonStatusCounts {
+  const counts = emptyStatusCounts();
+  for (const person of people) {
+    counts.total += 1;
+    counts[person.status] += 1;
+  }
+  return counts;
 }
 
 const isoDate = (value: Date) => value.toISOString().slice(0, 10);
@@ -189,13 +228,15 @@ export class InsuranceCoverageService {
    */
   private async findSectionAssignments(
     db: CoverageDb,
-    clubSectionId: number,
+    clubSectionId: number | number[],
     year: EcclesiasticalYearInfo | null,
     userIds?: string[],
   ) {
     return db.club_role_assignments.findMany({
       where: {
-        club_section_id: clubSectionId,
+        club_section_id: Array.isArray(clubSectionId)
+          ? { in: clubSectionId }
+          : clubSectionId,
         ...(userIds ? { user_id: { in: userIds } } : {}),
         active: true,
         status: 'active',
@@ -203,6 +244,7 @@ export class InsuranceCoverageService {
       },
       select: {
         user_id: true,
+        club_section_id: true,
         roles: { select: { role_name: true } },
         users: { select: { ...USER_NAME_SELECT, user_image: true } },
       },
@@ -248,26 +290,48 @@ export class InsuranceCoverageService {
     return rows.length > 0;
   }
 
+  /**
+   * (user, club) pairs of `userIds` holding an active assignment in any
+   * section of `clubIds` in the year. `year` skips the year lookup when the
+   * caller already has it.
+   */
+  async findActiveClubMemberships(
+    db: CoverageDb,
+    clubIds: number[],
+    userIds: string[],
+    year?: EcclesiasticalYearInfo | null,
+  ): Promise<Array<{ user_id: string; club_id: number | null }>> {
+    if (userIds.length === 0 || clubIds.length === 0) {
+      return [];
+    }
+    const currentYear =
+      year === undefined ? await this.getCurrentYear(db) : year;
+    const rows = await db.club_role_assignments.findMany({
+      where: {
+        user_id: { in: userIds },
+        active: true,
+        status: 'active',
+        club_sections: { main_club_id: { in: clubIds } },
+        ...(currentYear ? { ecclesiastical_year_id: currentYear.year_id } : {}),
+      },
+      select: {
+        user_id: true,
+        club_sections: { select: { main_club_id: true } },
+      },
+    });
+    return rows.map((row) => ({
+      user_id: row.user_id,
+      club_id: row.club_sections?.main_club_id ?? null,
+    }));
+  }
+
   /** User ids (of `userIds`) holding an active assignment in any section of the club. */
   async findActiveClubUserIds(
     db: CoverageDb,
     clubId: number,
     userIds: string[],
   ): Promise<Set<string>> {
-    if (userIds.length === 0) {
-      return new Set();
-    }
-    const year = await this.getCurrentYear(db);
-    const rows = await db.club_role_assignments.findMany({
-      where: {
-        user_id: { in: userIds },
-        active: true,
-        status: 'active',
-        club_sections: { main_club_id: clubId },
-        ...(year ? { ecclesiastical_year_id: year.year_id } : {}),
-      },
-      select: { user_id: true },
-    });
+    const rows = await this.findActiveClubMemberships(db, [clubId], userIds);
     return new Set(rows.map((row) => row.user_id));
   }
 
@@ -337,6 +401,7 @@ export class InsuranceCoverageService {
               select: {
                 external_reference: true,
                 reviewed_at: true,
+                classification: true,
                 owner_club: { select: { name: true } },
               },
             },
@@ -421,6 +486,7 @@ export class InsuranceCoverageService {
             folio_reference: true,
             status: true,
             expires_at: true,
+            proof_submitted_at: true,
             club_section_id: true,
           },
         },
@@ -609,15 +675,52 @@ export class InsuranceCoverageService {
 
   // ── Section overview ──────────────────────────────────────────────────────
 
-  async getSectionPeople(
-    db: CoverageDb,
-    sectionId: number,
-    year: EcclesiasticalYearInfo | null,
-  ): Promise<SectionPerson[]> {
-    const rows = await this.findSectionAssignments(db, sectionId, year);
+  /** Runs `load` over chunks of ids and concatenates the rows. */
+  private async inChunks<T>(
+    ids: readonly string[],
+    load: (chunk: string[]) => Promise<T[]>,
+  ): Promise<T[]> {
+    if (ids.length === 0) {
+      return [];
+    }
+    const chunks: string[][] = [];
+    for (let i = 0; i < ids.length; i += IN_CHUNK_SIZE) {
+      chunks.push(ids.slice(i, i + IN_CHUNK_SIZE));
+    }
+    const results = await Promise.all(chunks.map(load));
+    return results.flat();
+  }
 
-    const byUser = new Map<string, SectionPerson>();
+  /**
+   * Active members and staff of many sections in the year, in a fixed number
+   * of queries (assignments + class enrollments), keyed by section.
+   */
+  async getSectionsPeople(
+    db: CoverageDb,
+    sectionIds: number[],
+    year: EcclesiasticalYearInfo | null,
+    options: { userIds?: string[]; withClasses?: boolean } = {},
+  ): Promise<Map<number, SectionPerson[]>> {
+    const bySection = new Map<number, Map<string, SectionPerson>>(
+      sectionIds.map((id) => [id, new Map()]),
+    );
+    if (sectionIds.length === 0) {
+      return new Map();
+    }
+    const rows = await this.findSectionAssignments(
+      db,
+      sectionIds,
+      year,
+      options.userIds,
+    );
+
     for (const row of rows) {
+      const byUser = row.club_section_id
+        ? bySection.get(row.club_section_id)
+        : undefined;
+      if (!byUser) {
+        continue;
+      }
       const isStaff = row.roles.role_name !== MEMBER_ROLE_NAME;
       const existing = byUser.get(row.user_id);
       // A person with a staff role is shown as staff even if also enrolled.
@@ -634,26 +737,226 @@ export class InsuranceCoverageService {
       });
     }
 
-    const memberIds = [...byUser.values()]
-      .filter((person) => !person.is_staff)
-      .map((person) => person.user_id);
-    if (memberIds.length > 0 && year) {
-      const enrollments = await db.enrollments.findMany({
-        where: {
-          user_id: { in: memberIds },
-          ecclesiastical_year_id: year.year_id,
-          active: true,
-        },
-        select: { user_id: true, classes: { select: { name: true } } },
-      });
-      for (const enrollment of enrollments) {
-        const person = byUser.get(enrollment.user_id);
-        if (person) {
-          person.class_name = enrollment.classes?.name ?? null;
+    const memberIds = new Set<string>();
+    for (const byUser of bySection.values()) {
+      for (const person of byUser.values()) {
+        if (!person.is_staff) {
+          memberIds.add(person.user_id);
         }
       }
     }
-    return [...byUser.values()];
+    if (memberIds.size > 0 && year && options.withClasses !== false) {
+      const enrollments = await this.inChunks([...memberIds], (chunk) =>
+        db.enrollments.findMany({
+          where: {
+            user_id: { in: chunk },
+            ecclesiastical_year_id: year.year_id,
+            active: true,
+          },
+          select: { user_id: true, classes: { select: { name: true } } },
+        }),
+      );
+      const classByUser = new Map(
+        enrollments.map((enrollment) => [
+          enrollment.user_id,
+          enrollment.classes?.name ?? null,
+        ]),
+      );
+      for (const byUser of bySection.values()) {
+        for (const person of byUser.values()) {
+          if (!person.is_staff && classByUser.has(person.user_id)) {
+            person.class_name = classByUser.get(person.user_id) ?? null;
+          }
+        }
+      }
+    }
+    return new Map(
+      [...bySection.entries()].map(([id, byUser]) => [
+        id,
+        [...byUser.values()],
+      ]),
+    );
+  }
+
+  async getSectionPeople(
+    db: CoverageDb,
+    sectionId: number,
+    year: EcclesiasticalYearInfo | null,
+  ): Promise<SectionPerson[]> {
+    const people = await this.getSectionsPeople(db, [sectionId], year);
+    return people.get(sectionId) ?? [];
+  }
+
+  /**
+   * THE person classifier. Every view (one section, one club, the territory
+   * aggregate, the person search) classifies through this method so they can
+   * never disagree. Per person: `covered` (an ACTIVE assignment of the year,
+   * any section/club/Local Field), else `in_review` / `proof_rejected` /
+   * `in_order` for a live order that has not lapsed, else `uninsured`.
+   *
+   * Lazy expiry of lapsed orders runs first, as the section overview always
+   * did. A fixed number of queries per call, regardless of how many sections
+   * or people: bulk `IN` lookups, chunked only past `IN_CHUNK_SIZE` ids.
+   *
+   * `detailed: false` skips the coverage/order descriptions and the
+   * reassignment lookup (the status is identical); it is what the aggregate
+   * counts use.
+   */
+  async classifySections(
+    db: CoverageDb,
+    sectionIds: number[],
+    year: EcclesiasticalYearInfo,
+    options: { now?: Date; detailed: boolean },
+  ): Promise<Map<number, OverviewPerson[]>> {
+    const peopleBySection = await this.getSectionsPeople(db, sectionIds, year, {
+      withClasses: options.detailed,
+    });
+    return this.classifyPeople(db, peopleBySection, year, options);
+  }
+
+  /**
+   * Classification core, for callers that already hold the people of each
+   * section (the person search narrows them to a handful of users).
+   */
+  async classifyPeople(
+    db: CoverageDb,
+    peopleBySection: Map<number, SectionPerson[]>,
+    year: EcclesiasticalYearInfo,
+    options: { now?: Date; detailed: boolean },
+  ): Promise<Map<number, OverviewPerson[]>> {
+    const now = options.now ?? new Date();
+    const userIds = [
+      ...new Set(
+        [...peopleBySection.values()].flatMap((people) =>
+          people.map((person) => person.user_id),
+        ),
+      ),
+    ];
+    await this.inChunks(userIds, async (chunk) => {
+      await this.releaseExpiredOrders(db, chunk, now);
+      return [];
+    });
+
+    const [coverages, liveLines] = await Promise.all([
+      this.inChunks(userIds, (chunk) =>
+        this.findCoverages(db, year.year_id, chunk),
+      ),
+      this.inChunks(userIds, (chunk) =>
+        this.findLiveOrderLines(db, year.year_id, chunk),
+      ),
+    ]);
+
+    const coverageByUser = new Map<string, (typeof coverages)[number]>();
+    for (const coverage of coverages) {
+      if (coverage.user_id && !coverageByUser.has(coverage.user_id)) {
+        coverageByUser.set(coverage.user_id, coverage);
+      }
+    }
+    const orderByUser = new Map<string, (typeof liveLines)[number]['order']>();
+    for (const line of liveLines) {
+      orderByUser.set(line.beneficiary_user_id, line.order);
+    }
+
+    const reassignInfo = options.detailed
+      ? await this.loadReassignInfo(
+          db,
+          [...coverageByUser.values()].map(
+            (coverage) => coverage.insurance_assignment_id,
+          ),
+          [...coverageByUser.values()].map(
+            (coverage) => coverage.coverage_slot.insurance_coverage_slot_id,
+          ),
+        )
+      : new Map<
+          number,
+          { from_name: string | null; by_name: string | null; at: string }
+        >();
+
+    const result = new Map<number, OverviewPerson[]>();
+    for (const [sectionId, people] of peopleBySection) {
+      const overviewPeople: OverviewPerson[] = people.map((person) => {
+        const coverage = coverageByUser.get(person.user_id);
+        const order = orderByUser.get(person.user_id);
+        let status: PersonInsuranceStatus = 'uninsured';
+        let coverageView: OverviewCoverage | null = null;
+        if (coverage) {
+          status = 'covered';
+          if (options.detailed) {
+            const slot = coverage.coverage_slot;
+            const reassigned = reassignInfo.get(
+              coverage.insurance_assignment_id,
+            );
+            const classification = slot.purchase.classification;
+            coverageView = {
+              source: reassigned
+                ? 'reassigned'
+                : slot.purchasing_section_id === sectionId
+                  ? 'paid_here'
+                  : 'paid_elsewhere',
+              paid_in_section_name:
+                slot.purchasing_section?.club_types?.name ?? null,
+              paid_in_club_name:
+                slot.purchasing_section?.clubs?.name ??
+                slot.purchase.owner_club?.name ??
+                null,
+              order_folio: slot.purchase.external_reference ?? null,
+              approved_at: slot.purchase.reviewed_at?.toISOString() ?? null,
+              valid_until: isoDate(coverage.valid_until),
+              reassigned_from_name: reassigned?.from_name ?? null,
+              reassigned_by_name: reassigned?.by_name ?? null,
+              reassigned_at: reassigned?.at ?? null,
+              classification:
+                classification === 'ORDINARY' ||
+                classification === 'EXTRAORDINARY'
+                  ? classification
+                  : null,
+            };
+          }
+        } else if (order && !isOrderDue(order, now)) {
+          status =
+            order.status === 'PROOF_SUBMITTED'
+              ? 'in_review'
+              : order.status === 'PROOF_REJECTED'
+                ? 'proof_rejected'
+                : order.status === 'ISSUED'
+                  ? 'in_order'
+                  : 'uninsured';
+        }
+
+        const activeOrder =
+          options.detailed && !coverage && status !== 'uninsured' && order
+            ? {
+                order_id: order.field_payment_order_id,
+                folio: order.folio_reference,
+                status: order.status,
+                expires_at: order.expires_at.toISOString(),
+                proof_submitted_at:
+                  order.proof_submitted_at?.toISOString() ?? null,
+              }
+            : null;
+
+        return {
+          user_id: person.user_id,
+          name: person.name,
+          picture: person.picture,
+          role_label: person.is_staff
+            ? person.role_name
+            : (person.class_name ?? 'Miembro'),
+          is_staff: person.is_staff,
+          status,
+          coverage: coverageView,
+          active_order: activeOrder,
+        };
+      });
+
+      overviewPeople.sort(
+        (a, b) =>
+          STATUS_ORDER[a.status] - STATUS_ORDER[b.status] ||
+          a.name.localeCompare(b.name),
+      );
+      result.set(sectionId, overviewPeople);
+    }
+    return result;
   }
 
   async getOverview(sectionId: number): Promise<SectionInsuranceOverview> {
@@ -679,12 +982,14 @@ export class InsuranceCoverageService {
       },
     });
 
-    const people = await this.getSectionPeople(db, sectionId, year);
-    const userIds = people.map((person) => person.user_id);
-    await this.releaseExpiredOrders(db, userIds, now);
+    const classified = await this.classifySections(db, [sectionId], year, {
+      now,
+      detailed: true,
+    });
+    const overviewPeople = classified.get(sectionId) ?? [];
 
     const localFieldId = section?.clubs?.local_field_id;
-    const [cycle, coverages, liveLines, freeCoverages] = await Promise.all([
+    const [cycle, freeCoverages] = await Promise.all([
       section && typeof localFieldId === 'number'
         ? db.insurance_cycle_configs.findFirst({
             where: {
@@ -697,100 +1002,8 @@ export class InsuranceCoverageService {
             orderBy: { insurance_cycle_config_id: 'asc' },
           })
         : Promise.resolve(null),
-      this.findCoverages(db, year.year_id, userIds),
-      this.findLiveOrderLines(db, year.year_id, userIds),
       this.getFreeCoverages(sectionId, { year, db }),
     ]);
-
-    const coverageByUser = new Map<string, (typeof coverages)[number]>();
-    for (const coverage of coverages) {
-      if (coverage.user_id && !coverageByUser.has(coverage.user_id)) {
-        coverageByUser.set(coverage.user_id, coverage);
-      }
-    }
-    const orderByUser = new Map<string, (typeof liveLines)[number]['order']>();
-    for (const line of liveLines) {
-      orderByUser.set(line.beneficiary_user_id, line.order);
-    }
-
-    const reassignInfo = await this.loadReassignInfo(
-      db,
-      [...coverageByUser.values()].map(
-        (coverage) => coverage.insurance_assignment_id,
-      ),
-      [...coverageByUser.values()].map(
-        (coverage) => coverage.coverage_slot.insurance_coverage_slot_id,
-      ),
-    );
-
-    const overviewPeople: OverviewPerson[] = people.map((person) => {
-      const coverage = coverageByUser.get(person.user_id);
-      const order = orderByUser.get(person.user_id);
-      let status: PersonInsuranceStatus = 'uninsured';
-      let coverageView: OverviewCoverage | null = null;
-      if (coverage) {
-        status = 'covered';
-        const slot = coverage.coverage_slot;
-        const reassigned = reassignInfo.get(coverage.insurance_assignment_id);
-        coverageView = {
-          source: reassigned
-            ? 'reassigned'
-            : slot.purchasing_section_id === sectionId
-              ? 'paid_here'
-              : 'paid_elsewhere',
-          paid_in_section_name:
-            slot.purchasing_section?.club_types?.name ?? null,
-          paid_in_club_name:
-            slot.purchasing_section?.clubs?.name ??
-            slot.purchase.owner_club?.name ??
-            null,
-          order_folio: slot.purchase.external_reference ?? null,
-          approved_at: slot.purchase.reviewed_at?.toISOString() ?? null,
-          valid_until: isoDate(coverage.valid_until),
-          reassigned_from_name: reassigned?.from_name ?? null,
-          reassigned_by_name: reassigned?.by_name ?? null,
-          reassigned_at: reassigned?.at ?? null,
-        };
-      } else if (order && !isOrderDue(order, now)) {
-        status =
-          order.status === 'PROOF_SUBMITTED'
-            ? 'in_review'
-            : order.status === 'PROOF_REJECTED'
-              ? 'proof_rejected'
-              : order.status === 'ISSUED'
-                ? 'in_order'
-                : 'uninsured';
-      }
-
-      const activeOrder =
-        !coverage && status !== 'uninsured' && order
-          ? {
-              order_id: order.field_payment_order_id,
-              folio: order.folio_reference,
-              status: order.status,
-              expires_at: order.expires_at.toISOString(),
-            }
-          : null;
-
-      return {
-        user_id: person.user_id,
-        name: person.name,
-        picture: person.picture,
-        role_label: person.is_staff
-          ? person.role_name
-          : (person.class_name ?? 'Miembro'),
-        is_staff: person.is_staff,
-        status,
-        coverage: coverageView,
-        active_order: activeOrder,
-      };
-    });
-
-    overviewPeople.sort(
-      (a, b) =>
-        STATUS_ORDER[a.status] - STATUS_ORDER[b.status] ||
-        a.name.localeCompare(b.name),
-    );
 
     const covered = overviewPeople.filter((p) => p.status === 'covered').length;
     const uninsured = overviewPeople.filter(
@@ -1007,6 +1220,155 @@ export class InsuranceCoverageService {
           .find((candidate) => candidate !== undefined) ?? null;
       const leftAt = leftAtByUser.get(row.user_id as string);
       return {
+        insurance_assignment_id: row.insurance_assignment_id,
+        holder: {
+          user_id: row.user_id as string,
+          name: formatUserName(row.user_subject),
+        },
+        valid_until: isoDate(row.valid_until),
+        order_id: order?.field_payment_order_id ?? null,
+        order_folio:
+          order?.folio_reference ??
+          row.coverage_slot.purchase.external_reference ??
+          null,
+        left_at: leftAt ? leftAt.toISOString() : null,
+      };
+    });
+  }
+
+  /**
+   * Same rule as `getFreeCoverages`, for many sections at once (club overview,
+   * territory aggregate). `sectionClubs` maps each section to its club: a
+   * holder is "free" when they no longer hold an active role in THAT club.
+   * With `detailed: false` only the assignments and the still-in-club lookup
+   * run (what the counts need); `detailed: true` adds order folio and
+   * departure date.
+   */
+  async getFreeCoveragesForSections(
+    db: CoverageDb,
+    year: EcclesiasticalYearInfo,
+    sectionClubs: Map<number, number>,
+    options: { detailed: boolean },
+  ): Promise<Array<FreeCoverage & { club_section_id: number }>> {
+    const sectionIds = [...sectionClubs.keys()];
+    if (sectionIds.length === 0) {
+      return [];
+    }
+    const assignments = await db.insurance_assignments.findMany({
+      where: {
+        subject_type: 'MEMBER',
+        status: 'ACTIVE',
+        user_id: { not: null },
+        valid_until: { gte: this.today() },
+        coverage_slot: {
+          current_section_id: { in: sectionIds },
+          purchase: { cycle_config: { ecclesiastical_year_id: year.year_id } },
+        },
+      },
+      orderBy: { insurance_assignment_id: 'asc' },
+      select: {
+        insurance_assignment_id: true,
+        user_id: true,
+        valid_until: true,
+        user_subject: { select: USER_NAME_SELECT },
+        coverage_slot: {
+          select: {
+            current_section_id: true,
+            assignments: { select: { insurance_assignment_id: true } },
+            purchase: { select: { external_reference: true } },
+          },
+        },
+      },
+    });
+    if (assignments.length === 0) {
+      return [];
+    }
+
+    const clubIds = [...new Set(sectionClubs.values())];
+    const holderIds = [
+      ...new Set(assignments.map((row) => row.user_id as string)),
+    ];
+    const activeRows = await this.inChunks(holderIds, (chunk) =>
+      this.findActiveClubMemberships(db, clubIds, chunk, year),
+    );
+    const stillIn = new Set(
+      activeRows.map((row) => `${row.club_id}:${row.user_id}`),
+    );
+    const clubOf = (row: (typeof assignments)[number]) =>
+      sectionClubs.get(row.coverage_slot.current_section_id) as number;
+    const free = assignments.filter(
+      (row) => !stillIn.has(`${clubOf(row)}:${row.user_id}`),
+    );
+    if (free.length === 0) {
+      return [];
+    }
+
+    const lineByAssignment = new Map<
+      number,
+      { field_payment_order_id: string; folio_reference: string }
+    >();
+    const leftAtByClubUser = new Map<string, Date>();
+    if (options.detailed) {
+      const freeHolderIds = [
+        ...new Set(free.map((row) => row.user_id as string)),
+      ];
+      const [lines, leftRows] = await Promise.all([
+        db.field_payment_order_lines.findMany({
+          where: {
+            insurance_assignment_id: {
+              in: free.flatMap((row) =>
+                row.coverage_slot.assignments.map(
+                  (assignment) => assignment.insurance_assignment_id,
+                ),
+              ),
+            },
+          },
+          select: {
+            insurance_assignment_id: true,
+            order: {
+              select: { field_payment_order_id: true, folio_reference: true },
+            },
+          },
+        }),
+        this.inChunks(freeHolderIds, (chunk) =>
+          db.club_role_assignments.findMany({
+            where: {
+              user_id: { in: chunk },
+              club_sections: { main_club_id: { in: clubIds } },
+            },
+            orderBy: { modified_at: 'desc' },
+            select: {
+              user_id: true,
+              end_date: true,
+              modified_at: true,
+              club_sections: { select: { main_club_id: true } },
+            },
+          }),
+        ),
+      ]);
+      for (const line of lines) {
+        if (line.insurance_assignment_id !== null) {
+          lineByAssignment.set(line.insurance_assignment_id, line.order);
+        }
+      }
+      for (const row of leftRows) {
+        const key = `${row.club_sections?.main_club_id}:${row.user_id}`;
+        if (!leftAtByClubUser.has(key)) {
+          leftAtByClubUser.set(key, row.end_date ?? row.modified_at);
+        }
+      }
+    }
+
+    return free.map((row) => {
+      const order =
+        row.coverage_slot.assignments
+          .map((assignment) =>
+            lineByAssignment.get(assignment.insurance_assignment_id),
+          )
+          .find((candidate) => candidate !== undefined) ?? null;
+      const leftAt = leftAtByClubUser.get(`${clubOf(row)}:${row.user_id}`);
+      return {
+        club_section_id: row.coverage_slot.current_section_id,
         insurance_assignment_id: row.insurance_assignment_id,
         holder: {
           user_id: row.user_id as string,

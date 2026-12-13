@@ -1,4 +1,7 @@
-import { InsuranceCoverageService } from './insurance-coverage.service';
+import {
+  InsuranceCoverageService,
+  countStatuses,
+} from './insurance-coverage.service';
 
 // Fixed "today": 2026-11-17 (America/Mexico_City). Year 5: 2026-01-01 .. 2026-12-31.
 const NOW = new Date('2026-11-17T18:00:00.000Z');
@@ -24,6 +27,7 @@ const person = (
   image: string | null = null,
 ) => ({
   user_id: userId,
+  club_section_id: 11,
   roles: { role_name: role },
   users: {
     name,
@@ -511,6 +515,296 @@ describe('InsuranceCoverageService bridge helpers', () => {
         policy_number: 'ORD1',
       },
       data: { active: false, modified_by_id: 'a1' },
+    });
+  });
+});
+
+describe('InsuranceCoverageService.classifySections (shared classifier)', () => {
+  let prisma: any;
+  let service: InsuranceCoverageService;
+
+  const row = (
+    userId: string,
+    name: string,
+    role: string,
+    sectionId: number,
+  ) => ({ ...person(userId, name, role), club_section_id: sectionId });
+
+  beforeEach(() => {
+    prisma = {
+      club_role_assignments: {
+        findMany: jest
+          .fn()
+          .mockResolvedValue([
+            row('u-cov', 'Cova', 'member', 11),
+            row('u-none', 'Nora', 'member', 11),
+            row('u-rev', 'Rita', 'member', 12),
+            row('u-order', 'Oscar', 'director', 12),
+            row('u-cov', 'Cova', 'member', 12),
+          ]),
+      },
+      enrollments: { findMany: jest.fn().mockResolvedValue([]) },
+      insurance_cycle_configs: {
+        findMany: jest
+          .fn()
+          .mockResolvedValue([{ insurance_cycle_config_id: 33 }]),
+      },
+      insurance_assignments: {
+        findMany: jest.fn().mockResolvedValue([
+          {
+            ...coverage(10, 'u-cov', {
+              slotId: 1,
+              purchasingSection: 11,
+              folio: 'F1',
+            }),
+            coverage_slot: {
+              ...coverage(10, 'u-cov', {
+                slotId: 1,
+                purchasingSection: 11,
+                folio: 'F1',
+              }).coverage_slot,
+              purchase: {
+                external_reference: 'F1',
+                reviewed_at: new Date('2026-03-01T12:00:00.000Z'),
+                classification: 'EXTRAORDINARY',
+                owner_club: { name: 'Club 11' },
+              },
+            },
+          },
+        ]),
+      },
+      insurance_slot_movements: { findMany: jest.fn().mockResolvedValue([]) },
+      field_payment_orders: {
+        findMany: jest.fn().mockResolvedValue([]),
+        updateMany: jest.fn(),
+      },
+      field_payment_order_lines: {
+        findMany: jest.fn().mockResolvedValue([
+          {
+            beneficiary_user_id: 'u-rev',
+            order: {
+              field_payment_order_id: 'ord-rev',
+              folio_reference: 'ORD-REV',
+              status: 'PROOF_SUBMITTED',
+              expires_at: FUTURE,
+              proof_submitted_at: new Date('2026-11-10T09:00:00.000Z'),
+              club_section_id: 12,
+            },
+          },
+          {
+            beneficiary_user_id: 'u-order',
+            order: {
+              field_payment_order_id: 'ord-o',
+              folio_reference: 'ORD-O',
+              status: 'ISSUED',
+              expires_at: FUTURE,
+              proof_submitted_at: null,
+              club_section_id: 12,
+            },
+          },
+        ]),
+      },
+    };
+    service = new InsuranceCoverageService(prisma);
+  });
+
+  it('classifies many sections with one query per table, regardless of section count', async () => {
+    const result = await service.classifySections(prisma, [11, 12], YEAR, {
+      now: NOW,
+      detailed: true,
+    });
+
+    expect(prisma.club_role_assignments.findMany).toHaveBeenCalledTimes(1);
+    expect(prisma.insurance_assignments.findMany).toHaveBeenCalledTimes(1);
+    expect(prisma.field_payment_order_lines.findMany).toHaveBeenCalledTimes(1);
+    expect(
+      prisma.club_role_assignments.findMany.mock.calls[0][0].where
+        .club_section_id,
+    ).toEqual({ in: [11, 12] });
+
+    expect(result.get(11)?.map((p) => [p.user_id, p.status])).toEqual([
+      ['u-none', 'uninsured'],
+      ['u-cov', 'covered'],
+    ]);
+    expect(result.get(12)?.map((p) => [p.user_id, p.status])).toEqual([
+      ['u-order', 'in_order'],
+      ['u-rev', 'in_review'],
+      ['u-cov', 'covered'],
+    ]);
+  });
+
+  it('exposes the purchase classification and the proof timestamp (additive fields)', async () => {
+    const result = await service.classifySections(prisma, [11, 12], YEAR, {
+      now: NOW,
+      detailed: true,
+    });
+    const cov = result.get(11)?.find((p) => p.user_id === 'u-cov');
+    expect(cov?.coverage).toMatchObject({
+      source: 'paid_here',
+      classification: 'EXTRAORDINARY',
+    });
+    // same holder seen from the other section is "paid elsewhere"
+    expect(
+      result.get(12)?.find((p) => p.user_id === 'u-cov')?.coverage?.source,
+    ).toBe('paid_elsewhere');
+    expect(
+      result.get(12)?.find((p) => p.user_id === 'u-rev')?.active_order,
+    ).toMatchObject({
+      status: 'PROOF_SUBMITTED',
+      proof_submitted_at: '2026-11-10T09:00:00.000Z',
+    });
+    expect(
+      result.get(12)?.find((p) => p.user_id === 'u-order')?.active_order,
+    ).toMatchObject({ proof_submitted_at: null });
+  });
+
+  it('maps a legacy (unclassified) purchase to classification null', async () => {
+    prisma.insurance_assignments.findMany.mockResolvedValue([
+      coverage(10, 'u-cov', { slotId: 1, purchasingSection: 11, folio: 'F1' }),
+    ]);
+    const result = await service.classifySections(prisma, [11], YEAR, {
+      now: NOW,
+      detailed: true,
+    });
+    expect(
+      result.get(11)?.find((p) => p.user_id === 'u-cov')?.coverage
+        ?.classification,
+    ).toBeNull();
+  });
+
+  it('gives the same status with detailed true or false (counts path = overview path)', async () => {
+    const detailed = await service.classifySections(prisma, [11, 12], YEAR, {
+      now: NOW,
+      detailed: true,
+    });
+    const light = await service.classifySections(prisma, [11, 12], YEAR, {
+      now: NOW,
+      detailed: false,
+    });
+    for (const sectionId of [11, 12]) {
+      expect(light.get(sectionId)?.map((p) => [p.user_id, p.status])).toEqual(
+        detailed.get(sectionId)?.map((p) => [p.user_id, p.status]),
+      );
+    }
+    expect(light.get(11)?.every((p) => p.coverage === null)).toBe(true);
+  });
+
+  it('countStatuses sums per status', () => {
+    expect(
+      countStatuses([
+        { status: 'covered' },
+        { status: 'covered' },
+        { status: 'in_review' },
+        { status: 'uninsured' },
+      ]),
+    ).toEqual({
+      total: 4,
+      covered: 2,
+      uninsured: 1,
+      in_order: 0,
+      in_review: 1,
+      proof_rejected: 0,
+    });
+  });
+});
+
+describe('InsuranceCoverageService.getFreeCoveragesForSections', () => {
+  const sectionClubs = new Map([
+    [11, 5],
+    [12, 6],
+  ]);
+  const assignment = (id: number, userId: string, section: number) => ({
+    insurance_assignment_id: id,
+    user_id: userId,
+    valid_until: YEAR.end_date,
+    user_subject: {
+      name: userId,
+      paternal_last_name: 'X',
+      maternal_last_name: null,
+    },
+    coverage_slot: {
+      current_section_id: section,
+      assignments: [{ insurance_assignment_id: id }],
+      purchase: { external_reference: `ORD-${id}` },
+    },
+  });
+
+  it('is free per club of the section: still active in THAT club does not count', async () => {
+    const prisma: any = {
+      insurance_assignments: {
+        findMany: jest
+          .fn()
+          .mockResolvedValue([
+            assignment(1, 'left-11', 11),
+            assignment(2, 'stays-11', 11),
+            assignment(3, 'left-12', 12),
+          ]),
+      },
+      club_role_assignments: {
+        findMany: jest.fn().mockResolvedValue([
+          { user_id: 'stays-11', club_sections: { main_club_id: 5 } },
+          // active in club 5, but the slot sits in club 6: still free there
+          { user_id: 'left-12', club_sections: { main_club_id: 5 } },
+        ]),
+      },
+    };
+    const service = new InsuranceCoverageService(prisma);
+    const free = await service.getFreeCoveragesForSections(
+      prisma,
+      YEAR,
+      sectionClubs,
+      { detailed: false },
+    );
+    expect(
+      free.map((f) => [f.insurance_assignment_id, f.club_section_id]),
+    ).toEqual([
+      [1, 11],
+      [3, 12],
+    ]);
+    expect(prisma.insurance_assignments.findMany).toHaveBeenCalledTimes(1);
+    expect(prisma.club_role_assignments.findMany).toHaveBeenCalledTimes(1);
+  });
+
+  it('detailed adds the order folio and the departure date', async () => {
+    const prisma: any = {
+      insurance_assignments: {
+        findMany: jest.fn().mockResolvedValue([assignment(1, 'left', 11)]),
+      },
+      club_role_assignments: {
+        findMany: jest.fn().mockImplementation(({ where }: any) =>
+          where.active === true
+            ? Promise.resolve([])
+            : Promise.resolve([
+                {
+                  user_id: 'left',
+                  end_date: new Date('2026-10-01T00:00:00.000Z'),
+                  modified_at: new Date('2026-10-02T00:00:00.000Z'),
+                  club_sections: { main_club_id: 5 },
+                },
+              ]),
+        ),
+      },
+      field_payment_order_lines: {
+        findMany: jest.fn().mockResolvedValue([
+          {
+            insurance_assignment_id: 1,
+            order: { field_payment_order_id: 'o1', folio_reference: 'ORD9' },
+          },
+        ]),
+      },
+    };
+    const service = new InsuranceCoverageService(prisma);
+    const [item] = await service.getFreeCoveragesForSections(
+      prisma,
+      YEAR,
+      sectionClubs,
+      { detailed: true },
+    );
+    expect(item).toMatchObject({
+      club_section_id: 11,
+      order_id: 'o1',
+      order_folio: 'ORD9',
+      left_at: '2026-10-01T00:00:00.000Z',
     });
   });
 });

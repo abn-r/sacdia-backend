@@ -1236,13 +1236,12 @@ WHERE r.role_name = 'zone-coordinator'
     'attendance:read',
     'activities:read',
 
-    -- ===== Additional ZONE-COORDINATOR permissions (3) =====
+    -- ===== Additional ZONE-COORDINATOR permissions (2) =====
+    -- (insurance:read removed 2026-12-11: coordinators do not enter Seguros)
     -- View coordinator contact info
     'emergency_contacts:read',
     -- View coordinator health info
     'health:read',
-    -- View insurance records
-    'insurance:read',
 
     -- Requests (own domain)
     'requests:read',
@@ -1314,10 +1313,9 @@ WHERE r.role_name = 'general-coordinator'
     'attendance:read',
     'activities:read',
 
-    -- Coordinator welfare (from zone-coordinator)
+    -- Coordinator welfare (from zone-coordinator; no insurance:read since 2026-12-11)
     'emergency_contacts:read',
     'health:read',
-    'insurance:read',
 
     -- Requests (own domain)
     'requests:read',

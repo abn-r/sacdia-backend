@@ -506,6 +506,8 @@
   "INSURANCE_EVIDENCE_FILE_REQUIRED": "O comprovante de compra é obrigatório",
   "INSURANCE_EVIDENCE_NOT_FOUND": "Comprovante de compra não encontrado",
   "INSURANCE_EVIDENCE_OUTSIDE_LOCAL_FIELD": "Você não tem acesso ao comprovante deste Campo Local",
+  "INSURANCE_COVERAGE_SCOPE_FORBIDDEN": "Seu papel não tem um território para consultar a cobertura de seguros",
+  "INSURANCE_ANNUAL_CONFIG_NO_YEAR": "Não há um ano eclesiástico vigente para configurar o seguro anual",
   "CLUB_NOT_FOUND": "Clube não encontrado",
   "CLUB_SECTION_NOT_FOUND": "Seção do clube não encontrada",
   "CLUB_TYPE_NOT_FOUND": "Tipo de clube não encontrado ou inativo",
