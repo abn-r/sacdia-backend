@@ -1,6 +1,16 @@
-import { Injectable, Logger, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  Injectable,
+  Logger,
+  NotFoundException,
+} from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
+import {
+  assertCanOperate,
+  type MaterialsActor,
+} from '../shared/materials-actor';
+import { resolveCollectionAccount } from '../shared/collection-account';
 import type { UpdateConfigDto } from './dto/update-config.dto';
 import type { ConfigDto } from './dto/config.dto';
 
@@ -14,6 +24,8 @@ const CONFIG_SELECT = {
   delivery_options: true,
   updated_at: true,
 } as const;
+
+const CLABE_PATTERN = /^\d{18}$/;
 
 @Injectable()
 export class ConfigService {
@@ -29,26 +41,28 @@ export class ConfigService {
   // ---------------------------------------------------------------------------
 
   async get(localFieldId: number): Promise<ConfigDto> {
-    const row = await this.prisma.materialConfig.findUnique({
-      where: { local_field_id: localFieldId },
-      select: CONFIG_SELECT,
-    });
+    const [row, accounts] = await Promise.all([
+      this.prisma.materialConfig.findUnique({
+        where: { local_field_id: localFieldId },
+        select: { ...CONFIG_SELECT, use_own_account: true },
+      }),
+      resolveCollectionAccount(this.prisma, [localFieldId]),
+    ]);
+    const account = accounts.get(localFieldId) ?? null;
 
-    if (row) {
-      return row;
-    }
-
-    // No row yet — return a placeholder so the UI can render an empty form.
-    // The first PATCH will upsert.
+    // bank_* carry the EFFECTIVE account (override or field instructions).
+    // No row yet → placeholder so the UI can render an empty form.
     return {
       local_field_id: localFieldId,
-      bank_name: null,
-      bank_account_clabe: null,
-      account_holder: null,
-      envio_centavos_default: 0,
-      pickup_address: null,
-      delivery_options: [],
-      updated_at: null,
+      bank_name: account?.bank_name ?? null,
+      bank_account_clabe: account?.clabe ?? null,
+      account_holder: account?.account_holder ?? null,
+      account_source: account?.source ?? null,
+      use_own_account: row?.use_own_account ?? false,
+      envio_centavos_default: row?.envio_centavos_default ?? 0,
+      pickup_address: row?.pickup_address ?? null,
+      delivery_options: row?.delivery_options ?? [],
+      updated_at: row?.updated_at ?? null,
     };
   }
 
@@ -92,7 +106,10 @@ export class ConfigService {
     localFieldId: number,
     dto: UpdateConfigDto,
     userId: string,
+    actor: MaterialsActor,
   ): Promise<ConfigDto> {
+    assertCanOperate(actor, localFieldId);
+
     // Verify the local_field exists. Without this an arbitrary integer would
     // produce a foreign key violation deep in the upsert.
     const lf = await this.prisma.local_fields.findUnique({
@@ -106,9 +123,46 @@ export class ConfigService {
       });
     }
 
+    // The override account must be complete whenever it is switched on,
+    // judged on the state AFTER this update.
+    const current = await this.prisma.materialConfig.findUnique({
+      where: { local_field_id: localFieldId },
+      select: {
+        bank_name: true,
+        account_holder: true,
+        bank_account_clabe: true,
+        use_own_account: true,
+      },
+    });
+    const finalUseOwn =
+      dto.use_own_account ?? current?.use_own_account ?? false;
+    if (finalUseOwn) {
+      const name = (
+        dto.bank_name !== undefined ? dto.bank_name : current?.bank_name
+      )?.trim();
+      const holder = (
+        dto.account_holder !== undefined
+          ? dto.account_holder
+          : current?.account_holder
+      )?.trim();
+      const clabe =
+        dto.bank_account_clabe !== undefined
+          ? dto.bank_account_clabe
+          : current?.bank_account_clabe;
+      if (!name || !holder || !clabe || !CLABE_PATTERN.test(clabe)) {
+        throw new BadRequestException({
+          code: 'override_account_incomplete',
+          message:
+            'use_own_account needs bank_name, account_holder and an 18-digit bank_account_clabe',
+        });
+      }
+    }
+
     const updateData: Prisma.MaterialConfigUncheckedUpdateInput = {
       updated_by: userId,
     };
+    if (dto.use_own_account !== undefined)
+      updateData.use_own_account = dto.use_own_account;
 
     if (dto.bank_name !== undefined) updateData.bank_name = dto.bank_name;
     if (dto.bank_account_clabe !== undefined)
@@ -128,6 +182,7 @@ export class ConfigService {
       update: updateData,
       create: {
         local_field_id: localFieldId,
+        use_own_account: dto.use_own_account ?? false,
         bank_name: dto.bank_name ?? null,
         bank_account_clabe: dto.bank_account_clabe ?? null,
         account_holder: dto.account_holder ?? null,
@@ -139,7 +194,7 @@ export class ConfigService {
             : [],
         updated_by: userId,
       },
-      select: CONFIG_SELECT,
+      select: { local_field_id: true },
     });
 
     this.logger.log({
@@ -148,6 +203,7 @@ export class ConfigService {
       updated_by: userId,
     });
 
-    return updated;
+    // Same shape as GET: bank_* are the effective account.
+    return this.get(updated.local_field_id);
   }
 }

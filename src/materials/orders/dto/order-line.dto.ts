@@ -4,6 +4,8 @@ class OrderLineProductRefDto {
   @ApiProperty() declare id: string;
   @ApiProperty() declare sku: string;
   @ApiProperty() declare title: string;
+  @ApiPropertyOptional({ description: 'Category label (detail route only)' })
+  category_label?: string;
 }
 
 class OrderLineVariantRefDto {
@@ -45,4 +47,11 @@ export class OrderLineDto {
 
   @ApiPropertyOptional({ type: OrderLineVariantRefDto, nullable: true })
   variant_option?: OrderLineVariantRefDto | null;
+
+  @ApiPropertyOptional({
+    nullable: true,
+    description:
+      'Product (or variant option) stock today. Only while the order is en_revision',
+  })
+  stock_today?: number | null;
 }

@@ -27,6 +27,8 @@ import {
   RequirePermissions,
 } from '../../common/decorators';
 import { JwtAuthGuard, PermissionsGuard } from '../../common/guards';
+import { PrismaService } from '../../prisma/prisma.service';
+import { resolveMaterialsActor } from '../shared/materials-actor';
 import {
   MATERIALS_READ,
   MATERIALS_UPLOAD_RECEIPT,
@@ -49,7 +51,10 @@ import { ReceiptFileValidationPipe } from './receipt-file-validation.pipe';
 @AuthorizationResource({ type: 'active_assignment' })
 @Controller('materials/receipts')
 export class ReceiptsController {
-  constructor(private readonly receiptsService: ReceiptsService) {}
+  constructor(
+    private readonly receiptsService: ReceiptsService,
+    private readonly prisma: PrismaService,
+  ) {}
 
   // ---------------------------------------------------------------------------
   // POST /api/v1/materials/receipts/:folio
@@ -128,6 +133,10 @@ export class ReceiptsController {
     description: 'Order folio_referencia or UUID',
   })
   @ApiResponse({ status: 200, type: ApproveComprobanteResponseDto })
+  @ApiResponse({
+    status: 403,
+    description: 'MATERIALS_SUPERVISE_ONLY (union / division)',
+  })
   @ApiResponse({ status: 404, description: 'Order or receipt not found' })
   @ApiResponse({
     status: 409,
@@ -139,12 +148,13 @@ export class ReceiptsController {
     description:
       'Receipt not in pendiente status or order not in aprobada state',
   })
-  approve(
+  async approve(
     @Param('folio') folio: string,
     @Body() dto: ApproveComprobanteDto,
     @Request() req: any,
   ): Promise<ApproveComprobanteResponseDto> {
-    return this.receiptsService.approve(folio, dto, { id: req.user.sub });
+    const actor = await resolveMaterialsActor(this.prisma, req);
+    return this.receiptsService.approve(folio, dto, actor);
   }
 
   // ---------------------------------------------------------------------------
@@ -165,17 +175,23 @@ export class ReceiptsController {
     description: 'Order folio_referencia or UUID',
   })
   @ApiResponse({ status: 200, type: ComprobanteDto })
+  @ApiResponse({
+    status: 403,
+    description: 'MATERIALS_SUPERVISE_ONLY (union / division)',
+  })
   @ApiResponse({ status: 404, description: 'Order or receipt not found' })
   @ApiResponse({
     status: 422,
-    description: 'Receipt not in pendiente status',
+    description:
+      'Order not in aprobada (state_machine_violation) or receipt not in pendiente',
   })
-  reject(
+  async reject(
     @Param('folio') folio: string,
     @Body() dto: RejectComprobanteDto,
     @Request() req: any,
   ): Promise<ComprobanteDto> {
-    return this.receiptsService.reject(folio, dto, { id: req.user.sub });
+    const actor = await resolveMaterialsActor(this.prisma, req);
+    return this.receiptsService.reject(folio, dto, actor);
   }
 
   // ---------------------------------------------------------------------------
@@ -196,23 +212,19 @@ export class ReceiptsController {
   })
   @ApiResponse({ status: 200, type: ListComprobantesDto })
   @ApiResponse({
-    status: 403,
-    description: "Director trying to access another director's order",
+    status: 404,
+    description:
+      'Order not found, not yours (club) or outside your territory (panel)',
   })
-  @ApiResponse({ status: 404, description: 'Order not found' })
-  list(
+  @ApiResponse({
+    status: 409,
+    description: 'MATERIALS_ORDER_FOLIO_AMBIGUOUS — use the order UUID',
+  })
+  async list(
     @Param('folio') folio: string,
     @Request() req: any,
   ): Promise<ListComprobantesDto> {
-    const effectivePermissions: string[] =
-      req.authorization?.effective?.permissions ?? [];
-    const canValidate = effectivePermissions.includes(
-      MATERIALS_VALIDATE_RECEIPT,
-    );
-
-    return this.receiptsService.list(folio, {
-      id: req.user.sub,
-      canValidate,
-    });
+    const actor = await resolveMaterialsActor(this.prisma, req);
+    return this.receiptsService.list(folio, actor);
   }
 }

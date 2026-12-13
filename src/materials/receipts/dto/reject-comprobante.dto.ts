@@ -1,4 +1,5 @@
 import { ApiProperty } from '@nestjs/swagger';
+import { Transform } from 'class-transformer';
 import { IsString, IsUUID, MinLength } from 'class-validator';
 import { MaxLengthIfString } from '../../../common/validation/max-length-if-string.decorator';
 
@@ -20,12 +21,16 @@ export class RejectComprobanteDto {
    */
   @ApiProperty({
     description:
-      'Reason for rejection (required, stored permanently for audit)',
+      'Reason for rejection (trimmed, 5 to 500 characters, stored permanently for audit)',
     example: 'Amount does not match the order total',
+    minLength: 5,
     maxLength: 500,
   })
+  @Transform(({ value }: { value: unknown }) =>
+    typeof value === 'string' ? value.trim() : value,
+  )
   @IsString()
-  @MinLength(1)
+  @MinLength(5)
   @MaxLengthIfString(500)
   declare reject_reason: string;
 }

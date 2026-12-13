@@ -10,7 +10,20 @@ import {
 import { randomUUID } from 'crypto';
 import { PrismaService } from '../../prisma/prisma.service';
 import { EventsPublisher } from '../shared/events.publisher';
-import { assertTransition } from '../orders/state-machine';
+import {
+  assertTransition,
+  type MaterialOrderEstado,
+} from '../orders/state-machine';
+import {
+  assertCanOperate,
+  assertCanRead,
+  type MaterialsActor,
+} from '../shared/materials-actor';
+import {
+  lookupScopeFor,
+  resolveOrderId,
+  type OrderLookupScope,
+} from '../shared/order-lookup';
 import type { FileStorageService } from '../../common/services/file-storage.service';
 import {
   FILE_STORAGE_SERVICE,
@@ -37,21 +50,6 @@ import { decodeMultipartFileName } from '../../common/utils/multipart-file-name'
 const COMPROBANTES_BUCKET = StorageBucketAlias.MATERIALES_COMPROBANTES;
 
 // ---------------------------------------------------------------------------
-// Internal: identifier resolution (mirrors orders.service.ts)
-// ---------------------------------------------------------------------------
-function isUuid(value: string): boolean {
-  return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
-    value,
-  );
-}
-
-function orderIdentifierWhere(folioOrId: string) {
-  return isUuid(folioOrId)
-    ? { id: folioOrId }
-    : { folio_referencia: folioOrId };
-}
-
-// ---------------------------------------------------------------------------
 // Mapper
 // ---------------------------------------------------------------------------
 function mapComprobante(
@@ -73,6 +71,7 @@ function mapComprobante(
     validated_at: Date | null;
   },
   signedUrl: string | null,
+  names: { uploaded?: string | null; validated?: string | null } = {},
 ): ComprobanteDto {
   return {
     id: row.id,
@@ -90,7 +89,27 @@ function mapComprobante(
     reject_reason: row.reject_reason,
     created_at: row.created_at,
     validated_at: row.validated_at,
+    uploaded_by_name: names.uploaded ?? null,
+    validated_by_name: names.validated ?? null,
   };
+}
+
+function fullName(
+  user:
+    | {
+        name: string | null;
+        paternal_last_name: string | null;
+        maternal_last_name: string | null;
+      }
+    | undefined,
+): string | null {
+  if (!user) return null;
+  return (
+    [user.name, user.paternal_last_name, user.maternal_last_name]
+      .filter(Boolean)
+      .join(' ')
+      .trim() || null
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -119,9 +138,12 @@ export class ReceiptsService {
     dto: UploadComprobanteDto,
     actor: { id: string },
   ): Promise<ComprobanteDto> {
-    // Load order
-    const order = await this.prisma.materialOrder.findFirst({
-      where: orderIdentifierWhere(folioOrId),
+    // Load order. The club only finds its own orders by folio (folios are
+    // unique per local field, not globally).
+    const scope: OrderLookupScope = { kind: 'own', userId: actor.id };
+    const orderId = await resolveOrderId(this.prisma, scope, folioOrId);
+    const order = await this.prisma.materialOrder.findUnique({
+      where: { id: orderId },
       select: {
         id: true,
         local_field_id: true,
@@ -178,22 +200,37 @@ export class ReceiptsService {
     const originalFileName =
       decodeMultipartFileName(file.originalname) ?? `${objectUuid}.${ext}`;
 
-    // Step 2: Insert comprobante row
-    // If this fails, the R2 object is orphaned — log for manual cleanup (v1 design decision §6)
-    const comprobante = await this.prisma.materialComprobante
-      .create({
-        data: {
-          order_id: order.id,
-          r2_key: uploadResult.key,
-          file_name: originalFileName,
-          mime_type: mime,
-          size_bytes: file.size,
-          monto_centavos: dto.monto_centavos,
-          ref_bancaria_declarada: dto.ref_bancaria_declarada,
-          fecha_pago: dto.fecha_pago ? new Date(dto.fecha_pago) : null,
-          status: 'pendiente',
-          uploaded_by: actor.id,
-        },
+    // Step 2: Insert comprobante row + (first pending receipt) step_since,
+    // in one transaction. If this fails, the R2 object is orphaned — log for
+    // manual cleanup (v1 design decision §6)
+    const now = new Date();
+    const comprobante = await this.prisma
+      .$transaction(async (tx) => {
+        const pendingBefore = await tx.materialComprobante.count({
+          where: { order_id: order.id, status: 'pendiente' },
+        });
+        const created = await tx.materialComprobante.create({
+          data: {
+            order_id: order.id,
+            r2_key: uploadResult.key,
+            file_name: originalFileName,
+            mime_type: mime,
+            size_bytes: file.size,
+            monto_centavos: dto.monto_centavos,
+            ref_bancaria_declarada: dto.ref_bancaria_declarada,
+            fecha_pago: dto.fecha_pago ? new Date(dto.fecha_pago) : null,
+            status: 'pendiente',
+            uploaded_by: actor.id,
+          },
+        });
+        // waiting_club → receipt: the order enters a step the Local Field owns.
+        if (pendingBefore === 0) {
+          await tx.materialOrder.update({
+            where: { id: order.id },
+            data: { step_since: now },
+          });
+        }
+        return created;
       })
       .catch((err: unknown) => {
         // DB insert failed AFTER successful R2 upload → orphaned object
@@ -222,12 +259,17 @@ export class ReceiptsService {
 
   async list(
     folioOrId: string,
-    actor: { id: string; canValidate: boolean },
+    actor: MaterialsActor,
   ): Promise<ListComprobantesDto> {
-    // Load order (visibility check)
-    const order = await this.prisma.materialOrder.findFirst({
-      where: orderIdentifierWhere(folioOrId),
-      select: { id: true, created_by: true },
+    // Load order (visibility check): club → own orders; panel → reach.
+    const orderId = await resolveOrderId(
+      this.prisma,
+      lookupScopeFor(actor),
+      folioOrId,
+    );
+    const order = await this.prisma.materialOrder.findUnique({
+      where: { id: orderId },
+      select: { id: true, created_by: true, local_field_id: true },
     });
 
     if (!order) {
@@ -237,19 +279,17 @@ export class ReceiptsService {
       });
     }
 
-    // Visibility: director must own the order; validator (campo) can read any
-    if (!actor.canValidate && order.created_by !== actor.id) {
-      throw new ForbiddenException({
-        code: 'order_access_denied',
-        message: 'You are not authorized to view comprobantes for this order',
-      });
-    }
+    assertCanRead(actor, order);
 
     // Fetch all comprobantes for this order, sorted ASC by created_at
     const rows = await this.prisma.materialComprobante.findMany({
       where: { order_id: order.id },
       orderBy: { created_at: 'asc' },
     });
+
+    const names = await this.loadNames(
+      rows.flatMap((r) => [r.uploaded_by, r.validated_by]),
+    );
 
     // Mint signed read URLs for each row (TTL = 15 min = 900 seconds)
     const data: ComprobanteDto[] = await Promise.all(
@@ -270,11 +310,36 @@ export class ReceiptsService {
           });
           // Return null rather than failing the entire list
         }
-        return mapComprobante(row, signedUrl);
+        return mapComprobante(row, signedUrl, {
+          uploaded: names.get(row.uploaded_by) ?? null,
+          validated: row.validated_by
+            ? (names.get(row.validated_by) ?? null)
+            : null,
+        });
       }),
     );
 
     return { data };
+  }
+
+  /** One batched users query for the names shown next to each receipt. */
+  private async loadNames(
+    ids: Array<string | null>,
+  ): Promise<Map<string, string | null>> {
+    const unique = [...new Set(ids.filter((id): id is string => !!id))];
+    const names = new Map<string, string | null>();
+    if (unique.length === 0) return names;
+    const users = await this.prisma.users.findMany({
+      where: { user_id: { in: unique } },
+      select: {
+        user_id: true,
+        name: true,
+        paternal_last_name: true,
+        maternal_last_name: true,
+      },
+    });
+    for (const u of users) names.set(u.user_id, fullName(u));
+    return names;
   }
 
   // -------------------------------------------------------------------------
@@ -285,20 +350,9 @@ export class ReceiptsService {
   async approve(
     folioOrId: string,
     dto: ApproveComprobanteDto,
-    actor: { id: string },
+    actor: MaterialsActor,
   ): Promise<ApproveComprobanteResponseDto> {
-    // Load order
-    const order = await this.prisma.materialOrder.findFirst({
-      where: orderIdentifierWhere(folioOrId),
-      select: { id: true, estado: true },
-    });
-
-    if (!order) {
-      throw new NotFoundException({
-        code: 'order_not_found',
-        message: `Order '${folioOrId}' not found`,
-      });
-    }
+    const order = await this.loadOrderForReview(folioOrId, actor);
 
     // Load target comprobante — must belong to this order
     const comprobante = await this.prisma.materialComprobante.findFirst({
@@ -345,7 +399,7 @@ export class ReceiptsService {
           where: { id: comprobante.id },
           data: {
             status: 'aprobado',
-            validated_by: actor.id,
+            validated_by: actor.userId,
             validated_at: now,
           },
         });
@@ -355,7 +409,8 @@ export class ReceiptsService {
           data: {
             estado: 'pagada',
             paid_at: now,
-            validated_by: actor.id,
+            step_since: now,
+            validated_by: actor.userId,
           },
           include: {
             lines: true,
@@ -370,7 +425,7 @@ export class ReceiptsService {
     this.events.logEvent('comprobante.validated', {
       comprobante_id: updatedComprobante.id,
       order_id: order.id,
-      validated_by: actor.id,
+      validated_by: actor.userId,
     });
     this.events.logEvent('order.paid', {
       order_id: order.id,
@@ -393,8 +448,16 @@ export class ReceiptsService {
       });
     }
 
+    const names = await this.loadNames([
+      updatedComprobante.uploaded_by,
+      actor.userId,
+    ]);
+
     return {
-      comprobante: mapComprobante(updatedComprobante, signedUrl),
+      comprobante: mapComprobante(updatedComprobante, signedUrl, {
+        uploaded: names.get(updatedComprobante.uploaded_by) ?? null,
+        validated: names.get(actor.userId) ?? null,
+      }),
       order: this.mapOrderForResponse(updatedOrder),
     };
   }
@@ -407,18 +470,15 @@ export class ReceiptsService {
   async reject(
     folioOrId: string,
     dto: RejectComprobanteDto,
-    actor: { id: string },
+    actor: MaterialsActor,
   ): Promise<ComprobanteDto> {
-    // Load order
-    const order = await this.prisma.materialOrder.findFirst({
-      where: orderIdentifierWhere(folioOrId),
-      select: { id: true, estado: true },
-    });
+    const order = await this.loadOrderForReview(folioOrId, actor);
 
-    if (!order) {
-      throw new NotFoundException({
-        code: 'order_not_found',
-        message: `Order '${folioOrId}' not found`,
+    // G10: a receipt is only rejected while the order waits for payment.
+    if (order.estado !== 'aprobada') {
+      throw new UnprocessableEntityException({
+        code: 'state_machine_violation',
+        message: `Receipts can only be rejected while the order is 'aprobada' (current: '${order.estado}')`,
       });
     }
 
@@ -442,23 +502,36 @@ export class ReceiptsService {
       });
     }
 
-    // SC-10: order state UNCHANGED (remains aprobada)
+    // SC-10: order state UNCHANGED (remains aprobada); only step_since moves
+    // when no pending receipt is left (receipt → waiting_club).
     const now = new Date();
 
-    const updated = await this.prisma.materialComprobante.update({
-      where: { id: comprobante.id },
-      data: {
-        status: 'rechazado',
-        reject_reason: dto.reject_reason,
-        validated_by: actor.id,
-        validated_at: now,
-      },
+    const updated = await this.prisma.$transaction(async (tx) => {
+      const rejected = await tx.materialComprobante.update({
+        where: { id: comprobante.id },
+        data: {
+          status: 'rechazado',
+          reject_reason: dto.reject_reason,
+          validated_by: actor.userId,
+          validated_at: now,
+        },
+      });
+      const stillPending = await tx.materialComprobante.count({
+        where: { order_id: order.id, status: 'pendiente' },
+      });
+      if (stillPending === 0) {
+        await tx.materialOrder.update({
+          where: { id: order.id },
+          data: { step_since: now },
+        });
+      }
+      return rejected;
     });
 
     this.events.logEvent('comprobante.rejected', {
       comprobante_id: updated.id,
       order_id: order.id,
-      rejected_by: actor.id,
+      rejected_by: actor.userId,
       reject_reason: dto.reject_reason,
     });
 
@@ -478,7 +551,44 @@ export class ReceiptsService {
       });
     }
 
-    return mapComprobante(updated, signedUrl);
+    const names = await this.loadNames([updated.uploaded_by, actor.userId]);
+    return mapComprobante(updated, signedUrl, {
+      uploaded: names.get(updated.uploaded_by) ?? null,
+      validated: names.get(actor.userId) ?? null,
+    });
+  }
+
+  /**
+   * Resolves `:folio` inside the actor's reach and applies the operate rule
+   * (supervise → 403 MATERIALS_SUPERVISE_ONLY, other field → 404).
+   */
+  private async loadOrderForReview(
+    folioOrId: string,
+    actor: MaterialsActor,
+  ): Promise<{
+    id: string;
+    estado: MaterialOrderEstado;
+    local_field_id: number;
+  }> {
+    const orderId = await resolveOrderId(
+      this.prisma,
+      lookupScopeFor(actor),
+      folioOrId,
+    );
+    const order = await this.prisma.materialOrder.findUnique({
+      where: { id: orderId },
+      select: { id: true, estado: true, local_field_id: true },
+    });
+
+    if (!order) {
+      throw new NotFoundException({
+        code: 'order_not_found',
+        message: `Order '${folioOrId}' not found`,
+      });
+    }
+
+    assertCanOperate(actor, order.local_field_id);
+    return order;
   }
 
   // -------------------------------------------------------------------------
@@ -511,6 +621,8 @@ export class ReceiptsService {
     paid_at: Date | null;
     delivered_at: Date | null;
     cancelled_at: Date | null;
+    step_since: Date;
+    refund_done_at: Date | null;
     lines: Array<{
       id: string;
       product_id: string;
@@ -560,6 +672,10 @@ export class ReceiptsService {
         line_total_centavos: l.line_total_centavos,
       })),
       comprobantes_count: order._count.comprobantes,
+      // Only reached after approving a receipt: the order is `pagada`.
+      stage: 'deliver',
+      step_since: order.step_since,
+      refund_done_at: order.refund_done_at,
     };
   }
 }

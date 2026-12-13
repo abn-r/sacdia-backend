@@ -27,16 +27,16 @@ import {
 } from '../../common/decorators';
 import { JwtAuthGuard, PermissionsGuard } from '../../common/guards';
 import { PrismaService } from '../../prisma/prisma.service';
-import { MATERIALS_MANAGE_INVENTORY } from '../shared/permissions';
 import {
-  requireLocalFieldFor,
-  resolveActorLocalField,
-  resolveMaterialsListLocalFieldId,
-} from '../shared/actor-local-field';
+  MATERIALS_MANAGE_INVENTORY,
+  MATERIALS_READ,
+} from '../shared/permissions';
+import { resolveMaterialsActor } from '../shared/materials-actor';
 import { InventoryService } from './inventory.service';
 import { ListInventoryQueryDto } from './dto/list-inventory.query.dto';
 import { CreateProductDto } from './dto/create-product.dto';
 import { UpdateProductDto } from './dto/update-product.dto';
+import { AdjustStockDto } from './dto/adjust-stock.dto';
 import { UpdateVariantStockDto } from './dto/update-variant-stock.dto';
 import {
   InventoryProductDto,
@@ -57,45 +57,60 @@ export class InventoryController {
 
   // ---------------------------------------------------------------------------
   // GET /materials/inventory
-  // REQ-INV-001 — paginated list including inactive products (campo/admin view)
+  // C1 — panel only; rows limited to the actor's reach, `local_field_id` narrows.
   // ---------------------------------------------------------------------------
 
   @Get()
-  @RequirePermissions(MATERIALS_MANAGE_INVENTORY)
+  @RequirePermissions(MATERIALS_READ)
   @ApiOperation({
     summary:
-      "List products for the caller's local_field (admins can pass ?local_field_id=N)",
-  })
-  @ApiQuery({
-    name: 'local_field_id',
-    required: false,
-    type: Number,
-    description:
-      'Required when the caller is an unscoped admin/super-admin. Ignored for LF-scoped callers.',
+      'List products in the actor reach with counters (panel only; includes inactive unless ?active=true)',
   })
   @ApiResponse({ status: 200, type: PaginatedInventoryProductDto })
+  @ApiResponse({
+    status: 403,
+    description:
+      'MATERIALS_PANEL_SCOPE_REQUIRED (club caller), ADMIN_USER_SCOPE_MISSING or local_field_scope_violation',
+  })
   async list(
     @Query() query: ListInventoryQueryDto,
     @Request() req: any,
-    @Query('local_field_id') localFieldIdParam?: string,
   ): Promise<PaginatedInventoryProductDto> {
-    // For listing we permit an unscoped admin to omit local_field_id and see
-    // every LF's inventory at once. Union/division actors see their territory.
-    const override =
-      localFieldIdParam !== undefined
-        ? parseInt(localFieldIdParam, 10)
-        : undefined;
-    const localFieldId = await resolveMaterialsListLocalFieldId(
-      this.prisma,
-      req.authorization,
-      Number.isFinite(override) ? override : undefined,
-    );
-    return this.inventoryService.list(query, localFieldId);
+    const actor = await resolveMaterialsActor(this.prisma, req);
+    return this.inventoryService.list(query, actor);
+  }
+
+  // ---------------------------------------------------------------------------
+  // GET /materials/inventory/:id
+  // C2 — product detail. Single-segment GET: no clash with the POST/PATCH
+  // routes below (different verbs, `:id/stock` and `:id/variants/...` are longer).
+  // ---------------------------------------------------------------------------
+
+  @Get(':id')
+  @RequirePermissions(MATERIALS_READ)
+  @ApiOperation({ summary: 'Get one product (panel only, inside the reach)' })
+  @ApiParam({ name: 'id', type: String })
+  @ApiResponse({ status: 200, type: InventoryProductDto })
+  @ApiResponse({
+    status: 403,
+    description: 'MATERIALS_PANEL_SCOPE_REQUIRED (club caller)',
+  })
+  @ApiResponse({
+    status: 404,
+    description: 'Product not found or out of reach',
+  })
+  async getById(
+    @Param('id', ParseUuidParamPipe) id: string,
+    @Request() req: any,
+  ): Promise<InventoryProductDto> {
+    const actor = await resolveMaterialsActor(this.prisma, req);
+    return this.inventoryService.getById(id, actor);
   }
 
   // ---------------------------------------------------------------------------
   // POST /materials/inventory
-  // REQ-INV-002 — create product
+  // C3 — create product. Operators create in their own field; super-admin
+  // names the field with ?local_field_id=N.
   // ---------------------------------------------------------------------------
 
   @Post()
@@ -103,62 +118,71 @@ export class InventoryController {
   @HttpCode(HttpStatus.CREATED)
   @ApiOperation({
     summary:
-      "Create a product for the caller's local_field (admins can pass ?local_field_id=N)",
+      "Create a product in the caller's local_field (super-admin passes ?local_field_id=N)",
   })
   @ApiQuery({
     name: 'local_field_id',
     required: false,
     type: Number,
     description:
-      'Required when the caller is an unscoped admin/super-admin. Must match the caller scope otherwise.',
+      'Required for super-admin. Must match the own field for field operators.',
   })
   @ApiResponse({ status: 201, type: InventoryProductDto })
   @ApiResponse({ status: 400, description: 'Invalid category or club_type' })
+  @ApiResponse({
+    status: 403,
+    description: 'MATERIALS_SUPERVISE_ONLY (union / division)',
+  })
   @ApiResponse({ status: 409, description: 'SKU already exists in this LF' })
   async create(
     @Body() dto: CreateProductDto,
     @Request() req: any,
     @Query('local_field_id') localFieldIdParam?: string,
   ): Promise<InventoryProductDto> {
-    const scope = await resolveActorLocalField(this.prisma, req.authorization);
-    const override =
-      localFieldIdParam !== undefined
-        ? parseInt(localFieldIdParam, 10)
-        : undefined;
-    const localFieldId = await requireLocalFieldFor(
-      this.prisma,
-      scope,
-      override,
-      'write',
+    const actor = await resolveMaterialsActor(this.prisma, req);
+    const parsed =
+      localFieldIdParam !== undefined ? parseInt(localFieldIdParam, 10) : NaN;
+    return this.inventoryService.create(
+      dto,
+      actor,
+      Number.isFinite(parsed) ? parsed : undefined,
     );
-    return this.inventoryService.create(dto, localFieldId);
   }
 
   // ---------------------------------------------------------------------------
   // PATCH /materials/inventory/:id
-  // REQ-INV-003 — partial update (title, description, price, stock, active)
+  // C4 — partial update (title, description, price, stock, active)
   // ---------------------------------------------------------------------------
 
   @Patch(':id')
   @RequirePermissions(MATERIALS_MANAGE_INVENTORY)
-  @ApiOperation({ summary: 'Partially update a product' })
+  @ApiOperation({ summary: 'Partially update a product (own field only)' })
   @ApiParam({ name: 'id', type: String })
   @ApiResponse({ status: 200, type: InventoryProductDto })
-  @ApiResponse({ status: 404, description: 'Product not found' })
+  @ApiResponse({
+    status: 403,
+    description: 'MATERIALS_SUPERVISE_ONLY (union / division)',
+  })
+  @ApiResponse({
+    status: 404,
+    description: 'Product not found or of another field',
+  })
   @ApiResponse({
     status: 409,
     description: 'Product has open orders (when deactivating)',
   })
-  update(
+  async update(
     @Param('id', ParseUuidParamPipe) id: string,
     @Body() dto: UpdateProductDto,
+    @Request() req: any,
   ): Promise<InventoryProductDto> {
-    return this.inventoryService.update(id, dto);
+    const actor = await resolveMaterialsActor(this.prisma, req);
+    return this.inventoryService.update(id, dto, actor);
   }
 
   // ---------------------------------------------------------------------------
   // DELETE /materials/inventory/:id
-  // REQ-INV-003 — soft-delete: sets active=false
+  // C5 — soft-delete: sets active=false
   // ---------------------------------------------------------------------------
 
   @Delete(':id')
@@ -174,12 +198,57 @@ export class InventoryController {
       },
     },
   })
-  @ApiResponse({ status: 404, description: 'Product not found' })
+  @ApiResponse({
+    status: 403,
+    description: 'MATERIALS_SUPERVISE_ONLY (union / division)',
+  })
+  @ApiResponse({
+    status: 404,
+    description: 'Product not found or of another field',
+  })
   @ApiResponse({ status: 409, description: 'Product has open order lines' })
-  softDelete(
+  async softDelete(
     @Param('id', ParseUuidParamPipe) id: string,
+    @Request() req: any,
   ): Promise<{ id: string; active: false }> {
-    return this.inventoryService.softDelete(id);
+    const actor = await resolveMaterialsActor(this.prisma, req);
+    return this.inventoryService.softDelete(id, actor);
+  }
+
+  // ---------------------------------------------------------------------------
+  // POST /materials/inventory/:id/stock
+  // C6 — add / subtract / set stock, atomic, no history kept (D3)
+  // ---------------------------------------------------------------------------
+
+  @Post(':id/stock')
+  @RequirePermissions(MATERIALS_MANAGE_INVENTORY)
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary:
+      'Adjust stock (add, subtract or set). Products with variants adjust one option.',
+  })
+  @ApiParam({ name: 'id', description: 'Product UUID', type: String })
+  @ApiResponse({ status: 200, type: InventoryProductDto })
+  @ApiResponse({
+    status: 403,
+    description: 'MATERIALS_SUPERVISE_ONLY (union / division)',
+  })
+  @ApiResponse({
+    status: 404,
+    description: 'Product not found, of another field, or option not of it',
+  })
+  @ApiResponse({
+    status: 422,
+    description:
+      'MATERIALS_STOCK_NEGATIVE or MATERIALS_VARIANT_REQUIRED (variants without variant_option_id)',
+  })
+  async adjustStock(
+    @Param('id', ParseUuidParamPipe) id: string,
+    @Body() dto: AdjustStockDto,
+    @Request() req: any,
+  ): Promise<InventoryProductDto> {
+    const actor = await resolveMaterialsActor(this.prisma, req);
+    return this.inventoryService.adjustStock(id, dto, actor);
   }
 
   // ---------------------------------------------------------------------------
@@ -206,11 +275,13 @@ export class InventoryController {
     status: 404,
     description: 'Product or variant option not found',
   })
-  updateVariantStock(
+  async updateVariantStock(
     @Param('id', ParseUuidParamPipe) id: string,
     @Param('variantId', ParseUuidParamPipe) variantId: string,
     @Body() dto: UpdateVariantStockDto,
+    @Request() req: any,
   ): Promise<VariantStockUpdateResponseDto> {
-    return this.inventoryService.updateVariantStock(id, variantId, dto);
+    const actor = await resolveMaterialsActor(this.prisma, req);
+    return this.inventoryService.updateVariantStock(id, variantId, dto, actor);
   }
 }

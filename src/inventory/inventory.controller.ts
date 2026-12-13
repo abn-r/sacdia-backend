@@ -26,6 +26,9 @@ import {
 import { FileInterceptor } from '@nestjs/platform-express';
 import 'multer';
 import { InventoryService } from './inventory.service';
+import { InventorySummaryService } from './inventory-summary.service';
+import { InventorySummaryQueryDto } from './dto/inventory-summary.query.dto';
+import type { ResolvedAuthorizationProfile } from '../common/services/authorization-context.service';
 import { CreateItemDto } from './dto/create-item.dto';
 import { UpdateItemDto } from './dto/update-item.dto';
 import {
@@ -43,7 +46,81 @@ import {
 @UseGuards(JwtAuthGuard, PermissionsGuard)
 @Controller('inventory')
 export class InventoryController {
-  constructor(private readonly inventoryService: InventoryService) {}
+  constructor(
+    private readonly inventoryService: InventoryService,
+    private readonly summaryService: InventorySummaryService,
+  ) {}
+
+  // ========================================
+  // TERRITORY READ MODELS (panel «Inventario de clubes»)
+  // ========================================
+
+  @Get('summary')
+  @RequirePermissions('inventory:read')
+  @AuthorizationResource({
+    type: 'global',
+    bind: [
+      {
+        kind: 'local_field',
+        source: 'query',
+        field: 'local_field_id',
+        optional: true,
+      },
+    ],
+  })
+  @ApiOperation({
+    summary: 'Resumen del inventario de los clubes del territorio del actor',
+    description:
+      'Una fila por club activo con secciones activas: artículos, piezas, regulares, malos, valor estimado (suma de valor por pieza x cantidad) y último cambio (historial). `attention` = al menos un artículo malo o tres regulares.',
+  })
+  @ApiQuery({
+    name: 'local_field_id',
+    required: false,
+    description: 'Acota a un Campo Local dentro del territorio del actor',
+  })
+  @ApiResponse({ status: 200, description: 'Resumen por club' })
+  @ApiResponse({
+    status: 403,
+    description:
+      'INVENTORY_TERRITORY_REQUIRED (rol de club, sin territorio), ADMIN_USER_SCOPE_MISSING o Campo Local fuera del territorio',
+  })
+  async getSummary(
+    @Query() query: InventorySummaryQueryDto,
+    @Req() req: { authorizationProfile: ResolvedAuthorizationProfile },
+  ) {
+    const data = await this.summaryService.getSummary(
+      req.authorizationProfile,
+      query.local_field_id,
+    );
+    return { status: 'success', data };
+  }
+
+  @Get('clubs/:clubId/overview')
+  @RequirePermissions('inventory:read')
+  @AuthorizationResource({ type: 'club', clubIdParam: 'clubId' })
+  @ApiOperation({
+    summary: 'Inventario completo de un club agrupado por sección',
+    description:
+      'Vista territorial (Campo Local, unión, división y administración). Cada artículo tiene la forma de la lista por sección más `last_change_at`. `viewer` indica lo que el actor puede hacer por territorio.',
+  })
+  @ApiParam({ name: 'clubId', description: 'ID del club', example: 3 })
+  @ApiResponse({ status: 200, description: 'Inventario del club' })
+  @ApiResponse({
+    status: 403,
+    description:
+      'INVENTORY_TERRITORY_REQUIRED (rol de club) o club fuera del territorio',
+  })
+  @ApiResponse({ status: 404, description: 'Club no encontrado' })
+  async getClubOverview(
+    @Param('clubId', ParseIntPipe) clubId: number,
+    @Req() req: { authorizationProfile: ResolvedAuthorizationProfile },
+  ) {
+    const data = await this.summaryService.getClubOverview(
+      req.authorizationProfile,
+      clubId,
+    );
+    return { status: 'success', data };
+  }
 
   // ========================================
   // INVENTORY ITEMS
@@ -163,6 +240,7 @@ export class InventoryController {
     idParam: 'clubId',
     instanceTypeSource: 'body',
     instanceTypeField: 'instanceType',
+    territoryAlsoRequires: ['inventory:create'],
   })
   @ApiOperation({
     summary: 'Agregar nuevo item al inventario',
@@ -200,7 +278,11 @@ export class InventoryController {
 
   @Patch('inventory/:id')
   @RequirePermissions('inventory:update')
-  @AuthorizationResource({ type: 'inventory_item', idParam: 'id' })
+  @AuthorizationResource({
+    type: 'inventory_item',
+    idParam: 'id',
+    territoryAlsoRequires: ['inventory:update'],
+  })
   @ApiOperation({
     summary: 'Actualizar un item del inventario',
     description:
@@ -231,7 +313,11 @@ export class InventoryController {
 
   @Post('inventory/:id/evidences')
   @RequirePermissions('inventory:update')
-  @AuthorizationResource({ type: 'inventory_item', idParam: 'id' })
+  @AuthorizationResource({
+    type: 'inventory_item',
+    idParam: 'id',
+    territoryAlsoRequires: ['inventory:update'],
+  })
   @UseInterceptors(
     FileInterceptor('file', { limits: { fileSize: 5 * 1024 * 1024 } }),
   )
@@ -288,7 +374,11 @@ export class InventoryController {
 
   @Delete('inventory/:id')
   @RequirePermissions('inventory:delete')
-  @AuthorizationResource({ type: 'inventory_item', idParam: 'id' })
+  @AuthorizationResource({
+    type: 'inventory_item',
+    idParam: 'id',
+    territoryAlsoRequires: ['inventory:delete'],
+  })
   @ApiOperation({
     summary: 'Eliminar un item del inventario',
     description:

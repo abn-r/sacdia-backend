@@ -5,6 +5,8 @@ import { CategoriesController } from './categories/categories.controller';
 import { CategoriesService } from './categories/categories.service';
 import { ConfigController } from './config/config.controller';
 import { ConfigService } from './config/config.service';
+import { CollectionController } from './config/collection.controller';
+import { CollectionService } from './config/collection.service';
 import { OrdersController } from './orders/orders.controller';
 import { OrdersService } from './orders/orders.service';
 import { FolioService } from './orders/folio.service';
@@ -34,7 +36,8 @@ import { EventsPublisher } from './shared/events.publisher';
  *   - receipts/  → payment receipt upload + approve + reject (POST, GET, POST /approve, POST /reject)
  *
  * Sub-modules (PR5):
- *   - inventory/    → product CRUD (GET, POST, PATCH, DELETE, PATCH /:id/variants/:variantId)
+ *   - inventory/    → product CRUD (GET, GET /:id, POST, PATCH, DELETE, POST /:id/stock, PATCH /:id/variants/:variantId)
+ *   - config/collection → GET /materials/collection («Cobro y entrega», panel only)
  *
  * Infrastructure dependencies:
  *   - PrismaService  — provided globally by PrismaModule (@Global)
@@ -45,6 +48,7 @@ import { EventsPublisher } from './shared/events.publisher';
     CatalogController,
     CategoriesController,
     ConfigController,
+    CollectionController,
     OrdersController,
     ReceiptsController,
     InventoryController,
@@ -53,6 +57,7 @@ import { EventsPublisher } from './shared/events.publisher';
     CatalogService,
     CategoriesService,
     ConfigService,
+    CollectionService,
     OrdersService,
     FolioService,
     StockService,

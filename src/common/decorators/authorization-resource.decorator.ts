@@ -109,7 +109,9 @@ export type AuthorizationResourceMetadata = {
    */
   pastorDistrict?: boolean;
   /**
-   * Opt-in, per route; honored for `activity` resources only. When the scope
+   * Opt-in, per route; honored for `activity`, `inventory_instance` and
+   * `inventory_item` resources (the inventory policies report the denial as
+   * `INVENTORY_TERRITORY_READ_ONLY`). When the scope
    * check is met through TERRITORY (`canManageClub`), the actor's global
    * grants (global roles other than the base `user` role and the coordinator
    * roles, plus direct grants) must ALSO carry every permission listed here;

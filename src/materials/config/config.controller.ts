@@ -31,6 +31,7 @@ import {
   requireLocalFieldFor,
   resolveActorLocalField,
 } from '../shared/actor-local-field';
+import { resolveMaterialsActor } from '../shared/materials-actor';
 import { ConfigService } from './config.service';
 import { UpdateConfigDto } from './dto/update-config.dto';
 import { ConfigDto } from './dto/config.dto';
@@ -121,7 +122,15 @@ export class ConfigController {
       'Required when the caller is an unscoped admin/super-admin; ignored otherwise.',
   })
   @ApiResponse({ status: 200, type: ConfigDto })
-  @ApiResponse({ status: 400, description: 'Invalid CLABE format' })
+  @ApiResponse({
+    status: 400,
+    description:
+      'Invalid CLABE format, or use_own_account without a complete account',
+  })
+  @ApiResponse({
+    status: 403,
+    description: 'MATERIALS_SUPERVISE_ONLY (union / division)',
+  })
   async update(
     @Body() dto: UpdateConfigDto,
     @Request() req: any,
@@ -138,8 +147,9 @@ export class ConfigController {
       override,
       'write',
     );
+    const actor = await resolveMaterialsActor(this.prisma, req);
     const userId: string = req.user.sub;
-    return this.configService.upsert(localFieldId, dto, userId);
+    return this.configService.upsert(localFieldId, dto, userId, actor);
   }
 
   // ---------------------------------------------------------------------------
@@ -169,7 +179,8 @@ export class ConfigController {
       localFieldId,
       'write',
     );
+    const actor = await resolveMaterialsActor(this.prisma, req);
     const userId: string = req.user.sub;
-    return this.configService.upsert(resolvedLfId, dto, userId);
+    return this.configService.upsert(resolvedLfId, dto, userId, actor);
   }
 }

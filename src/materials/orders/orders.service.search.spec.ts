@@ -1,4 +1,5 @@
 import { OrdersService } from './orders.service';
+import { buildMaterialsActor } from '../shared/materials-actor';
 
 describe('OrdersService.list search escaping', () => {
   const prisma = {
@@ -16,23 +17,29 @@ describe('OrdersService.list search escaping', () => {
 
   beforeEach(() => jest.clearAllMocks());
 
-  it('escapes LIKE wildcards in q for folio and creator names', async () => {
+  it('escapes LIKE wildcards in q for folio, creator names and club name', async () => {
     await service.list(
       { q: 'SOL%_1' },
-      { id: 'u1', canApprove: true },
-      undefined,
+      buildMaterialsActor('u1', { level: 'all' }),
     );
 
     const { where } = prisma.materialOrder.findMany.mock.calls[0][0];
     const escaped = 'SOL\\%\\_1';
-    expect(where.OR).toEqual([
-      { folio_referencia: { contains: escaped, mode: 'insensitive' } },
-      { creator: { name: { contains: escaped, mode: 'insensitive' } } },
-      {
-        creator: {
-          paternal_last_name: { contains: escaped, mode: 'insensitive' },
+    expect(where.AND).toContainEqual({
+      OR: [
+        { folio_referencia: { contains: escaped, mode: 'insensitive' } },
+        { creator: { name: { contains: escaped, mode: 'insensitive' } } },
+        {
+          creator: {
+            paternal_last_name: { contains: escaped, mode: 'insensitive' },
+          },
         },
-      },
-    ]);
+        {
+          club_section: {
+            clubs: { name: { contains: escaped, mode: 'insensitive' } },
+          },
+        },
+      ],
+    });
   });
 });

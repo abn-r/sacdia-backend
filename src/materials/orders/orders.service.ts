@@ -6,9 +6,25 @@ import {
   NotFoundException,
   UnprocessableEntityException,
 } from '@nestjs/common';
+import type { Prisma } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import { escapeLikeWildcards } from '../../common/utils/escape-like';
+import {
+  AppBadRequestException,
+  AppUnprocessableEntityException,
+} from '../../common/errors/app.exception';
+import { ErrorCode } from '../../common/errors/error-codes';
 import { EventsPublisher } from '../shared/events.publisher';
+import {
+  assertCanOperate,
+  assertCanRead,
+  assertPanelActor,
+  buildMaterialsActor,
+  canOperateOn,
+  type MaterialsActor,
+} from '../shared/materials-actor';
+import { lookupScopeFor, resolveOrderId } from '../shared/order-lookup';
+import { resolveCollectionAccount } from '../shared/collection-account';
 import {
   computeLineTotal,
   computeSubtotal,
@@ -16,13 +32,21 @@ import {
 } from './totals.calculator';
 import { assertTransition } from './state-machine';
 import { FolioService } from './folio.service';
-import { StockService } from './stock.service';
+import { StockService, isLineShort } from './stock.service';
+import {
+  MATERIALS_LATE_DAYS,
+  computeStage,
+  linePieces,
+  type Stage,
+} from './order-stage';
+import type { BulkUpdateOrderLinesDto } from './dto/bulk-update-order-lines.dto';
 import type { CancelOrderDto } from './dto/cancel-order.dto';
 import type { CreateOrderDto } from './dto/create-order.dto';
 import type { ListOrdersQueryDto } from './dto/list-orders.query.dto';
+import type { OrderCountsQueryDto } from './dto/order-counts.query.dto';
 import type { OrderDto } from './dto/order.dto';
 import type {
-  OrderSummaryDto,
+  OrderSummaryV2Dto,
   PaginatedOrdersDto,
 } from './dto/order-summary.dto';
 import type { UpdateOrderLineDto } from './dto/update-order-line.dto';
@@ -33,8 +57,16 @@ import { clubSectionDisplayLabel } from '../../clubs/section-display';
 const ORDER_INCLUDE = {
   lines: {
     include: {
-      product: { select: { id: true, sku: true, title: true } },
-      variant_option: { select: { id: true, label: true } },
+      product: {
+        select: {
+          id: true,
+          sku: true,
+          title: true,
+          stock: true,
+          category: { select: { label: true } },
+        },
+      },
+      variant_option: { select: { id: true, label: true, stock: true } },
     },
   },
   creator: {
@@ -48,7 +80,7 @@ const ORDER_INCLUDE = {
   club_section: {
     select: {
       club_section_id: true,
-      club_types: { select: { name: true } },
+      club_types: { select: { club_type_id: true, name: true } },
       clubs: { select: { club_id: true, name: true } },
     },
   },
@@ -58,13 +90,41 @@ const ORDER_INCLUDE = {
   _count: { select: { comprobantes: true } },
 } as const;
 
-// ---------------------------------------------------------------------------
-// Internal types
-// ---------------------------------------------------------------------------
+type OrderRow = Prisma.MaterialOrderGetPayload<{
+  include: typeof ORDER_INCLUDE;
+}>;
 
-export interface ActorContext {
-  id: string;
-  canApprove: boolean;
+type UserName = { user_id: string; name: string };
+
+/** Extras only the detail route (GET :folio) fills in. */
+type DetailExtras = {
+  actors: Record<
+    | 'created'
+    | 'approved'
+    | 'validated'
+    | 'delivered'
+    | 'cancelled'
+    | 'refund_done',
+    UserName | null
+  >;
+  collection_preview: OrderDto['collection_preview'];
+  viewer: { can_operate: boolean; operator_field_name: string };
+};
+
+function fullName(
+  user:
+    | {
+        name: string | null;
+        paternal_last_name: string | null;
+        maternal_last_name: string | null;
+      }
+    | undefined,
+): string {
+  if (!user) return '';
+  return [user.name, user.paternal_last_name, user.maternal_last_name]
+    .filter(Boolean)
+    .join(' ')
+    .trim();
 }
 
 // ---------------------------------------------------------------------------
@@ -83,22 +143,55 @@ export class OrdersService {
   ) {}
 
   // -------------------------------------------------------------------------
-  // Identifier resolution
+  // Loading helpers
   // -------------------------------------------------------------------------
-  // en_revision orders have folio_referencia = NULL (allocated on approval).
-  // Admin UI must still address them — so we accept either folio_referencia
-  // (e.g. SOL20260001) or the order UUID in the :folio path segment.
-  // Order matters: try folio_referencia first (cheap UNIQUE), then UUID.
-  private isUuid(value: string): boolean {
-    return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
-      value,
+
+  /**
+   * Resolves `:folio` (UUID or folio inside the actor's reach) and loads the
+   * order with the shared include. 404 `order_not_found` when missing; the
+   * caller applies `assertCanRead` / `assertCanOperate` right after.
+   */
+  private async loadOrder(
+    folioOrId: string,
+    actor: MaterialsActor,
+  ): Promise<OrderRow> {
+    const id = await resolveOrderId(
+      this.prisma,
+      lookupScopeFor(actor),
+      folioOrId,
     );
+    const order = await this.prisma.materialOrder.findUnique({
+      where: { id },
+      include: { ...ORDER_INCLUDE },
+    });
+    if (!order) {
+      throw new NotFoundException({
+        code: 'order_not_found',
+        message: `Order '${folioOrId}' not found`,
+      });
+    }
+    return order;
   }
 
-  private orderIdentifierWhere(folioOrId: string) {
-    return this.isUuid(folioOrId)
-      ? { id: folioOrId }
-      : { folio_referencia: folioOrId };
+  private async loadNames(
+    ids: Array<string | null | undefined>,
+  ): Promise<Map<string, UserName>> {
+    const unique = [...new Set(ids.filter((id): id is string => !!id))];
+    const names = new Map<string, UserName>();
+    if (unique.length === 0) return names;
+    const users = await this.prisma.users.findMany({
+      where: { user_id: { in: unique } },
+      select: {
+        user_id: true,
+        name: true,
+        paternal_last_name: true,
+        maternal_last_name: true,
+      },
+    });
+    for (const u of users) {
+      names.set(u.user_id, { user_id: u.user_id, name: fullName(u) });
+    }
+    return names;
   }
 
   // -------------------------------------------------------------------------
@@ -191,14 +284,18 @@ export class OrdersService {
       });
     }
 
-    // Read envio_centavos_default from the LF's material_config (per-LF row).
-    // Missing row → fallback to 0 (we don't fail order creation just because
-    // the campo hasn't filled in their delivery config yet).
-    const config = await this.prisma.materialConfig.findUnique({
-      where: { local_field_id: localFieldId },
-      select: { envio_centavos_default: true },
-    });
-    const envio_centavos = config?.envio_centavos_default ?? 0;
+    // D10: shipping is frozen NOW and never recomputed. The default applies
+    // only to home delivery; pickup orders pay no shipping. Missing config row
+    // → 0 (we don't fail order creation because the campo hasn't filled in
+    // their delivery config yet).
+    let envio_centavos = 0;
+    if (dto.entrega === 'envio') {
+      const config = await this.prisma.materialConfig.findUnique({
+        where: { local_field_id: localFieldId },
+        select: { envio_centavos_default: true },
+      });
+      envio_centavos = config?.envio_centavos_default ?? 0;
+    }
 
     // Compute line totals (price snapshot from product)
     const computedLines = dto.lines.map((line) => {
@@ -219,6 +316,7 @@ export class OrdersService {
 
     const subtotal_centavos = computeSubtotal(computedLines);
     const total_centavos = computeTotal(subtotal_centavos, envio_centavos);
+    const now = new Date();
 
     // Atomic insert: allocate folio + create order + lines in one transaction.
     // Folio is assigned at creation (not at approval) so directors can quote
@@ -242,6 +340,8 @@ export class OrdersService {
           envio_centavos,
           total_centavos,
           folio_referencia,
+          created_at: now,
+          step_since: now,
           lines: {
             createMany: {
               data: computedLines,
@@ -263,6 +363,46 @@ export class OrdersService {
   }
 
   // -------------------------------------------------------------------------
+  // Line resolution shared by O4 (one line) and O5 (bulk)
+  // -------------------------------------------------------------------------
+
+  /**
+   * R-arch-4 auto-set: 'disponible' → qty, 'agotado' → 0, 'parcial' needs
+   * qty_disponible in [1, line.qty]. Returns the resolved qty_disponible.
+   */
+  private resolveQtyDisponible(
+    line: { qty: number },
+    disponibilidad: 'disponible' | 'parcial' | 'agotado',
+    qtyDisponible: number | undefined | null,
+  ): number {
+    if (disponibilidad === 'disponible') return line.qty;
+    if (disponibilidad === 'agotado') return 0;
+    if (qtyDisponible === undefined || qtyDisponible === null) {
+      throw new BadRequestException({
+        code: 'qty_disponible_required',
+        message: "qty_disponible is required when disponibilidad = 'parcial'",
+      });
+    }
+    if (qtyDisponible < 1 || qtyDisponible > line.qty) {
+      throw new BadRequestException({
+        code: 'qty_disponible_out_of_range',
+        message: `qty_disponible must be >= 1 and <= qty (${line.qty})`,
+      });
+    }
+    return qtyDisponible;
+  }
+
+  private assertLinesEditable(order: { estado: string }): void {
+    // REQ-ORD-009, SC-15: lines are frozen unless order is in en_revision
+    if (order.estado !== 'en_revision') {
+      throw new UnprocessableEntityException({
+        code: 'lines_frozen',
+        message: `Order lines are frozen — order must be in 'en_revision' to edit lines (current: '${order.estado}')`,
+      });
+    }
+  }
+
+  // -------------------------------------------------------------------------
   // T3b.3 — patchLine  (REQ-ORD-006, REQ-ORD-009, R-arch-4, SC-15, SC-16)
   // PATCH /materials/orders/:folio/lines/:lineId
   // -------------------------------------------------------------------------
@@ -271,33 +411,11 @@ export class OrdersService {
     folio: string,
     lineId: string,
     dto: UpdateOrderLineDto,
-    actor: { id: string },
+    actor: MaterialsActor,
   ): Promise<OrderDto> {
-    // R-arch-4 auto-set: resolve qty_disponible before touching the DB
-    // 'disponible' and 'agotado' are fully determined — qty_disponible from body is ignored.
-    // 'parcial' requires qty_disponible in range [1, line.qty].
-    // For 'parcial' we must know line.qty first, so validation happens after load.
-
-    // Load order by folio_referencia OR by UUID (en_revision orders have folio=NULL)
-    const order = await this.prisma.materialOrder.findFirst({
-      where: this.orderIdentifierWhere(folio),
-      include: { ...ORDER_INCLUDE },
-    });
-
-    if (!order) {
-      throw new NotFoundException({
-        code: 'order_not_found',
-        message: `Order '${folio}' not found`,
-      });
-    }
-
-    // REQ-ORD-009, SC-15: lines are frozen unless order is in en_revision
-    if (order.estado !== 'en_revision') {
-      throw new UnprocessableEntityException({
-        code: 'lines_frozen',
-        message: `Order lines are frozen — order must be in 'en_revision' to edit lines (current: '${order.estado}')`,
-      });
-    }
+    const order = await this.loadOrder(folio, actor);
+    assertCanOperate(actor, order.local_field_id);
+    this.assertLinesEditable(order);
 
     // Find the target line
     const line = order.lines.find((l) => l.id === lineId);
@@ -308,28 +426,11 @@ export class OrdersService {
       });
     }
 
-    // R-arch-4 auto-set semantics
-    let resolvedQtyDisponible: number;
-    if (dto.disponibilidad === 'disponible') {
-      resolvedQtyDisponible = line.qty; // auto-set to full qty
-    } else if (dto.disponibilidad === 'agotado') {
-      resolvedQtyDisponible = 0; // auto-set to 0
-    } else {
-      // 'parcial' — qty_disponible is required and must be in [1, line.qty]
-      if (dto.qty_disponible === undefined || dto.qty_disponible === null) {
-        throw new BadRequestException({
-          code: 'qty_disponible_required',
-          message: "qty_disponible is required when disponibilidad = 'parcial'",
-        });
-      }
-      if (dto.qty_disponible < 1 || dto.qty_disponible > line.qty) {
-        throw new BadRequestException({
-          code: 'qty_disponible_out_of_range',
-          message: `qty_disponible must be >= 1 and <= qty (${line.qty})`,
-        });
-      }
-      resolvedQtyDisponible = dto.qty_disponible;
-    }
+    const resolvedQtyDisponible = this.resolveQtyDisponible(
+      line,
+      dto.disponibilidad,
+      dto.qty_disponible,
+    );
 
     const newLineTotal = computeLineTotal(
       line.price_centavos,
@@ -373,7 +474,7 @@ export class OrdersService {
     this.events.logEvent('order.line_patched', {
       order_id: order.id,
       line_id: lineId,
-      actor_id: actor.id,
+      actor_id: actor.userId,
       disponibilidad: dto.disponibilidad,
       qty_disponible: resolvedQtyDisponible,
     });
@@ -382,92 +483,203 @@ export class OrdersService {
   }
 
   // -------------------------------------------------------------------------
-  // T3a.5 — list  (REQ-ORD-003, REQ-ORD-004, SC-11)
+  // O5 — bulkPatchLines  (bulk «Marcar N disponibles»)
+  // PATCH /materials/orders/:folio/lines
   // -------------------------------------------------------------------------
 
+  async bulkPatchLines(
+    folio: string,
+    dto: BulkUpdateOrderLinesDto,
+    actor: MaterialsActor,
+  ): Promise<OrderDto> {
+    const order = await this.loadOrder(folio, actor);
+    assertCanOperate(actor, order.local_field_id);
+    this.assertLinesEditable(order);
+
+    const seen = new Set<string>();
+    const changes = dto.lines.map((item) => {
+      if (seen.has(item.line_id)) {
+        throw new BadRequestException({
+          code: 'duplicate_line_id',
+          message: `Line '${item.line_id}' appears more than once`,
+        });
+      }
+      seen.add(item.line_id);
+
+      const line = order.lines.find((l) => l.id === item.line_id);
+      if (!line) {
+        throw new NotFoundException({
+          code: 'line_not_found',
+          message: `Line '${item.line_id}' does not belong to order '${folio}'`,
+        });
+      }
+      const qty_disponible = this.resolveQtyDisponible(
+        line,
+        item.disponibilidad,
+        item.qty_disponible,
+      );
+      return {
+        id: line.id,
+        disponibilidad: item.disponibilidad,
+        qty_disponible,
+        line_total_centavos: computeLineTotal(
+          line.price_centavos,
+          qty_disponible,
+        ),
+      };
+    });
+
+    const updatedOrder = await this.prisma.$transaction(async (tx) => {
+      for (const change of changes) {
+        await tx.materialOrderLine.update({
+          where: { id: change.id },
+          data: {
+            disponibilidad: change.disponibilidad,
+            qty_disponible: change.qty_disponible,
+            line_total_centavos: change.line_total_centavos,
+          },
+        });
+      }
+
+      // Totals recomputed once, after every line is written.
+      const freshLines = await tx.materialOrderLine.findMany({
+        where: { order_id: order.id },
+        select: { line_total_centavos: true },
+      });
+      const subtotal_centavos = computeSubtotal(freshLines);
+      const total_centavos = computeTotal(
+        subtotal_centavos,
+        order.envio_centavos,
+      );
+
+      return tx.materialOrder.update({
+        where: { id: order.id },
+        data: { subtotal_centavos, total_centavos },
+        include: { ...ORDER_INCLUDE },
+      });
+    });
+
+    this.events.logEvent('order.lines_patched', {
+      order_id: order.id,
+      actor_id: actor.userId,
+      lines: changes.length,
+    });
+
+    return this.mapOrder(updatedOrder);
+  }
+
+  // -------------------------------------------------------------------------
+  // O1 — list  (REQ-ORD-003, REQ-ORD-004, SC-11)
+  // -------------------------------------------------------------------------
+
+  /**
+   * Territory decides visibility: club callers see their own orders
+   * (`clubLocalFieldScope` keeps today's narrowing to their club's field);
+   * operate / supervise callers see the fields in their reach, narrowed by
+   * `query.local_field_id` (outside reach → 403 local_field_scope_violation).
+   */
   async list(
     query: ListOrdersQueryDto,
-    actor: ActorContext,
-    localFieldId: number | number[] | undefined,
+    actor: MaterialsActor,
+    clubLocalFieldScope?: number | number[],
   ): Promise<PaginatedOrdersDto> {
     const page = Math.max(1, query.page ?? 1);
     const pageSize = Math.min(100, Math.max(1, query.pageSize ?? 20));
     const skip = (page - 1) * pageSize;
 
-    const where: any = {};
+    const and: Prisma.MaterialOrderWhereInput[] = [];
 
-    // Per-LF scope: LF-bound callers (director / director-lf / assistant-lf)
-    // only see orders in their local_field. undefined = unscoped admin/super.
-    if (localFieldId !== undefined) {
-      where.local_field_id = Array.isArray(localFieldId)
-        ? { in: localFieldId }
-        : localFieldId;
+    if (actor.mode === 'club') {
+      and.push({ created_by: actor.userId });
+      if (clubLocalFieldScope !== undefined) {
+        and.push({
+          local_field_id: Array.isArray(clubLocalFieldScope)
+            ? { in: clubLocalFieldScope }
+            : clubLocalFieldScope,
+        });
+      }
+    } else {
+      const scoped = this.panelFieldWhere(actor, query.local_field_id);
+      if (scoped) and.push(scoped);
     }
 
-    // REQ-ORD-003: Visibility is server-side.
-    // If the caller does NOT have materiales:approve, force created_by filter.
-    if (!actor.canApprove) {
-      where.created_by = actor.id;
-    }
-
-    if (query.estado) {
-      where.estado = query.estado;
-    }
-
+    if (query.estado) and.push({ estado: query.estado });
     if (query.club_section_id !== undefined) {
-      where.club_section_id = query.club_section_id;
+      and.push({ club_section_id: query.club_section_id });
     }
+    if (query.club_id !== undefined) {
+      and.push({ club_section: { main_club_id: query.club_id } });
+    }
+    if (query.entrega) and.push({ entrega: query.entrega });
+
+    const queueWhere = this.queueWhere(query);
+    if (queueWhere) and.push(queueWhere);
 
     if (query.q) {
-      where.OR = [
-        {
-          folio_referencia: {
-            contains: escapeLikeWildcards(query.q),
-            mode: 'insensitive',
-          },
-        },
-        {
-          creator: {
-            name: {
-              contains: escapeLikeWildcards(query.q),
-              mode: 'insensitive',
+      const contains = escapeLikeWildcards(query.q);
+      and.push({
+        OR: [
+          { folio_referencia: { contains, mode: 'insensitive' } },
+          { creator: { name: { contains, mode: 'insensitive' } } },
+          {
+            creator: {
+              paternal_last_name: { contains, mode: 'insensitive' },
             },
           },
-        },
-        {
-          creator: {
-            paternal_last_name: {
-              contains: escapeLikeWildcards(query.q),
-              mode: 'insensitive',
+          {
+            club_section: {
+              clubs: { name: { contains, mode: 'insensitive' } },
             },
           },
-        },
-      ];
+        ],
+      });
     }
 
+    const where: Prisma.MaterialOrderWhereInput =
+      and.length > 0 ? { AND: and } : {};
+
+    // Fixed number of queries per page: orders, count, lines of the page
+    // (with the stock they are checked against), receipts of the page. The
+    // triage signals (payment data, receipt mismatch, shortage) are computed
+    // from these; never one query per order.
     const [rows, total] = await Promise.all([
       this.prisma.materialOrder.findMany({
         where,
         skip,
         take: pageSize,
-        orderBy: { created_at: 'desc' },
+        orderBy: this.listOrderBy(query),
         select: {
           id: true,
           folio_referencia: true,
           estado: true,
+          entrega: true,
           created_at: true,
+          step_since: true,
+          approved_at: true,
+          paid_at: true,
+          delivered_at: true,
+          cancelled_at: true,
+          cancel_reason: true,
+          refund_pending: true,
+          refund_done_at: true,
           subtotal_centavos: true,
           total_centavos: true,
+          bank_name: true,
+          bank_account_clabe: true,
           creator: {
             select: {
               name: true,
               paternal_last_name: true,
             },
           },
+          local_field: {
+            select: { local_field_id: true, name: true, abbreviation: true },
+          },
           club_section: {
             select: {
-              club_types: { select: { name: true } },
-              clubs: { select: { name: true } },
+              club_section_id: true,
+              club_types: { select: { club_type_id: true, name: true } },
+              clubs: { select: { club_id: true, name: true } },
             },
           },
         },
@@ -475,85 +687,417 @@ export class OrdersService {
       this.prisma.materialOrder.count({ where }),
     ]);
 
-    const data: OrderSummaryDto[] = rows.map((r) => ({
-      id: r.id,
-      folio_referencia: r.folio_referencia,
-      estado: r.estado,
-      created_at: r.created_at,
-      director: {
-        nombre: [r.creator.name, r.creator.paternal_last_name]
-          .filter(Boolean)
-          .join(' '),
-        club: clubSectionDisplayLabel(
-          r.club_section.clubs?.name,
-          r.club_section.club_types?.name,
-        ),
-      },
-      subtotal_centavos: r.subtotal_centavos,
-      total_centavos: r.total_centavos,
-    }));
+    const ids = rows.map((r) => r.id);
+    const [lines, receipts] =
+      ids.length === 0
+        ? [[], []]
+        : await Promise.all([
+            this.prisma.materialOrderLine.findMany({
+              where: { order_id: { in: ids } },
+              select: {
+                order_id: true,
+                qty: true,
+                disponibilidad: true,
+                qty_disponible: true,
+                product: { select: { stock: true } },
+                variant_option: { select: { stock: true } },
+              },
+            }),
+            this.prisma.materialComprobante.findMany({
+              where: { order_id: { in: ids } },
+              select: {
+                order_id: true,
+                status: true,
+                monto_centavos: true,
+                created_at: true,
+              },
+            }),
+          ]);
+
+    const reviewIds = new Set(
+      rows.filter((r) => r.estado === 'en_revision').map((r) => r.id),
+    );
+    const linesByOrder = new Map<
+      string,
+      { count: number; unresolved: number; pieces: number; short: boolean }
+    >();
+    for (const l of lines) {
+      const acc = linesByOrder.get(l.order_id) ?? {
+        count: 0,
+        unresolved: 0,
+        pieces: 0,
+        short: false,
+      };
+      acc.count += 1;
+      if (l.disponibilidad === 'pendiente') acc.unresolved += 1;
+      const pieces = linePieces(l);
+      acc.pieces += pieces;
+      // Shortage: only while the order is in review; an unavailable line
+      // (agotado → 0 pieces) is ignored, like approve skips it.
+      if (
+        reviewIds.has(l.order_id) &&
+        isLineShort(
+          pieces,
+          l.product?.stock ?? 0,
+          l.variant_option ? l.variant_option.stock : null,
+        )
+      ) {
+        acc.short = true;
+      }
+      linesByOrder.set(l.order_id, acc);
+    }
+    const receiptsByOrder = new Map<
+      string,
+      {
+        pending: number;
+        rejected: number;
+        paid: number | null;
+        latestPending: { at: number; amount: number | null } | null;
+      }
+    >();
+    for (const c of receipts) {
+      const acc = receiptsByOrder.get(c.order_id) ?? {
+        pending: 0,
+        rejected: 0,
+        paid: null,
+        latestPending: null,
+      };
+      if (c.status === 'pendiente') {
+        acc.pending += 1;
+        const at = c.created_at ? new Date(c.created_at).getTime() : 0;
+        if (!acc.latestPending || at >= acc.latestPending.at) {
+          acc.latestPending = { at, amount: c.monto_centavos ?? null };
+        }
+      } else if (c.status === 'rechazado') acc.rejected += 1;
+      else if (c.status === 'aprobado') acc.paid = c.monto_centavos;
+      receiptsByOrder.set(c.order_id, acc);
+    }
+
+    const data: OrderSummaryV2Dto[] = rows.map((r) => {
+      const l = linesByOrder.get(r.id) ?? {
+        count: 0,
+        unresolved: 0,
+        pieces: 0,
+        short: false,
+      };
+      const c = receiptsByOrder.get(r.id) ?? {
+        pending: 0,
+        rejected: 0,
+        paid: null,
+        latestPending: null,
+      };
+      return {
+        id: r.id,
+        folio_referencia: r.folio_referencia,
+        estado: r.estado,
+        created_at: r.created_at,
+        director: {
+          nombre: [r.creator.name, r.creator.paternal_last_name]
+            .filter(Boolean)
+            .join(' '),
+          club: clubSectionDisplayLabel(
+            r.club_section.clubs?.name,
+            r.club_section.club_types?.name,
+          ),
+        },
+        subtotal_centavos: r.subtotal_centavos,
+        total_centavos: r.total_centavos,
+        stage: computeStage(r.estado, c.pending),
+        step_since: r.step_since,
+        local_field: {
+          local_field_id: r.local_field.local_field_id,
+          name: r.local_field.name ?? '',
+          abbreviation: r.local_field.abbreviation,
+        },
+        club: {
+          club_id: r.club_section.clubs?.club_id ?? 0,
+          name: r.club_section.clubs?.name ?? '',
+        },
+        section: {
+          club_section_id: r.club_section.club_section_id,
+          club_type_id: r.club_section.club_types?.club_type_id ?? 0,
+          club_type_name: r.club_section.club_types?.name ?? '',
+        },
+        entrega: r.entrega,
+        lines_count: l.count,
+        unresolved_lines: l.unresolved,
+        pieces: l.pieces,
+        receipts: {
+          pending: c.pending,
+          rejected: c.rejected,
+          // D7: the difference is shown, never blocks. Latest pending receipt
+          // vs the order total; no pending receipt or no amount → false.
+          mismatch:
+            c.latestPending !== null &&
+            c.latestPending.amount !== null &&
+            c.latestPending.amount !== r.total_centavos,
+        },
+        has_payment_data:
+          r.estado !== 'en_revision' && !!r.bank_name && !!r.bank_account_clabe,
+        shortage: r.estado === 'en_revision' && l.short,
+        approved_at: r.approved_at,
+        paid_at: r.paid_at,
+        delivered_at: r.delivered_at,
+        cancelled_at: r.cancelled_at,
+        cancel_reason: r.cancel_reason,
+        refund_pending: r.refund_pending,
+        refund_done_at: r.refund_done_at,
+        paid_centavos: c.paid,
+      };
+    });
 
     return { data, total, page, pageSize };
   }
 
-  // -------------------------------------------------------------------------
-  // T3a.6 — getByFolio + historial alias  (REQ-ORD-005, SC-11)
-  // -------------------------------------------------------------------------
-
-  /**
-   * Returns the full order (with lines + comprobantes count).
-   * Visibility: if actor.canApprove === false, order must belong to actor.id. Otherwise 403.
-   * 404 if not found.
-   */
-  async getByFolio(folio: string, actor: ActorContext): Promise<OrderDto> {
-    const order = await this.prisma.materialOrder.findFirst({
-      where: this.orderIdentifierWhere(folio),
-      include: { ...ORDER_INCLUDE },
-    });
-
-    if (!order) {
-      throw new NotFoundException({
-        code: 'order_not_found',
-        message: `Order '${folio}' not found`,
-      });
+  /** Field filter of the panel modes; `requested` must sit inside the reach. */
+  private panelFieldWhere(
+    actor: MaterialsActor,
+    requested: number | undefined,
+  ): Prisma.MaterialOrderWhereInput | null {
+    const reach = actor.readLocalFieldIds;
+    if (requested !== undefined) {
+      if (reach !== 'all' && !reach.includes(requested)) {
+        throw new ForbiddenException({
+          code: 'local_field_scope_violation',
+          message: 'That local_field is outside your territory.',
+        });
+      }
+      return { local_field_id: requested };
     }
-
-    // REQ-ORD-003 / SC-11: director cannot see another director's order
-    if (!actor.canApprove && order.created_by !== actor.id) {
-      throw new ForbiddenException({
-        code: 'order_access_denied',
-        message: 'You are not authorized to view this order',
-      });
-    }
-
-    return this.mapOrder(order);
+    return reach === 'all' ? null : { local_field_id: { in: reach } };
   }
 
+  /** `todo` = review + receipt + deliver (what the Local Field has to do). */
+  private todoWhere(
+    step?: 'review' | 'receipt' | 'deliver',
+  ): Prisma.MaterialOrderWhereInput {
+    const review: Prisma.MaterialOrderWhereInput = { estado: 'en_revision' };
+    const receipt: Prisma.MaterialOrderWhereInput = {
+      estado: 'aprobada',
+      comprobantes: { some: { status: 'pendiente' } },
+    };
+    const deliver: Prisma.MaterialOrderWhereInput = { estado: 'pagada' };
+    if (step === 'review') return review;
+    if (step === 'receipt') return receipt;
+    if (step === 'deliver') return deliver;
+    return { OR: [review, receipt, deliver] };
+  }
+
+  private queueWhere(
+    query: ListOrdersQueryDto,
+  ): Prisma.MaterialOrderWhereInput | null {
+    switch (query.queue) {
+      case 'todo':
+        return this.todoWhere(query.step);
+      case 'waiting':
+        return {
+          estado: 'aprobada',
+          comprobantes: { none: { status: 'pendiente' } },
+        };
+      case 'refunds':
+        return { estado: 'cancelada', refund_pending: true };
+      case 'closed':
+        return query.closed
+          ? { estado: query.closed }
+          : { estado: { in: ['entregada', 'cancelada'] } };
+      default:
+        return null;
+    }
+  }
+
+  private listOrderBy(
+    query: ListOrdersQueryDto,
+  ): Prisma.MaterialOrderOrderByWithRelationInput[] {
+    const sort =
+      query.sort ??
+      (query.queue === 'closed'
+        ? '-step_since'
+        : query.queue
+          ? 'step_since'
+          : '-created_at');
+    // `id` keeps pages stable when several orders share a timestamp.
+    if (sort === 'step_since') return [{ step_since: 'asc' }, { id: 'asc' }];
+    if (sort === '-step_since') return [{ step_since: 'desc' }, { id: 'asc' }];
+    return [{ created_at: 'desc' }, { id: 'asc' }];
+  }
+
+  // -------------------------------------------------------------------------
+  // O2 — counts  (panel only)
+  // GET /materials/orders/counts
+  // -------------------------------------------------------------------------
+
+  async counts(query: OrderCountsQueryDto, actor: MaterialsActor) {
+    assertPanelActor(actor);
+    const scoped = this.panelFieldWhere(actor, query.local_field_id);
+    const base: Prisma.MaterialOrderWhereInput = scoped ?? {};
+    const lateCutoff = new Date(
+      Date.now() - MATERIALS_LATE_DAYS * 24 * 60 * 60 * 1000,
+    );
+    const todo = this.todoWhere();
+    const reach = actor.readLocalFieldIds;
+
+    const [byEstado, receipt, refunds, late, oldest, fields] =
+      await Promise.all([
+        this.prisma.materialOrder.groupBy({
+          by: ['estado'],
+          where: base,
+          _count: { _all: true },
+        }),
+        this.prisma.materialOrder.count({
+          where: { AND: [base, this.todoWhere('receipt')] },
+        }),
+        this.prisma.materialOrder.count({
+          where: { AND: [base, { estado: 'cancelada', refund_pending: true }] },
+        }),
+        this.prisma.materialOrder.count({
+          where: { AND: [base, todo, { step_since: { lt: lateCutoff } }] },
+        }),
+        this.prisma.materialOrder.findFirst({
+          where: { AND: [base, todo] },
+          orderBy: [{ step_since: 'asc' }, { id: 'asc' }],
+          select: { id: true, estado: true, step_since: true },
+        }),
+        this.prisma.local_fields.findMany({
+          where:
+            reach === 'all'
+              ? { active: true }
+              : { local_field_id: { in: reach } },
+          orderBy: { name: 'asc' },
+          select: { local_field_id: true, name: true },
+        }),
+      ]);
+
+    const accounts = await resolveCollectionAccount(
+      this.prisma,
+      fields.map((f) => f.local_field_id),
+    );
+
+    const countOf = (estado: string) =>
+      byEstado.find((g) => g.estado === estado)?._count._all ?? 0;
+    const review = countOf('en_revision');
+    const deliver = countOf('pagada');
+    const approved = countOf('aprobada');
+
+    const tier = actor.tier;
+    const level =
+      tier.level === 'all' ||
+      tier.level === 'division' ||
+      tier.level === 'union' ||
+      tier.level === 'local_field'
+        ? tier.level
+        : 'all';
+    const scopeId =
+      tier.level === 'division'
+        ? tier.divisionId
+        : tier.level === 'union'
+          ? tier.unionId
+          : tier.level === 'local_field'
+            ? tier.localFieldId
+            : null;
+
+    return {
+      viewer: {
+        mode: actor.mode === 'operate' ? 'operate' : 'supervise',
+        scope: { level, id: scopeId },
+        can_operate: actor.mode === 'operate',
+        multi_field: fields.length > 1,
+        fields: fields.map((f) => ({
+          local_field_id: f.local_field_id,
+          name: f.name,
+          has_account: !!accounts.get(f.local_field_id),
+        })),
+      },
+      todo: {
+        total: review + receipt + deliver,
+        review,
+        receipt,
+        deliver,
+        late,
+        oldest: oldest
+          ? {
+              order_id: oldest.id,
+              stage: computeStage(oldest.estado, 1) as
+                'review' | 'receipt' | 'deliver',
+              step_since: oldest.step_since.toISOString(),
+            }
+          : null,
+      },
+      waiting: Math.max(0, approved - receipt),
+      refunds,
+      closed: countOf('entregada') + countOf('cancelada'),
+    };
+  }
+
+  // -------------------------------------------------------------------------
+  // O3 — getByFolio + historial alias  (REQ-ORD-005, SC-11)
+  // -------------------------------------------------------------------------
+
   /**
-   * getById — convenience for internal use or future routes that address by UUID.
-   * Same visibility rules as getByFolio.
+   * Full order (lines, comprobantes count, actors, collection preview).
+   * Club: own orders. Panel: orders of the fields in reach. A miss is 404.
    */
-  async getById(id: string, actor: ActorContext): Promise<OrderDto> {
-    const order = await this.prisma.materialOrder.findUnique({
-      where: { id },
-      include: { ...ORDER_INCLUDE },
+  async getByFolio(folio: string, actor: MaterialsActor): Promise<OrderDto> {
+    const order = await this.loadOrder(folio, actor);
+    assertCanRead(actor, order);
+
+    const pendingReceipts =
+      order.estado === 'aprobada'
+        ? await this.prisma.materialComprobante.count({
+            where: { order_id: order.id, status: 'pendiente' },
+          })
+        : 0;
+
+    const names = await this.loadNames([
+      order.created_by,
+      order.approved_by,
+      order.validated_by,
+      order.delivered_by,
+      order.cancelled_by,
+      order.refund_done_by,
+    ]);
+    const nameOf = (id: string | null) => (id ? (names.get(id) ?? null) : null);
+
+    let collection_preview: OrderDto['collection_preview'] = null;
+    if (order.estado === 'en_revision') {
+      const [accounts, config] = await Promise.all([
+        resolveCollectionAccount(this.prisma, [order.local_field_id]),
+        this.prisma.materialConfig.findUnique({
+          where: { local_field_id: order.local_field_id },
+          select: { pickup_address: true },
+        }),
+      ]);
+      const account = accounts.get(order.local_field_id) ?? null;
+      collection_preview = {
+        account: account
+          ? {
+              bank_name: account.bank_name,
+              account_holder: account.account_holder,
+              clabe: account.clabe,
+              source: account.source,
+            }
+          : null,
+        pickup_address: config?.pickup_address ?? null,
+      };
+    }
+
+    return this.mapOrder(order, {
+      pendingReceipts,
+      detail: {
+        actors: {
+          created: nameOf(order.created_by),
+          approved: nameOf(order.approved_by),
+          validated: nameOf(order.validated_by),
+          delivered: nameOf(order.delivered_by),
+          cancelled: nameOf(order.cancelled_by),
+          refund_done: nameOf(order.refund_done_by),
+        },
+        collection_preview,
+        viewer: {
+          can_operate: canOperateOn(actor, order.local_field_id),
+          operator_field_name: order.local_field.name ?? '',
+        },
+      },
     });
-
-    if (!order) {
-      throw new NotFoundException({
-        code: 'order_not_found',
-        message: `Order '${id}' not found`,
-      });
-    }
-
-    if (!actor.canApprove && order.created_by !== actor.id) {
-      throw new ForbiddenException({
-        code: 'order_access_denied',
-        message: 'You are not authorized to view this order',
-      });
-    }
-
-    return this.mapOrder(order);
   }
 
   /**
@@ -568,28 +1112,22 @@ export class OrdersService {
     // Force created_by = userId regardless of any permission the caller may have.
     // local_field still applies: a director only sees orders within their LF
     // (which already matches every order they themselves created).
-    return this.list(query, { id: userId, canApprove: false }, localFieldId);
+    return this.list(
+      query,
+      buildMaterialsActor(userId, { level: 'open' }),
+      localFieldId,
+    );
   }
 
   // -------------------------------------------------------------------------
   // T3b.4 — approve  (REQ-ORD-007, REQ-ORD-008, REQ-INV-004, REQ-CFG-003,
-  //                    SC-03, SC-04, SC-07, SC-18)
+  //                    SC-03, SC-04, SC-07, SC-18)  + D9 + D10
   // POST /materials/orders/:folio/approve
   // -------------------------------------------------------------------------
 
-  async approve(folioOrId: string, actor: { id: string }): Promise<OrderDto> {
-    // Load order + lines
-    const order = await this.prisma.materialOrder.findFirst({
-      where: this.orderIdentifierWhere(folioOrId),
-      include: { ...ORDER_INCLUDE },
-    });
-
-    if (!order) {
-      throw new NotFoundException({
-        code: 'order_not_found',
-        message: `Order '${folioOrId}' not found`,
-      });
-    }
+  async approve(folioOrId: string, actor: MaterialsActor): Promise<OrderDto> {
+    const order = await this.loadOrder(folioOrId, actor);
+    assertCanOperate(actor, order.local_field_id);
 
     // REQ-ORD-012: assert valid state transition en_revision → aprobada
     assertTransition(order.estado, 'aprobada');
@@ -606,19 +1144,21 @@ export class OrdersService {
       });
     }
 
-    // Fetch config snapshot at approval time (REQ-CFG-003)
-    // The snapshot comes from the order's local_field (per-LF config).
+    // D9: no usable collection account → nothing is written.
+    const accounts = await resolveCollectionAccount(this.prisma, [
+      order.local_field_id,
+    ]);
+    const account = accounts.get(order.local_field_id) ?? null;
+    if (!account) {
+      throw new AppUnprocessableEntityException(
+        ErrorCode.MATERIALS_COLLECTION_ACCOUNT_MISSING,
+      );
+    }
+
     const config = await this.prisma.materialConfig.findUnique({
       where: { local_field_id: order.local_field_id },
-      select: {
-        envio_centavos_default: true,
-        bank_name: true,
-        bank_account_clabe: true,
-        account_holder: true,
-        pickup_address: true,
-      },
+      select: { pickup_address: true },
     });
-    const envio_centavos = config?.envio_centavos_default ?? 0;
 
     const now = new Date();
 
@@ -630,9 +1170,12 @@ export class OrdersService {
       // REQ-INV-004: decrement stock (throws 409 insufficient_stock on failure)
       await this.stockService.decrementForApproval(tx, order.lines);
 
-      // Recompute totals using the line_total_centavos already on record
+      // D10: shipping was frozen at creation; the total never changes here.
       const subtotal_centavos = computeSubtotal(order.lines);
-      const total_centavos = computeTotal(subtotal_centavos, envio_centavos);
+      const total_centavos = computeTotal(
+        subtotal_centavos,
+        order.envio_centavos,
+      );
 
       // Persist state transition + bank snapshot + totals (folio stays)
       const updated = await tx.materialOrder.update({
@@ -640,14 +1183,14 @@ export class OrdersService {
         data: {
           estado: 'aprobada',
           approved_at: now,
-          approved_by: actor.id,
-          envio_centavos,
+          approved_by: actor.userId,
+          step_since: now,
           subtotal_centavos,
           total_centavos,
-          // Bank config snapshot (REQ-CFG-003, ADR-4)
-          bank_name: config?.bank_name ?? null,
-          bank_account_clabe: config?.bank_account_clabe ?? null,
-          account_holder: config?.account_holder ?? null,
+          // Bank config snapshot (REQ-CFG-003, ADR-4): the effective account
+          bank_name: account.bank_name,
+          bank_account_clabe: account.clabe,
+          account_holder: account.account_holder,
           pickup_address: config?.pickup_address ?? null,
         },
         include: { ...ORDER_INCLUDE },
@@ -659,7 +1202,7 @@ export class OrdersService {
     this.events.logEvent('order.approved', {
       order_id: order.id,
       folio_referencia: updatedOrder.folio_referencia,
-      approved_by: actor.id,
+      approved_by: actor.userId,
     });
 
     return this.mapOrder(updatedOrder);
@@ -673,47 +1216,38 @@ export class OrdersService {
   async cancel(
     folioOrId: string,
     dto: CancelOrderDto,
-    actor: ActorContext,
+    actor: MaterialsActor,
   ): Promise<OrderDto> {
-    // Load order + lines (stock restore needs lines)
-    const order = await this.prisma.materialOrder.findFirst({
-      where: this.orderIdentifierWhere(folioOrId),
-      include: { ...ORDER_INCLUDE },
-    });
-
-    if (!order) {
-      throw new NotFoundException({
-        code: 'order_not_found',
-        message: `Order '${folioOrId}' not found`,
-      });
-    }
-
+    const order = await this.loadOrder(folioOrId, actor);
     const currentEstado = order.estado;
+
+    if (actor.mode === 'club') {
+      // The club only sees (and cancels) its own orders.
+      assertCanRead(actor, order);
+    } else {
+      assertCanOperate(actor, order.local_field_id);
+    }
 
     // REQ-ORD-012: assert valid transition (throws 422 state_machine_violation for terminal states)
     assertTransition(currentEstado, 'cancelada');
 
     // Permission rules (spec §3 state machine table):
-    //   en_revision  → director (own) OR campo
-    //   aprobada     → campo only
-    //   pagada       → campo only
-    if (currentEstado === 'en_revision') {
-      // Director can cancel own en_revision order; campo (canApprove) can cancel any
-      if (!actor.canApprove && order.created_by !== actor.id) {
-        throw new ForbiddenException({
-          code: 'cancel_forbidden',
-          message: 'You are not authorized to cancel this order',
-        });
-      }
-    } else {
-      // aprobada or pagada — campo only
-      if (!actor.canApprove) {
-        throw new ForbiddenException({
-          code: 'cancel_forbidden',
-          message:
-            'Only campo local (materiales:approve) can cancel an approved or paid order',
-        });
-      }
+    //   en_revision  → club (own) OR campo local (operator)
+    //   aprobada     → campo local only
+    //   pagada       → campo local only
+    if (actor.mode === 'club' && currentEstado !== 'en_revision') {
+      throw new ForbiddenException({
+        code: 'cancel_forbidden',
+        message: 'Only campo local can cancel an approved or paid order',
+      });
+    }
+
+    // Operators explain the cancellation (>= 10 chars once trimmed); the app
+    // lets the club send any non-empty reason.
+    if (actor.mode !== 'club' && dto.cancel_reason.trim().length < 10) {
+      throw new AppBadRequestException(
+        ErrorCode.MATERIALS_CANCEL_REASON_TOO_SHORT,
+      );
     }
 
     const now = new Date();
@@ -732,8 +1266,9 @@ export class OrdersService {
         data: {
           estado: 'cancelada',
           cancelled_at: now,
-          cancelled_by: actor.id,
+          cancelled_by: actor.userId,
           cancel_reason: dto.cancel_reason,
+          step_since: now,
           ...(refund_pending ? { refund_pending: true } : {}),
         },
         include: { ...ORDER_INCLUDE },
@@ -756,19 +1291,9 @@ export class OrdersService {
   // POST /materials/orders/:folio/deliver
   // -------------------------------------------------------------------------
 
-  async deliver(folioOrId: string, actor: { id: string }): Promise<OrderDto> {
-    // Load order (no lines needed — terminal transition, no concurrent dependency)
-    const order = await this.prisma.materialOrder.findFirst({
-      where: this.orderIdentifierWhere(folioOrId),
-      include: { ...ORDER_INCLUDE },
-    });
-
-    if (!order) {
-      throw new NotFoundException({
-        code: 'order_not_found',
-        message: `Order '${folioOrId}' not found`,
-      });
-    }
+  async deliver(folioOrId: string, actor: MaterialsActor): Promise<OrderDto> {
+    const order = await this.loadOrder(folioOrId, actor);
+    assertCanOperate(actor, order.local_field_id);
 
     // REQ-ORD-012: assert pagada → entregada (throws 422 for any other current state)
     assertTransition(order.estado, 'entregada');
@@ -780,7 +1305,8 @@ export class OrdersService {
       data: {
         estado: 'entregada',
         delivered_at: now,
-        delivered_by: actor.id,
+        delivered_by: actor.userId,
+        step_since: now,
       },
       include: { ...ORDER_INCLUDE },
     });
@@ -791,65 +1317,53 @@ export class OrdersService {
   }
 
   // -------------------------------------------------------------------------
+  // O9 — refundDone  (D5)
+  // POST /materials/orders/:folio/refund-done
+  // -------------------------------------------------------------------------
+
+  async refundDone(
+    folioOrId: string,
+    actor: MaterialsActor,
+  ): Promise<OrderDto> {
+    const order = await this.loadOrder(folioOrId, actor);
+    assertCanOperate(actor, order.local_field_id);
+
+    if (order.estado !== 'cancelada' || !order.refund_pending) {
+      throw new AppUnprocessableEntityException(
+        ErrorCode.MATERIALS_REFUND_NOT_PENDING,
+      );
+    }
+
+    const updatedOrder = await this.prisma.materialOrder.update({
+      where: { id: order.id },
+      data: {
+        refund_pending: false,
+        refund_done_at: new Date(),
+        refund_done_by: actor.userId,
+      },
+      include: { ...ORDER_INCLUDE },
+    });
+
+    this.events.logEvent('order.refund_done', {
+      order_id: order.id,
+      refund_done_by: actor.userId,
+    });
+
+    return this.mapOrder(updatedOrder);
+  }
+
+  // -------------------------------------------------------------------------
   // Private mapper
   // -------------------------------------------------------------------------
 
-  private mapOrder(order: {
-    id: string;
-    folio_referencia: string | null;
-    estado: string;
-    club_section_id: number;
-    created_by: string;
-    approved_by: string | null;
-    validated_by: string | null;
-    delivered_by: string | null;
-    cancelled_by: string | null;
-    subtotal_centavos: number;
-    envio_centavos: number;
-    total_centavos: number;
-    entrega: string;
-    notas: string | null;
-    cancel_reason: string | null;
-    refund_pending: boolean;
-    bank_name: string | null;
-    bank_account_clabe: string | null;
-    account_holder: string | null;
-    pickup_address: string | null;
-    created_at: Date;
-    approved_at: Date | null;
-    paid_at: Date | null;
-    delivered_at: Date | null;
-    cancelled_at: Date | null;
-    lines: Array<{
-      id: string;
-      product_id: string;
-      variant_option_id: string | null;
-      qty: number;
-      price_centavos: number;
-      disponibilidad: string;
-      qty_disponible: number | null;
-      line_total_centavos: number;
-      product?: { id: string; sku: string; title: string } | null;
-      variant_option?: { id: string; label: string } | null;
-    }>;
-    _count: { comprobantes: number };
-    creator: {
-      user_id: string;
-      name: string | null;
-      paternal_last_name: string | null;
-      maternal_last_name: string | null;
-    };
-    club_section: {
-      club_section_id: number;
-      club_types: { name: string | null } | null;
-      clubs: { club_id: number; name: string | null } | null;
-    } | null;
-    local_field: {
-      local_field_id: number;
-      name: string | null;
-      abbreviation: string | null;
-    };
-  }): OrderDto {
+  private mapOrder(
+    order: OrderRow,
+    extra: { pendingReceipts?: number; detail?: DetailExtras } = {},
+  ): OrderDto {
+    const detail = extra.detail;
+    const stage: Stage = computeStage(order.estado, extra.pendingReceipts ?? 0);
+    const showStock = detail !== undefined && order.estado === 'en_revision';
+
     return {
       id: order.id,
       folio_referencia: order.folio_referencia,
@@ -886,11 +1400,25 @@ export class OrdersService {
         qty_disponible: l.qty_disponible,
         line_total_centavos: l.line_total_centavos,
         product: l.product
-          ? { id: l.product.id, sku: l.product.sku, title: l.product.title }
+          ? {
+              id: l.product.id,
+              sku: l.product.sku,
+              title: l.product.title,
+              ...(detail
+                ? { category_label: l.product.category?.label ?? '' }
+                : {}),
+            }
           : null,
         variant_option: l.variant_option
           ? { id: l.variant_option.id, label: l.variant_option.label }
           : null,
+        ...(detail
+          ? {
+              stock_today: showStock
+                ? (l.variant_option?.stock ?? l.product?.stock ?? null)
+                : null,
+            }
+          : {}),
       })),
       comprobantes_count: order._count.comprobantes,
       director: {
@@ -915,6 +1443,29 @@ export class OrdersService {
         name: order.local_field.name,
         abbreviation: order.local_field.abbreviation,
       },
+      stage,
+      step_since: order.step_since,
+      refund_done_at: order.refund_done_at,
+      club: order.club_section?.clubs
+        ? {
+            club_id: order.club_section.clubs.club_id,
+            name: order.club_section.clubs.name ?? '',
+          }
+        : null,
+      section: order.club_section
+        ? {
+            club_section_id: order.club_section.club_section_id,
+            club_type_id: order.club_section.club_types?.club_type_id ?? 0,
+            club_type_name: order.club_section.club_types?.name ?? '',
+          }
+        : null,
+      ...(detail
+        ? {
+            actors: detail.actors,
+            collection_preview: detail.collection_preview,
+            viewer: detail.viewer,
+          }
+        : {}),
     };
   }
 }
