@@ -138,6 +138,37 @@ export class InventoryService {
       orderBy: [{ inventory_category_id: 'asc' }, { name: 'asc' }],
     });
 
+    return {
+      data: await this.serializeItems(items),
+      meta: {
+        total_items: items.length,
+        total_value_estimated: null,
+        club_id: section.main_club_id,
+        club_section_id: section.club_section_id,
+      },
+    };
+  }
+
+  /**
+   * Item list shape shared by the section list and the club overview:
+   * translated category, extended fields and signed evidence URLs. Two
+   * queries regardless of the number of items (categories, evidences).
+   */
+  async serializeItems(
+    items: Array<
+      InventoryExtendedRow & {
+        club_inventory_id: number;
+        name: string;
+        description: string | null;
+        inventory_category_id: number | null;
+        amount: number | null;
+        club_section_id: number | null;
+        active: boolean;
+        created_at: Date | null;
+        modified_at: Date | null;
+      }
+    >,
+  ) {
     // Obtener categorías únicas
     const locale = this.translationService.getCurrentLocale();
     const categoryIds = [
@@ -168,38 +199,30 @@ export class InventoryService {
       items.map((item) => item.club_inventory_id),
     );
 
-    return {
-      data: items.map((item) => {
-        const category = item.inventory_category_id
-          ? categoryMap.get(item.inventory_category_id)
-          : null;
-        return {
-          inventory_id: item.club_inventory_id,
-          name: item.name,
-          description: item.description,
-          inventory_category_id: item.inventory_category_id,
-          category: category
-            ? {
-                category_id: category.inventory_category_id,
-                name: category.name,
-              }
-            : null,
-          amount: item.amount,
-          club_section_id: item.club_section_id,
-          ...serializeExtendedFields(item),
-          active: item.active,
-          created_at: item.created_at,
-          updated_at: item.modified_at,
-          evidences: evidencesByInventoryId.get(item.club_inventory_id) ?? [],
-        };
-      }),
-      meta: {
-        total_items: items.length,
-        total_value_estimated: null,
-        club_id: section.main_club_id,
-        club_section_id: section.club_section_id,
-      },
-    };
+    return items.map((item) => {
+      const category = item.inventory_category_id
+        ? categoryMap.get(item.inventory_category_id)
+        : null;
+      return {
+        inventory_id: item.club_inventory_id,
+        name: item.name,
+        description: item.description,
+        inventory_category_id: item.inventory_category_id,
+        category: category
+          ? {
+              category_id: category.inventory_category_id,
+              name: category.name,
+            }
+          : null,
+        amount: item.amount,
+        club_section_id: item.club_section_id,
+        ...serializeExtendedFields(item),
+        active: item.active,
+        created_at: item.created_at,
+        updated_at: item.modified_at,
+        evidences: evidencesByInventoryId.get(item.club_inventory_id) ?? [],
+      };
+    });
   }
 
   /**

@@ -1446,10 +1446,10 @@ WHERE r.role_name = 'assistant-lf'
     'camporee_events:create',
     'camporee_events:update',
     'camporee_events:delete',
+    -- inventory:read only (decision 2026-12-11): territorial roles read club
+    -- inventory; create/update/delete belong to the club and to admin. The
+    -- director-lf / union / division copies follow this list.
     'inventory:read',
-    'inventory:create',
-    'inventory:update',
-    'inventory:delete',
 
     -- Treasurer-level
     'finances:read',
@@ -1922,11 +1922,7 @@ INSERT INTO role_permissions (role_permission_id, role_id, permission_id)
 SELECT gen_random_uuid(), r.role_id, p.permission_id
 FROM roles r
 CROSS JOIN permissions p
-WHERE r.role_name IN (
-    'assistant-lf', 'director-lf',
-    'assistant-union', 'director-union',
-    'assistant-dia', 'director-dia'
-  )
+WHERE r.role_name IN ('assistant-lf', 'director-lf')
   AND r.role_category = 'GLOBAL'
   AND r.active = true
   AND p.active = true
@@ -1938,6 +1934,23 @@ WHERE r.role_name IN (
     'materiales:manage-inventory',
     'materiales:configure'
   )
+ON CONFLICT (role_id, permission_id) DO NOTHING;
+
+-- Union and division only supervise orders (decision 2026-12-11, Materiales V2):
+-- they read; the Local Field operates. Same rows as migration
+-- 20261211130000_materials_inventory_supervision_grants.
+INSERT INTO role_permissions (role_permission_id, role_id, permission_id)
+SELECT gen_random_uuid(), r.role_id, p.permission_id
+FROM roles r
+CROSS JOIN permissions p
+WHERE r.role_name IN (
+    'assistant-union', 'director-union',
+    'assistant-dia', 'director-dia'
+  )
+  AND r.role_category = 'GLOBAL'
+  AND r.active = true
+  AND p.active = true
+  AND p.permission_name = 'materiales:read'
 ON CONFLICT (role_id, permission_id) DO NOTHING;
 
 -- ============================
@@ -2990,6 +3003,20 @@ WHERE admin.role_name = 'admin'
         'director-dia', 'assistant-dia'
       )
   )
+ON CONFLICT (role_id, permission_id) DO NOTHING;
+
+-- admin keeps inventory:delete (decision 2026-12-11, Materiales V2). Territorial
+-- roles no longer hold it, so the block above stops granting it: explicit grant.
+-- assistant-admin never gets :delete.
+INSERT INTO role_permissions (role_permission_id, role_id, permission_id)
+SELECT gen_random_uuid(), r.role_id, p.permission_id
+FROM roles r
+CROSS JOIN permissions p
+WHERE r.role_name = 'admin'
+  AND r.role_category = 'GLOBAL'
+  AND r.active = true
+  AND p.active = true
+  AND p.permission_name = 'inventory:delete'
 ON CONFLICT (role_id, permission_id) DO NOTHING;
 
 -- ============================

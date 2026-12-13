@@ -1,4 +1,4 @@
-import { ApiProperty } from '@nestjs/swagger';
+import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 
 /**
  * Full comprobante response DTO.
@@ -63,6 +63,18 @@ export class ComprobanteDto {
 
   @ApiProperty({ description: 'Order ID this comprobante belongs to' })
   declare order_id: string;
+
+  @ApiPropertyOptional({
+    nullable: true,
+    description: 'Full name of the user who uploaded the comprobante',
+  })
+  uploaded_by_name?: string | null;
+
+  @ApiPropertyOptional({
+    nullable: true,
+    description: 'Full name of the user who approved or rejected it',
+  })
+  validated_by_name?: string | null;
 }
 
 /**

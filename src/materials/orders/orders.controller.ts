@@ -31,8 +31,11 @@ import {
   MATERIALS_READ,
 } from '../shared/permissions';
 import { resolveMaterialsListLocalFieldId } from '../shared/actor-local-field';
+import { resolveMaterialsActor } from '../shared/materials-actor';
 import { OrdersService } from './orders.service';
+import { BulkUpdateOrderLinesDto } from './dto/bulk-update-order-lines.dto';
 import { CancelOrderDto } from './dto/cancel-order.dto';
+import { OrderCountsQueryDto } from './dto/order-counts.query.dto';
 import { CreateOrderDto } from './dto/create-order.dto';
 import { ListOrdersQueryDto } from './dto/list-orders.query.dto';
 import { UpdateOrderLineDto } from './dto/update-order-line.dto';
@@ -105,32 +108,106 @@ export class OrdersController {
   // ---------------------------------------------------------------------------
   // GET /api/v1/materials/orders
   // REQ-ORD-003, REQ-ORD-004, SC-11
-  // Visibility is server-side: without materials:approve → own orders only.
+  // Visibility is server-side and by territory: club callers see their own
+  // orders; operate / supervise callers see the fields in their reach.
   // ---------------------------------------------------------------------------
 
   @Get()
   @RequirePermissions(MATERIALS_READ)
-  @ApiOperation({ summary: 'List orders (visibility + LF aware)' })
+  @ApiOperation({
+    summary:
+      'List orders (own for the club; by territory, queue, step and sort for the panel)',
+  })
   @ApiResponse({ status: 200, type: PaginatedOrdersDto })
+  @ApiResponse({
+    status: 403,
+    description:
+      'ADMIN_USER_SCOPE_MISSING or local_field_scope_violation (outside reach)',
+  })
   async list(
     @Query() query: ListOrdersQueryDto,
     @Request() req: any,
     @Query('local_field_id') localFieldIdParam?: string,
   ): Promise<PaginatedOrdersDto> {
-    // Permission resolution:
-    // PermissionsGuard sets req.authorization = resolved.authorization after the permission check.
-    // The AuthorizationSnapshot exposes effective.permissions — a flat string[] of all granted perms.
-    const effectivePermissions: string[] =
-      req.authorization?.effective?.permissions ?? [];
-    const canApprove = effectivePermissions.includes(MATERIALS_APPROVE);
+    const actor = await resolveMaterialsActor(this.prisma, req);
+    // Club callers keep today's narrowing to their club's local field.
+    const clubLocalFieldScope =
+      actor.mode === 'club'
+        ? await this.resolveLfForRead(req, localFieldIdParam)
+        : undefined;
+    return this.ordersService.list(query, actor, clubLocalFieldScope);
+  }
 
-    const localFieldId = await this.resolveLfForRead(req, localFieldIdParam);
+  // ---------------------------------------------------------------------------
+  // GET /api/v1/materials/orders/counts
+  // Panel only. MUST be declared BEFORE GET :folio.
+  // ---------------------------------------------------------------------------
 
-    return this.ordersService.list(
-      query,
-      { id: req.user.sub, canApprove },
-      localFieldId,
-    );
+  @Get('counts')
+  @RequirePermissions(MATERIALS_READ)
+  @AuthorizationResource({
+    type: 'active_assignment',
+    bind: [
+      {
+        kind: 'local_field',
+        source: 'query',
+        field: 'local_field_id',
+        optional: true,
+      },
+    ],
+  })
+  @ApiOperation({
+    summary:
+      'Queue counters, late orders, oldest order and viewer scope (panel only)',
+  })
+  @ApiResponse({ status: 200, description: 'Counters for the panel queues' })
+  @ApiResponse({
+    status: 403,
+    description:
+      'MATERIALS_PANEL_SCOPE_REQUIRED (club caller) or ADMIN_USER_SCOPE_MISSING',
+  })
+  async counts(@Query() query: OrderCountsQueryDto, @Request() req: any) {
+    const actor = await resolveMaterialsActor(this.prisma, req);
+    return this.ordersService.counts(query, actor);
+  }
+
+  // ---------------------------------------------------------------------------
+  // PATCH /api/v1/materials/orders/:folio/lines
+  // Bulk «Marcar N disponibles». Declared before :folio/lines/:lineId.
+  // ---------------------------------------------------------------------------
+
+  @Patch(':folio/lines')
+  @RequirePermissions(MATERIALS_APPROVE)
+  @ApiOperation({
+    summary:
+      'Resolve several lines at once (operator only, en_revision orders only)',
+  })
+  @ApiParam({
+    name: 'folio',
+    type: String,
+    description: 'Order UUID (preferred) or folio_referencia',
+  })
+  @ApiResponse({ status: 200, type: OrderDto })
+  @ApiResponse({
+    status: 400,
+    description: 'qty_disponible_required or qty_disponible_out_of_range',
+  })
+  @ApiResponse({
+    status: 403,
+    description: 'MATERIALS_SUPERVISE_ONLY (union / division)',
+  })
+  @ApiResponse({ status: 404, description: 'Order or line not found' })
+  @ApiResponse({
+    status: 422,
+    description: 'lines_frozen — order not in en_revision',
+  })
+  async bulkPatchLines(
+    @Param('folio') folio: string,
+    @Body() dto: BulkUpdateOrderLinesDto,
+    @Request() req: any,
+  ): Promise<OrderDto> {
+    const actor = await resolveMaterialsActor(this.prisma, req);
+    return this.ordersService.bulkPatchLines(folio, dto, actor);
   }
 
   // ---------------------------------------------------------------------------
@@ -151,20 +228,23 @@ export class OrdersController {
     status: 400,
     description: 'qty_disponible_required or qty_disponible_out_of_range',
   })
+  @ApiResponse({
+    status: 403,
+    description: 'MATERIALS_SUPERVISE_ONLY (union / division)',
+  })
   @ApiResponse({ status: 404, description: 'Order or line not found' })
   @ApiResponse({
     status: 422,
     description: 'lines_frozen — order not in en_revision',
   })
-  patchLine(
+  async patchLine(
     @Param('folio') folio: string,
     @Param('lineId', ParseUuidParamPipe) lineId: string,
     @Body() dto: UpdateOrderLineDto,
     @Request() req: any,
   ): Promise<OrderDto> {
-    return this.ordersService.patchLine(folio, lineId, dto, {
-      id: req.user.sub,
-    });
+    const actor = await resolveMaterialsActor(this.prisma, req);
+    return this.ordersService.patchLine(folio, lineId, dto, actor);
   }
 
   // ---------------------------------------------------------------------------
@@ -186,16 +266,22 @@ export class OrdersController {
   })
   @ApiResponse({ status: 200, type: OrderDto })
   @ApiResponse({ status: 404, description: 'Order not found' })
+  @ApiResponse({
+    status: 403,
+    description: 'MATERIALS_SUPERVISE_ONLY (union / division)',
+  })
   @ApiResponse({ status: 409, description: 'Insufficient stock' })
   @ApiResponse({
     status: 422,
-    description: 'state_machine_violation or unresolved_lines',
+    description:
+      'state_machine_violation, unresolved_lines or MATERIALS_COLLECTION_ACCOUNT_MISSING',
   })
-  approve(
+  async approve(
     @Param('folio') folio: string,
     @Request() req: any,
   ): Promise<OrderDto> {
-    return this.ordersService.approve(folio, { id: req.user.sub });
+    const actor = await resolveMaterialsActor(this.prisma, req);
+    return this.ordersService.approve(folio, actor);
   }
 
   // ---------------------------------------------------------------------------
@@ -218,26 +304,27 @@ export class OrdersController {
   })
   @ApiResponse({ status: 200, type: OrderDto })
   @ApiResponse({
+    status: 400,
+    description:
+      'MATERIALS_CANCEL_REASON_TOO_SHORT — operators need at least 10 characters',
+  })
+  @ApiResponse({
     status: 403,
-    description: 'cancel_forbidden — insufficient permission or not owner',
+    description:
+      'cancel_forbidden (club on an approved order) or MATERIALS_SUPERVISE_ONLY',
   })
   @ApiResponse({ status: 404, description: 'Order not found' })
   @ApiResponse({
     status: 422,
     description: 'state_machine_violation — order in terminal state',
   })
-  cancel(
+  async cancel(
     @Param('folio') folio: string,
     @Body() dto: CancelOrderDto,
     @Request() req: any,
   ): Promise<OrderDto> {
-    const effectivePermissions: string[] =
-      req.authorization?.effective?.permissions ?? [];
-    const canApprove = effectivePermissions.includes(MATERIALS_APPROVE);
-    return this.ordersService.cancel(folio, dto, {
-      id: req.user.sub,
-      canApprove,
-    });
+    const actor = await resolveMaterialsActor(this.prisma, req);
+    return this.ordersService.cancel(folio, dto, actor);
   }
 
   // ---------------------------------------------------------------------------
@@ -259,16 +346,57 @@ export class OrdersController {
     description: 'Order folio_referencia or UUID',
   })
   @ApiResponse({ status: 200, type: OrderDto })
+  @ApiResponse({
+    status: 403,
+    description: 'MATERIALS_SUPERVISE_ONLY (union / division)',
+  })
   @ApiResponse({ status: 404, description: 'Order not found' })
   @ApiResponse({
     status: 422,
     description: 'state_machine_violation — order not in pagada',
   })
-  deliver(
+  async deliver(
     @Param('folio') folio: string,
     @Request() req: any,
   ): Promise<OrderDto> {
-    return this.ordersService.deliver(folio, { id: req.user.sub });
+    const actor = await resolveMaterialsActor(this.prisma, req);
+    return this.ordersService.deliver(folio, actor);
+  }
+
+  // ---------------------------------------------------------------------------
+  // POST /api/v1/materials/orders/:folio/refund-done
+  // D5 — the refund of a cancelled paid order was made outside the system.
+  // MUST be declared BEFORE GET :folio
+  // ---------------------------------------------------------------------------
+
+  @Post(':folio/refund-done')
+  @RequirePermissions(MATERIALS_APPROVE)
+  @HttpCode(200)
+  @ApiOperation({
+    summary:
+      'Mark the refund of a cancelled paid order as done (records who and when)',
+  })
+  @ApiParam({
+    name: 'folio',
+    type: String,
+    description: 'Order UUID (preferred) or folio_referencia',
+  })
+  @ApiResponse({ status: 200, type: OrderDto })
+  @ApiResponse({
+    status: 403,
+    description: 'MATERIALS_SUPERVISE_ONLY (union / division)',
+  })
+  @ApiResponse({ status: 404, description: 'Order not found' })
+  @ApiResponse({
+    status: 422,
+    description: 'MATERIALS_REFUND_NOT_PENDING',
+  })
+  async refundDone(
+    @Param('folio') folio: string,
+    @Request() req: any,
+  ): Promise<OrderDto> {
+    const actor = await resolveMaterialsActor(this.prisma, req);
+    return this.ordersService.refundDone(folio, actor);
   }
 
   // ---------------------------------------------------------------------------
@@ -283,21 +411,19 @@ export class OrdersController {
   @ApiParam({ name: 'folio', type: String })
   @ApiResponse({ status: 200, type: OrderDto })
   @ApiResponse({
-    status: 403,
-    description: 'Access denied (not owner and no approve perm)',
+    status: 404,
+    description:
+      'Order not found, not yours (club) or outside your territory (panel)',
   })
-  @ApiResponse({ status: 404, description: 'Order not found' })
-  getByFolio(
+  @ApiResponse({
+    status: 409,
+    description: 'MATERIALS_ORDER_FOLIO_AMBIGUOUS — use the order UUID',
+  })
+  async getByFolio(
     @Param('folio') folio: string,
     @Request() req: any,
   ): Promise<OrderDto> {
-    const effectivePermissions: string[] =
-      req.authorization?.effective?.permissions ?? [];
-    const canApprove = effectivePermissions.includes(MATERIALS_APPROVE);
-
-    return this.ordersService.getByFolio(folio, {
-      id: req.user.sub,
-      canApprove,
-    });
+    const actor = await resolveMaterialsActor(this.prisma, req);
+    return this.ordersService.getByFolio(folio, actor);
   }
 }

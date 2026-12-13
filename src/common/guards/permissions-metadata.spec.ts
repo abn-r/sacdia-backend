@@ -482,6 +482,7 @@ describe('Permissions metadata', () => {
       idParam: 'clubId',
       instanceTypeSource: 'body',
       instanceTypeField: 'instanceType',
+      territoryAlsoRequires: ['inventory:create'],
     });
   });
 

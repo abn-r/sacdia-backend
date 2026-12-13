@@ -1,6 +1,7 @@
 import { ApiPropertyOptional } from '@nestjs/swagger';
 import {
   IsArray,
+  IsBoolean,
   IsInt,
   IsOptional,
   IsString,
@@ -13,13 +14,25 @@ import {
  * CLABE: 18-digit string, no checksum in v1 (deferred to v1.1 per design A-open).
  */
 export class UpdateConfigDto {
-  @ApiPropertyOptional({ description: 'Bank name' })
+  @ApiPropertyOptional({
+    description:
+      'Use the Materiales override account instead of the field payment instructions. Needs bank_name, account_holder and an 18-digit CLABE after the update.',
+  })
   @IsOptional()
-  @IsString()
-  bank_name?: string;
+  @IsBoolean()
+  use_own_account?: boolean;
 
   @ApiPropertyOptional({
-    description: '18-digit CLABE number',
+    description: 'Bank name (null clears it)',
+    nullable: true,
+  })
+  @IsOptional()
+  @IsString()
+  bank_name?: string | null;
+
+  @ApiPropertyOptional({
+    description: '18-digit CLABE number (null clears it)',
+    nullable: true,
     example: '012345678901234567',
   })
   @IsOptional()
@@ -27,12 +40,15 @@ export class UpdateConfigDto {
   @Matches(/^\d{18}$/, {
     message: 'bank_account_clabe must be exactly 18 digits',
   })
-  bank_account_clabe?: string;
+  bank_account_clabe?: string | null;
 
-  @ApiPropertyOptional({ description: 'Account holder name' })
+  @ApiPropertyOptional({
+    description: 'Account holder name (null clears it)',
+    nullable: true,
+  })
   @IsOptional()
   @IsString()
-  account_holder?: string;
+  account_holder?: string | null;
 
   @ApiPropertyOptional({
     description: 'Default shipping cost in centavos',

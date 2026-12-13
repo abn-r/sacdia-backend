@@ -6,6 +6,13 @@ import {
 } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
+import { AppForbiddenException } from '../../common/errors/app.exception';
+import { ErrorCode } from '../../common/errors/error-codes';
+import {
+  assertPanelActor,
+  type MaterialsActor,
+} from '../shared/materials-actor';
+import type { CategoryActor } from './category-actor';
 import type { CreateCategoryDto } from './dto/create-category.dto';
 import type { UpdateCategoryDto } from './dto/update-category.dto';
 import type { CategoryAdminDto } from './dto/category.dto';
@@ -20,22 +27,111 @@ export class CategoriesService {
   // LIST — admin view; includes inactive + product_count
   // ---------------------------------------------------------------------------
 
-  async list(): Promise<CategoryAdminDto[]> {
-    const rows = await this.prisma.materialCategory.findMany({
-      orderBy: [{ sort_order: 'asc' }, { label: 'asc' }],
-      include: {
-        _count: { select: { products: true } },
-      },
-    });
+  /**
+   * Three queries whatever the number of categories: the categories, one
+   * groupBy (category × field) and the names of the fields that use them.
+   * Categories are shared by every field, so `used_by` is not cut by reach.
+   */
+  async list(who: CategoryActor): Promise<CategoryAdminDto[]> {
+    const { actor } = who;
+    assertPanelActor(actor);
 
-    return rows.map((r) => this.mapRow(r));
+    const [rows, groups] = await Promise.all([
+      this.prisma.materialCategory.findMany({
+        orderBy: [{ sort_order: 'asc' }, { label: 'asc' }],
+        include: {
+          _count: { select: { products: true } },
+        },
+      }),
+      this.prisma.materialProduct.groupBy({
+        by: ['material_category_id', 'local_field_id'],
+        _count: { _all: true },
+      }),
+    ]);
+
+    const fieldIds = [...new Set(groups.map((g) => g.local_field_id))];
+    const fields =
+      fieldIds.length === 0
+        ? []
+        : await this.prisma.local_fields.findMany({
+            where: { local_field_id: { in: fieldIds } },
+            select: { local_field_id: true, name: true },
+            orderBy: { name: 'asc' },
+          });
+    const fieldName = new Map(fields.map((f) => [f.local_field_id, f.name]));
+
+    const usage = new Map<string, Map<number, number>>();
+    for (const g of groups) {
+      const byField = usage.get(g.material_category_id) ?? new Map();
+      byField.set(g.local_field_id, g._count._all);
+      usage.set(g.material_category_id, byField);
+    }
+
+    // `products_in_my_field` only makes sense when the reach is ONE field.
+    const reach = actor.readLocalFieldIds;
+    const single = reach !== 'all' && reach.length === 1 ? reach[0] : null;
+    const own = actor.operateLocalFieldId;
+
+    return rows.map((r) => {
+      const byField = usage.get(r.id) ?? new Map<number, number>();
+      const usedBy = [...byField.keys()]
+        .map((id) => ({ local_field_id: id, name: fieldName.get(id) ?? '' }))
+        .sort((a, b) => a.name.localeCompare(b.name));
+      // Same rule as assertCanWrite, so the panel never offers a 403.
+      const foreign = [...byField.keys()].some((id) => id !== own);
+      const canEdit = actor.mode === 'operate' && (who.isAdmin || !foreign);
+      return {
+        ...this.mapRow(r),
+        used_by: usedBy,
+        can_edit: canEdit,
+        ...(single !== null
+          ? { products_in_my_field: byField.get(single) ?? 0 }
+          : {}),
+      };
+    });
+  }
+
+  /** Creating is for operators (any operating tier); supervisors read only. */
+  private assertOperator(actor: MaterialsActor): void {
+    if (actor.mode === 'club') {
+      throw new AppForbiddenException(ErrorCode.MATERIALS_PANEL_SCOPE_REQUIRED);
+    }
+    if (actor.mode === 'supervise') {
+      throw new AppForbiddenException(ErrorCode.MATERIALS_SUPERVISE_ONLY);
+    }
+  }
+
+  /**
+   * G4. Only operators write (an admin anchored to a union or a division
+   * supervises, like everywhere else in Materiales). Operating admin roles
+   * edit any category. A field operator edits or deactivates a category only
+   * when every product that uses it belongs to its own field.
+   */
+  private async assertCanWrite(id: string, who: CategoryActor): Promise<void> {
+    this.assertOperator(who.actor);
+    if (who.isAdmin) return;
+    const own = who.actor.operateLocalFieldId;
+    const foreign = await this.prisma.materialProduct.findFirst({
+      where: {
+        material_category_id: id,
+        ...(own !== null ? { local_field_id: { not: own } } : {}),
+      },
+      select: { id: true },
+    });
+    if (foreign) {
+      throw new AppForbiddenException(ErrorCode.MATERIALS_CATEGORY_SHARED);
+    }
   }
 
   // ---------------------------------------------------------------------------
   // CREATE
   // ---------------------------------------------------------------------------
 
-  async create(dto: CreateCategoryDto): Promise<CategoryAdminDto> {
+  async create(
+    dto: CreateCategoryDto,
+    actor: MaterialsActor,
+  ): Promise<CategoryAdminDto> {
+    this.assertOperator(actor);
     try {
       const row = await this.prisma.materialCategory.create({
         data: {
@@ -63,7 +159,11 @@ export class CategoriesService {
   // UPDATE
   // ---------------------------------------------------------------------------
 
-  async update(id: string, dto: UpdateCategoryDto): Promise<CategoryAdminDto> {
+  async update(
+    id: string,
+    dto: UpdateCategoryDto,
+    who: CategoryActor,
+  ): Promise<CategoryAdminDto> {
     const existing = await this.prisma.materialCategory.findUnique({
       where: { id },
     });
@@ -73,6 +173,7 @@ export class CategoriesService {
         message: `Category ${id} not found`,
       });
     }
+    await this.assertCanWrite(id, who);
 
     // Deactivation guard: block if there are active products referencing it.
     if (dto.active === false) {
@@ -110,7 +211,10 @@ export class CategoriesService {
   // references the category (Restrict FK).
   // ---------------------------------------------------------------------------
 
-  async softDelete(id: string): Promise<{ id: string; active: false }> {
+  async softDelete(
+    id: string,
+    who: CategoryActor,
+  ): Promise<{ id: string; active: false }> {
     const existing = await this.prisma.materialCategory.findUnique({
       where: { id },
       include: { _count: { select: { products: true } } },
@@ -121,6 +225,7 @@ export class CategoriesService {
         message: `Category ${id} not found`,
       });
     }
+    await this.assertCanWrite(id, who);
 
     if (existing._count.products > 0) {
       throw new ConflictException({

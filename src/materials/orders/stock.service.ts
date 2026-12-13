@@ -2,6 +2,22 @@ import { ConflictException, Injectable, Logger } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 
 /**
+ * The approve rule, as a pure predicate: a line is short when the product
+ * stock, or the variant option stock when the line has one, is below the
+ * pieces it needs. Mirrors the checks in `decrementForApproval` (which also
+ * reports each failing stock separately); the queue triage signal uses this.
+ */
+export function isLineShort(
+  required: number,
+  productStock: number,
+  optionStock: number | null,
+): boolean {
+  if (required <= 0) return false;
+  if (productStock < required) return true;
+  return optionStock !== null && optionStock < required;
+}
+
+/**
  * StockService — handles stock movements for order approval and cancellation.
  *
  * Design rules (locked by spec REQ-INV-004, REQ-INV-005, SC-07):
@@ -57,9 +73,32 @@ export class StockService {
       lockedProducts.map((p) => [p.id, p.stock]),
     );
 
+    // Lock the variant options too: their stock is editable from the panel, so
+    // an option can be short while the product total still covers the line.
+    const uniqueOptionIds = [
+      ...new Set(
+        activeLines
+          .map((l) => l.variant_option_id)
+          .filter((id): id is string => !!id),
+      ),
+    ];
+    const optionStockMap = new Map<string, number>();
+    if (uniqueOptionIds.length > 0) {
+      const lockedOptions = await tx.$queryRawUnsafe<
+        Array<{ id: string; stock: number }>
+      >(
+        `SELECT id, stock FROM material_variant_options WHERE id = ANY($1::uuid[]) FOR UPDATE`,
+        uniqueOptionIds,
+      );
+      for (const option of lockedOptions) {
+        optionStockMap.set(option.id, option.stock);
+      }
+    }
+
     // Validate all lines against locked stock — collect shortages before touching DB
     const shortages: Array<{
       product_id: string;
+      variant_option_id?: string;
       required: number;
       available: number;
     }> = [];
@@ -69,6 +108,17 @@ export class StockService {
       const required = line.qty_disponible!;
       if (available < required) {
         shortages.push({ product_id: line.product_id, required, available });
+      }
+      if (line.variant_option_id) {
+        const optionAvailable = optionStockMap.get(line.variant_option_id) ?? 0;
+        if (optionAvailable < required) {
+          shortages.push({
+            product_id: line.product_id,
+            variant_option_id: line.variant_option_id,
+            required,
+            available: optionAvailable,
+          });
+        }
       }
     }
 

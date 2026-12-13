@@ -2738,6 +2738,7 @@ model users {
   material_orders_validated            MaterialOrder[]                       @relation("material_order_validator")
   material_orders_delivered            MaterialOrder[]                       @relation("material_order_deliverer")
   material_orders_cancelled            MaterialOrder[]                       @relation("material_order_canceller")
+  material_orders_refund_done          MaterialOrder[]                       @relation("material_order_refund_doer")
   material_comprobantes_uploaded       MaterialComprobante[]                 @relation("material_comprobante_uploader")
   material_comprobantes_validated      MaterialComprobante[]                 @relation("material_comprobante_validator")
   material_config_updated              MaterialConfig[]                      @relation("material_config_updater")
@@ -5630,6 +5631,10 @@ model MaterialOrder {
   delivered_at       DateTime?           @db.Timestamptz(6)
   cancelled_at       DateTime?           @db.Timestamptz(6)
   updated_at         DateTime            @default(now()) @updatedAt @db.Timestamptz(6)
+  // when the order entered its current step (queue ordering and "days waiting")
+  step_since         DateTime            @default(now()) @db.Timestamptz(6)
+  refund_done_at     DateTime?           @db.Timestamptz(6)
+  refund_done_by     String?             @db.Uuid
 
   local_field  local_fields          @relation(fields: [local_field_id], references: [local_field_id], onDelete: Restrict, onUpdate: NoAction)
   club_section club_sections         @relation(fields: [club_section_id], references: [club_section_id], onDelete: Restrict, onUpdate: NoAction)
@@ -5638,6 +5643,7 @@ model MaterialOrder {
   validator    users?                @relation("material_order_validator", fields: [validated_by], references: [user_id], onDelete: Restrict, onUpdate: NoAction)
   deliverer    users?                @relation("material_order_deliverer", fields: [delivered_by], references: [user_id], onDelete: Restrict, onUpdate: NoAction)
   canceller    users?                @relation("material_order_canceller", fields: [cancelled_by], references: [user_id], onDelete: Restrict, onUpdate: NoAction)
+  refund_doer  users?                @relation("material_order_refund_doer", fields: [refund_done_by], references: [user_id], onDelete: Restrict, onUpdate: NoAction)
   lines        MaterialOrderLine[]
   comprobantes MaterialComprobante[]
 
@@ -5646,6 +5652,7 @@ model MaterialOrder {
   @@index([estado, created_at(sort: Desc)], map: "idx_material_orders_estado_created")
   @@index([club_section_id, estado], map: "idx_material_orders_section_estado")
   @@index([created_by, created_at(sort: Desc)], map: "idx_material_orders_created_by")
+  @@index([local_field_id, estado, step_since], map: "idx_material_orders_lf_estado_step")
   @@map("material_orders")
 }
 
@@ -5713,6 +5720,7 @@ model MaterialConfig {
   account_holder         String?
   envio_centavos_default Int      @default(0)
   pickup_address         String?
+  use_own_account        Boolean  @default(false)
   delivery_options       Json     @default("[]")
   updated_by             String?  @db.Uuid
   updated_at             DateTime @default(now()) @updatedAt @db.Timestamptz(6)

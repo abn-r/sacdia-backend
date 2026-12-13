@@ -119,4 +119,63 @@ export class OrderDto {
     name: string | null;
     abbreviation: string | null;
   };
+
+  // ---- Materiales V2 additive fields (contract §3.3 O3) --------------------
+  // Optional in the class: mutation responses carry the cheap ones, only the
+  // detail route (GET :folio) fills actors / viewer / collection_preview.
+
+  @ApiPropertyOptional({
+    enum: ['review', 'receipt', 'waiting_club', 'deliver', 'closed'],
+  })
+  stage?: string;
+
+  @ApiPropertyOptional({ description: 'Date the order entered its step' })
+  step_since?: Date;
+
+  @ApiPropertyOptional({ nullable: true })
+  refund_done_at?: Date | null;
+
+  @ApiPropertyOptional({ type: 'object', additionalProperties: true })
+  club?: { club_id: number; name: string } | null;
+
+  @ApiPropertyOptional({ type: 'object', additionalProperties: true })
+  section?: {
+    club_section_id: number;
+    club_type_id: number;
+    club_type_name: string;
+  } | null;
+
+  @ApiPropertyOptional({
+    type: 'object',
+    additionalProperties: true,
+    description:
+      'created / approved / validated / delivered / cancelled / refund_done: { user_id, name } or null',
+  })
+  actors?: Record<string, { user_id: string; name: string } | null>;
+
+  @ApiPropertyOptional({
+    type: 'object',
+    additionalProperties: true,
+    description:
+      'Only while en_revision: the account and pickup address approval will freeze',
+    nullable: true,
+  })
+  collection_preview?: {
+    account: {
+      bank_name: string;
+      account_holder: string;
+      clabe: string;
+      source: 'field' | 'materials';
+    } | null;
+    pickup_address: string | null;
+  } | null;
+
+  @ApiPropertyOptional({
+    type: 'object',
+    properties: {
+      can_operate: { type: 'boolean' },
+      operator_field_name: { type: 'string' },
+    },
+  })
+  viewer?: { can_operate: boolean; operator_field_name: string };
 }
