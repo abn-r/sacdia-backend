@@ -51,8 +51,8 @@ describe('club assignment effectivity inventory', () => {
     expect(() =>
       assertAssignmentQueryInventory(findings, ASSIGNMENT_QUERY_INVENTORY),
     ).not.toThrow();
-    expect(findings).toHaveLength(186);
-    expect(ASSIGNMENT_QUERY_INVENTORY).toHaveLength(69);
+    expect(findings).toHaveLength(187);
+    expect(ASSIGNMENT_QUERY_INVENTORY).toHaveLength(70);
     expect(
       Object.fromEntries(
         ['T08', 'T09', 'allowlist'].map((owner) => [
@@ -62,7 +62,7 @@ describe('club assignment effectivity inventory', () => {
           ).reduce((total, entry) => total + entry.count, 0),
         ]),
       ),
-    ).toEqual({ T08: 59, T09: 61, allowlist: 66 });
+    ).toEqual({ T08: 59, T09: 62, allowlist: 66 });
   });
 
   it('classifies the five indirect query sites exposed by the hardened core', () => {
