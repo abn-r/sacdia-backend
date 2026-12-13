@@ -35,6 +35,7 @@ export const KNOWN_ACCESS_DECISION_FILES: readonly string[] = [
   'dashboard/dashboard.service.ts',
   'evidence-review/evidence-review.service.ts',
   'field-payment-orders/fulfillment/camporee-fulfillment.service.ts',
+  'field-payment-orders/insurance-coverage-territory.service.ts',
   'field-payment-orders/insurance-coverage.service.ts',
   'honors/honor-validation-workflow.service.ts',
   'honors/honors.service.ts',

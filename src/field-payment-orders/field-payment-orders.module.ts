@@ -3,6 +3,7 @@ import { FieldPaymentOrdersController } from './field-payment-orders.controller'
 import { FieldPaymentOrdersService } from './field-payment-orders.service';
 import { InsuranceCoverageController } from './insurance-coverage.controller';
 import { InsuranceCoverageService } from './insurance-coverage.service';
+import { InsuranceCoverageTerritoryService } from './insurance-coverage-territory.service';
 import { InsuranceReassignmentsController } from './insurance-reassignments.controller';
 import { InsuranceReassignmentsService } from './insurance-reassignments.service';
 import { FieldPaymentOrderConfigsService } from './field-payment-order-configs.service';
@@ -27,6 +28,7 @@ import {
     FieldPaymentOrdersService,
     InsuranceReassignmentsService,
     InsuranceCoverageService,
+    InsuranceCoverageTerritoryService,
     FieldPaymentOrderConfigsService,
     FieldPaymentOrdersFlagService,
     FieldPaymentFolioService,

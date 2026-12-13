@@ -1,5 +1,8 @@
 import { ErrorCode } from '../common/errors/error-codes';
-import { InsuranceConfigScopeResolver } from './insurance-config-scope';
+import {
+  InsuranceConfigScopeResolver,
+  describeInsuranceConfigViewer,
+} from './insurance-config-scope';
 
 describe('InsuranceConfigScopeResolver', () => {
   const resolver = new InsuranceConfigScopeResolver();
@@ -97,5 +100,83 @@ describe('InsuranceConfigScopeResolver', () => {
         code: ErrorCode.INSURANCE_CONFIG_LOCAL_FIELD_SCOPE_REQUIRED,
       }),
     );
+  });
+});
+
+describe('describeInsuranceConfigViewer (non-throwing mirror of the resolver)', () => {
+  const resolver = new InsuranceConfigScopeResolver();
+  const profile = (roleName: string, localFieldId?: number) =>
+    ({
+      authorization: {
+        grants: { global_roles: [{ role_name: roleName }] },
+        effective: {
+          scope: {
+            global:
+              localFieldId === undefined
+                ? {}
+                : { local_field: { id: localFieldId } },
+          },
+        },
+      },
+    }) as any;
+
+  it.each(['director-lf', 'assistant-lf', 'admin', 'super-admin'])(
+    '%s anchored to a Local Field configures its own',
+    (role) => {
+      expect(describeInsuranceConfigViewer(profile(role, 73))).toEqual({
+        can_configure: true,
+        config_local_field_id: 73,
+        can_choose_config_field: false,
+      });
+    },
+  );
+
+  it('super-admin without a Local Field chooses the field', () => {
+    expect(describeInsuranceConfigViewer(profile('super-admin'))).toEqual({
+      can_configure: true,
+      config_local_field_id: null,
+      can_choose_config_field: true,
+    });
+  });
+
+  it.each(['admin', 'assistant-lf', 'director-union'])(
+    '%s without a Local Field (or without a configuring role) cannot configure',
+    (role) => {
+      expect(describeInsuranceConfigViewer(profile(role))).toEqual({
+        can_configure: false,
+        config_local_field_id: null,
+        can_choose_config_field: false,
+      });
+    },
+  );
+
+  it('refuses union / division roles even when anchored to a Local Field', () => {
+    expect(
+      describeInsuranceConfigViewer(profile('director-union', 5)).can_configure,
+    ).toBe(false);
+  });
+
+  it('agrees with the resolver on every combination', () => {
+    const roles = [
+      'director-lf',
+      'assistant-lf',
+      'admin',
+      'assistant-admin',
+      'super-admin',
+      'director-union',
+      'pastor',
+    ];
+    for (const role of roles) {
+      for (const field of [undefined, 9]) {
+        const p = profile(role, field);
+        let resolves = true;
+        try {
+          resolver.resolve(p, field === undefined ? 123 : undefined);
+        } catch {
+          resolves = false;
+        }
+        expect(describeInsuranceConfigViewer(p).can_configure).toBe(resolves);
+      }
+    }
   });
 });

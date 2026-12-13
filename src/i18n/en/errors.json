@@ -511,6 +511,8 @@
   "INSURANCE_EVIDENCE_FILE_REQUIRED": "A purchase proof is required",
   "INSURANCE_EVIDENCE_NOT_FOUND": "Purchase proof not found",
   "INSURANCE_EVIDENCE_OUTSIDE_LOCAL_FIELD": "You do not have access to this Local Field purchase proof",
+  "INSURANCE_COVERAGE_SCOPE_FORBIDDEN": "Your role has no territory from which to view insurance coverage",
+  "INSURANCE_ANNUAL_CONFIG_NO_YEAR": "There is no current ecclesiastical year to configure the annual insurance",
   "CLUB_NOT_FOUND": "Club not found",
   "CLUB_SECTION_NOT_FOUND": "Club section not found",
   "CLUB_TYPE_NOT_FOUND": "Club type not found or inactive",
