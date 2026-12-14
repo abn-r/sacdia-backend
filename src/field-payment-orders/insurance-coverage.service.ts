@@ -445,7 +445,12 @@ export class InsuranceCoverageService {
     });
   }
 
-  /** Live-or-paid INSURANCE order lines of the year for these users. */
+  /**
+   * Live-or-paid INSURANCE order lines of the year for these users that still
+   * hold the guard. A paid line whose coverage was reassigned keeps its order
+   * APPROVED but has `active_guard` false, so its former holder can be
+   * insured again.
+   */
   async findLiveOrderLines(
     db: CoverageDb,
     yearId: number,
@@ -468,6 +473,7 @@ export class InsuranceCoverageService {
       where: {
         purpose: 'INSURANCE',
         beneficiary_user_id: { in: userIds },
+        active_guard: true,
         order: {
           status: { in: [...LIVE_OR_PAID_ORDER_STATUSES] },
           insurance_cycle_config_id: {
