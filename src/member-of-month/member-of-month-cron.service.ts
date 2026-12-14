@@ -1,15 +1,19 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
-import { PrismaService } from '../prisma/prisma.service';
 import { MemberOfMonthService } from './member-of-month.service';
 import { CronRunLogger } from '../common/services/cron-run-logger.service';
 import { CronRunLock } from '../common/services/cron-run-lock.service';
+import {
+  ECCLESIASTICAL_YEAR_TIMEZONE,
+  EcclesiasticalYearService,
+} from '../common/services/ecclesiastical-year.service';
+import { previousMonthInTimeZone } from '../common/clock/previous-month';
 
 /**
  * Run-lock TTL (dead-process safety net only; released in `finally`). The loop
  * stops starting batches after 5 minutes, so a run lasts that plus one batch of
- * 10 sections; 15 minutes covers it. The job is monthly, so a crash never costs
- * a tick.
+ * 10 sections; 15 minutes covers it. The job runs on days 1-3 and resumes from
+ * `member_of_month_evaluations`, so a crash or a cut never loses a section.
  */
 const RUN_LOCK_TTL_MS = 15 * 60 * 1000;
 
@@ -18,22 +22,27 @@ export class MemberOfMonthCronService {
   private readonly logger = new Logger(MemberOfMonthCronService.name);
 
   constructor(
-    private readonly prisma: PrismaService,
     private readonly memberOfMonthService: MemberOfMonthService,
     private readonly cronLogger: CronRunLogger,
     private readonly runLock: CronRunLock,
+    private readonly ecclesiasticalYears: EcclesiasticalYearService,
   ) {}
 
   /**
-   * Runs on the 1st of each month at 00:05 UTC.
-   * Evaluates the previous month's member of the month for all active club sections.
-   * The slight offset (00:05 instead of 00:00) avoids any midnight boundary race conditions.
+   * Runs on days 1, 2 and 3 of each month at 00:05 in the ecclesiastical-year
+   * zone and evaluates the previous month (read in that zone) for the club
+   * sections that operate it and have no evaluation row for it yet
+   * (`MemberOfMonthService.findSectionsToEvaluate`). A run that hits the
+   * 5-minute budget leaves the rest to the next day's run.
    *
-   * Sections are processed in batches of BATCH_SIZE (parallel within each batch).
-   * If total wall-clock time exceeds TIMEOUT_MS the cron stops and logs a warning.
+   * The closing month of an ecclesiastical year is evaluated by the year-end
+   * closing, not here.
    */
-  @Cron('5 0 1 * *', { name: 'member-of-month-auto-evaluate', timeZone: 'UTC' })
-  async handleAutoEvaluate(): Promise<void> {
+  @Cron('5 0 1-3 * *', {
+    name: 'member-of-month-auto-evaluate',
+    timeZone: ECCLESIASTICAL_YEAR_TIMEZONE,
+  })
+  async handleAutoEvaluate(now: Date = new Date()): Promise<void> {
     this.logger.log(
       'Member of Month cron triggered — starting auto-evaluation...',
     );
@@ -47,30 +56,41 @@ export class MemberOfMonthCronService {
           const TIMEOUT_MS = 5 * 60 * 1000; // 5 minutes
           const startTime = Date.now();
 
-          const now = new Date();
-          const { month: prevMonth, year: prevYear } =
-            this.getPreviousMonth(now);
-
-          this.logger.log(
-            `Evaluating member of the month for ${prevYear}-${String(prevMonth).padStart(2, '0')}`,
+          const { month: prevMonth, year: prevYear } = previousMonthInTimeZone(
+            now,
+            ECCLESIASTICAL_YEAR_TIMEZONE,
           );
+          const period = `${prevYear}-${String(prevMonth).padStart(2, '0')}`;
 
-          // Get all active club sections
-          const activeSections = await this.prisma.club_sections.findMany({
-            where: { active: true },
-            select: {
-              club_section_id: true,
-              club_types: { select: { name: true } },
-            },
-          });
+          const closingYear =
+            await this.ecclesiasticalYears.findYearClosingInMonth(
+              prevYear,
+              prevMonth,
+            );
+          if (closingYear) {
+            this.logger.log(
+              `${period} is the closing month of ecclesiastical year ${closingYear.year_id} — left to the year-end closing.`,
+            );
+            return { itemsProcessed: 0 };
+          }
 
-          if (activeSections.length === 0) {
-            this.logger.log('No active club sections found. Skipping.');
+          this.logger.log(`Evaluating member of the month for ${period}`);
+
+          const sections =
+            await this.memberOfMonthService.findSectionsToEvaluate(
+              prevYear,
+              prevMonth,
+            );
+
+          if (sections.length === 0) {
+            this.logger.log(
+              `No operating club section left to evaluate for ${period}. Skipping.`,
+            );
             return { itemsProcessed: 0 };
           }
 
           this.logger.log(
-            `Found ${activeSections.length} active section(s). Processing in batches of ${BATCH_SIZE}...`,
+            `Found ${sections.length} operating section(s). Processing in batches of ${BATCH_SIZE}...`,
           );
 
           let successCount = 0;
@@ -78,16 +98,16 @@ export class MemberOfMonthCronService {
           let errorCount = 0;
           let processedCount = 0;
 
-          for (let i = 0; i < activeSections.length; i += BATCH_SIZE) {
+          for (let i = 0; i < sections.length; i += BATCH_SIZE) {
             if (Date.now() - startTime > TIMEOUT_MS) {
               this.logger.warn(
                 `Cron timeout after ${processedCount} sections processed. ` +
-                  `${activeSections.length - i} section(s) remaining — will be evaluated next month's run.`,
+                  `${sections.length - i} section(s) remaining — the next daily run picks them up.`,
               );
               break;
             }
 
-            const batch = activeSections.slice(i, i + BATCH_SIZE);
+            const batch = sections.slice(i, i + BATCH_SIZE);
 
             const batchResults = await Promise.allSettled(
               batch.map((section) =>
@@ -95,6 +115,7 @@ export class MemberOfMonthCronService {
                   section.club_section_id,
                   prevMonth,
                   prevYear,
+                  { source: 'auto' },
                 ),
               ),
             );
@@ -107,12 +128,12 @@ export class MemberOfMonthCronService {
                 if (outcome.value.winners.length === 0) {
                   skipCount++;
                   this.logger.debug(
-                    `Section ${section.club_section_id} (${section.club_types?.name ?? 'unnamed'}): no winners found`,
+                    `Section ${section.club_section_id} (${section.club_type_name ?? 'unnamed'}): no winners found`,
                   );
                 } else {
                   successCount++;
                   this.logger.log(
-                    `Section ${section.club_section_id} (${section.club_types?.name ?? 'unnamed'}): ${outcome.value.winners.length} winner(s) selected`,
+                    `Section ${section.club_section_id} (${section.club_type_name ?? 'unnamed'}): ${outcome.value.winners.length} winner(s) selected`,
                   );
                 }
               } else {
@@ -130,23 +151,12 @@ export class MemberOfMonthCronService {
 
           const elapsedMs = Date.now() - startTime;
           this.logger.log(
-            `Cron completed: ${processedCount}/${activeSections.length} sections in ${elapsedMs}ms — ` +
+            `Cron completed: ${processedCount}/${sections.length} sections in ${elapsedMs}ms — ` +
               `${successCount} with winners, ${skipCount} with no data, ${errorCount} errors`,
           );
 
           return { itemsProcessed: successCount };
         }),
     );
-  }
-
-  private getPreviousMonth(date: Date): { month: number; year: number } {
-    const currentMonth = date.getMonth() + 1;
-    const currentYear = date.getFullYear();
-
-    if (currentMonth === 1) {
-      return { month: 12, year: currentYear - 1 };
-    }
-
-    return { month: currentMonth - 1, year: currentYear };
   }
 }

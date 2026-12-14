@@ -57,8 +57,9 @@ import {
 } from '../reports/periodic-report-activities';
 import {
   addDaysUtc,
-  quarterOf,
-  quarterPeriod,
+  ecclesiasticalQuarterOf,
+  ecclesiasticalQuarterPeriod,
+  type ReportPeriod,
 } from '../reports/periodic-report-period';
 import {
   attendeesOfSections,
@@ -536,7 +537,7 @@ export class ActivitiesService {
 
   /**
    * `section_attendance` of one activity. The membership period that narrows
-   * joint activities (`present`) is the calendar quarter containing
+   * joint activities (`present`) is the ecclesiastical quarter containing
    * `activity_date` (the quarterly report's period). `expected` counts each
    * section's members on `activity_date` that the audience reaches (same
    * computation as the list). One assignments query, plus three for a
@@ -549,8 +550,7 @@ export class ActivitiesService {
     const date = activity.activity_date;
     if (!date || sectionIds.length === 0) return [];
 
-    const { year, quarter } = quarterOf(date);
-    const period = quarterPeriod(year, quarter);
+    const period = await this.reportQuarterOf(date);
     const assignments = await findPeriodAssignments(
       this.prisma,
       sectionIds,
@@ -569,6 +569,28 @@ export class ActivitiesService {
       assignments,
       period,
       classIndex,
+    );
+  }
+
+  /**
+   * The quarterly report's period that contains `date` (a DATE column, UTC
+   * midnight): the quarter of the ecclesiastical year covering it. Without a
+   * year row the calendar quarter stands in.
+   */
+  private async reportQuarterOf(date: Date): Promise<ReportPeriod> {
+    const year = await this.prisma.ecclesiastical_years.findFirst({
+      where: { start_date: { lte: date }, end_date: { gte: date } },
+      orderBy: { start_date: 'desc' },
+      select: { start_date: true, end_date: true },
+    });
+    const quarter =
+      year?.start_date && year.end_date
+        ? ecclesiasticalQuarterOf(date, year)
+        : null;
+    if (year && quarter) return ecclesiasticalQuarterPeriod(year, quarter);
+    return ecclesiasticalQuarterPeriod(
+      { start_date: new Date(Date.UTC(date.getUTCFullYear(), 0, 1)) },
+      Math.floor(date.getUTCMonth() / 3) + 1,
     );
   }
 
@@ -707,8 +729,7 @@ export class ActivitiesService {
     if (!activity.is_joint) return attendeeIds;
     if (!date) return [];
 
-    const { year, quarter } = quarterOf(date);
-    const period = quarterPeriod(year, quarter);
+    const period = await this.reportQuarterOf(date);
     const assignments = await findPeriodAssignments(
       this.prisma,
       sectionIds,

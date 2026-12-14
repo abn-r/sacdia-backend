@@ -1,104 +1,76 @@
+import { Controller, Get, Query, Req, UseGuards } from '@nestjs/common';
 import {
-  Controller,
-  Get,
-  Post,
-  Param,
-  ParseIntPipe,
-  UseGuards,
-} from '@nestjs/common';
-import {
-  ApiTags,
+  ApiBearerAuth,
   ApiOperation,
   ApiResponse,
-  ApiBearerAuth,
-  ApiParam,
+  ApiTags,
 } from '@nestjs/swagger';
-import { YearEndService } from './year-end.service';
 import {
   AuthorizationResource,
   GlobalRoles,
   RequirePermissions,
 } from '../common/decorators';
 import {
-  JwtAuthGuard,
   GlobalRolesGuard,
+  JwtAuthGuard,
   PermissionsGuard,
 } from '../common/guards';
 import { GlobalRole } from '../common/authorization/roles';
+import { YearEndOverviewService } from './year-end-overview.service';
+import { YearEndOverviewQueryDto } from './dto/year-end-overview-query.dto';
 
+/**
+ * The ecclesiastical year closes by itself at 00:00 of the day after its end
+ * (`YearEndCronService`): there is no endpoint to close it. These routes only
+ * read its state and the record of past closings.
+ */
 @ApiTags('year-end')
 @Controller('year-end')
 @UseGuards(JwtAuthGuard, GlobalRolesGuard, PermissionsGuard)
 @AuthorizationResource({ type: 'global' })
 @ApiBearerAuth()
 export class YearEndController {
-  constructor(private readonly yearEndService: YearEndService) {}
+  constructor(private readonly overview: YearEndOverviewService) {}
 
-  // ========================================
-  // PREVIEW CLOSURE IMPACT
-  // ========================================
-
-  @Get(':yearId/preview')
+  @Get('overview')
   @GlobalRoles(GlobalRole.ADMIN, GlobalRole.SUPER_ADMIN)
-  @RequirePermissions('ecclesiastical_years:update')
+  @RequirePermissions('ecclesiastical_years:read')
   @ApiOperation({
-    summary: 'Vista previa del impacto de cierre de ano',
+    summary: 'Estado del cierre de año',
     description:
-      'Muestra que matriculas, carpetas e informes serian afectados al cerrar el ano eclesiastico. No realiza cambios.',
+      'Estado del año (abierto, cerrándose, cerrado), lo que hará el cierre dentro del alcance del actor, ' +
+      'lo que conviene resolver antes y el registro del cierre cuando ya corrió.',
   })
-  @ApiParam({
-    name: 'yearId',
-    description: 'ID del ano eclesiastico',
-    type: Number,
-  })
-  @ApiResponse({
-    status: 200,
-    description: 'Vista previa del impacto de cierre',
-  })
+  @ApiResponse({ status: 200 })
   @ApiResponse({ status: 401, description: 'JWT ausente o inválido' })
   @ApiResponse({
     status: 403,
-    description: 'El caller no tiene rol admin o super-admin',
+    description: 'El caller no es super-admin, admin ni asistente de admin',
   })
   @ApiResponse({ status: 404, description: 'Año eclesiástico no encontrado' })
-  async previewClosure(@Param('yearId', ParseIntPipe) yearId: number) {
-    const data = await this.yearEndService.previewClosureImpact(yearId);
+  async getOverview(@Req() req: any, @Query() query: YearEndOverviewQueryDto) {
+    const data = await this.overview.getOverview(
+      req.user.sub,
+      query.ecclesiastical_year_id,
+    );
     return { status: 'success', data };
   }
 
-  // ========================================
-  // CLOSE YEAR
-  // ========================================
-
-  @Post(':yearId/close')
+  @Get('closures')
   @GlobalRoles(GlobalRole.ADMIN, GlobalRole.SUPER_ADMIN)
-  @RequirePermissions('ecclesiastical_years:update')
+  @RequirePermissions('ecclesiastical_years:read')
   @ApiOperation({
-    summary: 'Cerrar ano eclesiastico',
-    description:
-      'Ejecuta el cierre completo del ano eclesiastico: cierra matriculas, carpetas anuales y auto-genera informes mensuales en borrador. Operacion irreversible.',
+    summary: 'Cierres anteriores',
+    description: 'Un registro por año cerrado, el más reciente primero.',
   })
-  @ApiParam({
-    name: 'yearId',
-    description: 'ID del ano eclesiastico a cerrar',
-    type: Number,
-  })
-  @ApiResponse({
-    status: 200,
-    description: 'Resumen del cierre ejecutado',
-  })
-  @ApiResponse({
-    status: 400,
-    description: 'El año ya está inactivo o cerrado',
-  })
+  @ApiResponse({ status: 200 })
   @ApiResponse({ status: 401, description: 'JWT ausente o inválido' })
   @ApiResponse({
     status: 403,
-    description: 'El caller no tiene rol admin o super-admin',
+    description: 'El caller no es super-admin, admin ni asistente de admin',
   })
-  @ApiResponse({ status: 404, description: 'Año eclesiástico no encontrado' })
-  async closeYear(@Param('yearId', ParseIntPipe) yearId: number) {
-    const data = await this.yearEndService.closeYear(yearId);
+  async listClosures() {
+    const data = await this.overview.listClosures();
     return { status: 'success', data };
   }
 }

@@ -106,6 +106,7 @@ function setup({
   quarterly = [] as unknown[],
   annual = [] as unknown[],
   monthlyReported = [] as unknown[],
+  yearEnrollments,
   dueDay = '5',
 }: {
   profile?: any;
@@ -116,12 +117,19 @@ function setup({
   annual?: unknown[];
   /** Monthly reports (any status) the compliance rule probes per section. */
   monthlyReported?: unknown[];
+  /** Enrollments of the year by status; default: every section active. */
+  yearEnrollments?: {
+    club_section_id: number;
+    ecclesiastical_year_id: number;
+    status: string;
+  }[];
   dueDay?: string | null;
 } = {}) {
   const prisma = {
     ecclesiastical_years: {
       findFirst: jest.fn().mockResolvedValue(YEAR),
       findUnique: jest.fn().mockResolvedValue(YEAR),
+      findMany: jest.fn().mockResolvedValue([YEAR]),
     },
     system_config: {
       findUnique: jest
@@ -129,7 +137,22 @@ function setup({
         .mockResolvedValue(dueDay === null ? null : { config_value: dueDay }),
     },
     club_sections: { findMany: jest.fn().mockResolvedValue(sections) },
-    club_enrollments: { findMany: jest.fn().mockResolvedValue(enrollments) },
+    club_enrollments: {
+      // The operating-sections query filters by year ids; the monthly count
+      // reads the active enrollments with their reports.
+      findMany: jest.fn(async ({ where }: any) =>
+        where.ecclesiastical_year_id?.in
+          ? (
+              yearEnrollments ??
+              (sections as { club_section_id: number }[]).map((s) => ({
+                club_section_id: s.club_section_id,
+                ecclesiastical_year_id: YEAR.year_id,
+                status: 'active',
+              }))
+            ).filter((row) => where.status.in.includes(row.status))
+          : enrollments,
+      ),
+    },
     monthly_reports: { findMany: jest.fn().mockResolvedValue(monthlyReported) },
     quarterly_reports: { findMany: jest.fn().mockResolvedValue(quarterly) },
     annual_reports: { findMany: jest.fn().mockResolvedValue(annual) },
@@ -161,22 +184,46 @@ describe('report period helpers', () => {
     expect(months[11].dueAt).toEqual(new Date('2027-01-05T23:00:00.000Z'));
   });
 
-  it('enumerates the 4 calendar quarters fully inside the year', () => {
-    const quarters = quarterlyPeriods(YEAR.start_date, YEAR.end_date, 5);
+  it('the month that contains end_date is due when the year closes (E + 1)', () => {
+    const months = monthlyPeriods(YEAR.start_date, YEAR.end_date, 5, YEAR);
+
+    expect(months[10].dueAt).toEqual(new Date('2026-12-05T23:00:00.000Z'));
+    // 2027-01-01 00:00 in Mexico City.
+    expect(months[11].dueAt).toEqual(new Date('2027-01-01T06:00:00.000Z'));
+  });
+
+  it('enumerates the 4 quarters of the ecclesiastical year', () => {
+    const quarters = quarterlyPeriods(YEAR, 5);
 
     expect(quarters.map((q) => q.index)).toEqual([1, 2, 3, 4]);
     expect(quarters[0].endsAt).toEqual(new Date('2026-04-01T00:00:00.000Z'));
     expect(quarters[0].dueAt).toEqual(new Date('2026-04-05T23:00:00.000Z'));
+    expect(quarters[3].dueAt).toEqual(new Date('2027-01-01T06:00:00.000Z'));
   });
 
-  it('skips a quarter that starts before the window', () => {
+  it('counts quarters from the start of a year that does not start in January', () => {
     const quarters = quarterlyPeriods(
-      new Date('2026-02-01T00:00:00.000Z'),
-      new Date('2026-12-31T00:00:00.000Z'),
+      {
+        start_date: new Date('2025-10-01T00:00:00.000Z'),
+        end_date: new Date('2026-09-30T00:00:00.000Z'),
+      },
       5,
     );
 
-    expect(quarters.map((q) => q.index)).toEqual([2, 3, 4]);
+    expect(quarters[0]).toEqual(
+      expect.objectContaining({
+        year: 2025,
+        index: 1,
+        endsAt: new Date('2026-01-01T00:00:00.000Z'),
+        dueAt: new Date('2026-01-05T23:00:00.000Z'),
+      }),
+    );
+    expect(quarters[0].months).toEqual([
+      { year: 2025, month: 10 },
+      { year: 2025, month: 11 },
+      { year: 2025, month: 12 },
+    ]);
+    expect(quarters[3].dueAt).toEqual(new Date('2026-10-01T06:00:00.000Z'));
   });
 
   it('classifies a period: open / pending until due / overdue after / submitted always', () => {
@@ -224,14 +271,16 @@ describe('ReportsComplianceService', () => {
       expect.objectContaining({
         where: {
           ecclesiastical_year_id: 1,
-          status: 'active',
           club_section_id: { in: [22, 23] },
         },
       }),
     );
     expect(prisma.quarterly_reports.findMany).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: expect.objectContaining({ club_section_id: { in: [22, 23] } }),
+        where: expect.objectContaining({
+          club_section_id: { in: [22, 23] },
+          ecclesiastical_year_id: 1,
+        }),
       }),
     );
     expect(prisma.annual_reports.findMany).toHaveBeenCalledWith(
@@ -240,6 +289,54 @@ describe('ReportsComplianceService', () => {
           club_section_id: { in: [22, 23] },
           ecclesiastical_year_id: 1,
         },
+      }),
+    );
+  });
+
+  it('counts monthly reports delivered without club data as submitted_empty', async () => {
+    const { service } = setup({
+      enrollments: [
+        {
+          club_enrollment_id: 'e-22',
+          club_section_id: 22,
+          monthly_reports: [
+            { year: 2026, month: 1, status: 'submitted', manual_data: null },
+            {
+              year: 2026,
+              month: 2,
+              status: 'submitted',
+              manual_data: { manual_data_id: 'm-2' },
+            },
+          ],
+        },
+      ],
+    });
+
+    const data = await service.getCompliance('coord-user', {}, NOW);
+
+    expect(data.items[0].monthly).toEqual(
+      expect.objectContaining({ submitted: 2, submitted_empty: 1 }),
+    );
+    expect(data.totals.monthly.submitted_empty).toBe(1);
+  });
+
+  it('without an active year, reads the last year that ended', async () => {
+    const { service, prisma } = setup();
+    prisma.ecclesiastical_years.findFirst
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(YEAR);
+
+    await service.getCompliance(
+      'coord-user',
+      {},
+      new Date('2027-01-10T12:00:00Z'),
+    );
+
+    expect(prisma.ecclesiastical_years.findFirst).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({
+        where: { end_date: { lt: new Date('2027-01-10T00:00:00.000Z') } },
+        orderBy: { end_date: 'desc' },
       }),
     );
   });
@@ -265,6 +362,41 @@ describe('ReportsComplianceService', () => {
     const where = prisma.club_sections.findMany.mock.calls[0][0].where;
     expect(where.club_section_id).toEqual({ in: [22, 23] });
     expect(where.clubs).toBeUndefined();
+  });
+
+  it('a month closed undelivered by the year end is neither expected nor overdue', async () => {
+    const build = (janStatus: string) =>
+      setup({
+        enrollments: [
+          {
+            club_enrollment_id: 'e-22',
+            club_section_id: 22,
+            monthly_reports: [
+              { year: 2026, month: 1, status: janStatus },
+              { year: 2026, month: 2, status: 'submitted' },
+            ],
+          },
+        ],
+      });
+
+    const late = await build('draft').service.getCompliance(
+      'coord-user',
+      {},
+      NOW,
+    );
+    const closed = await build('closed_undelivered').service.getCompliance(
+      'coord-user',
+      {},
+      NOW,
+    );
+
+    expect(closed.items[0].monthly.expected).toBe(
+      late.items[0].monthly.expected - 1,
+    );
+    expect(closed.items[0].monthly.overdue).toBe(
+      late.items[0].monthly.overdue - 1,
+    );
+    expect(closed.items[0].monthly.submitted).toBe(1);
   });
 
   it('counts submitted / pending / overdue per club, per type and per period', async () => {
@@ -300,12 +432,14 @@ describe('ReportsComplianceService', () => {
     expect(amanecer.monthly).toEqual({
       expected: 3,
       submitted: 2,
+      submitted_empty: 0,
       pending: 0,
       overdue: 1,
     });
     expect(brisas.monthly).toEqual({
       expected: 3,
       submitted: 0,
+      submitted_empty: 0,
       pending: 1,
       overdue: 2,
     });
@@ -313,12 +447,14 @@ describe('ReportsComplianceService', () => {
     expect(amanecer.quarterly).toEqual({
       expected: 1,
       submitted: 1,
+      submitted_empty: 0,
       pending: 0,
       overdue: 0,
     });
     expect(brisas.quarterly).toEqual({
       expected: 1,
       submitted: 0,
+      submitted_empty: 0,
       pending: 1,
       overdue: 0,
     });
@@ -326,6 +462,7 @@ describe('ReportsComplianceService', () => {
     expect(amanecer.annual).toEqual({
       expected: 0,
       submitted: 0,
+      submitted_empty: 0,
       pending: 0,
       overdue: 0,
     });
@@ -334,6 +471,7 @@ describe('ReportsComplianceService', () => {
     expect(data.totals.monthly).toMatchObject({
       expected: 6,
       submitted: 2,
+      submitted_empty: 0,
       pending: 1,
       overdue: 3,
     });
@@ -343,6 +481,7 @@ describe('ReportsComplianceService', () => {
       due_at: '2026-02-05T23:00:00.000Z',
       expected: 2,
       submitted: 1,
+      submitted_empty: 0,
       pending: 0,
       overdue: 1,
     });
@@ -353,6 +492,7 @@ describe('ReportsComplianceService', () => {
     expect(data.totals.quarterly).toMatchObject({
       expected: 2,
       submitted: 1,
+      submitted_empty: 0,
       pending: 1,
       overdue: 0,
     });
@@ -373,6 +513,7 @@ describe('ReportsComplianceService', () => {
     expect(data.totals.annual).toEqual({
       expected: 2,
       submitted: 1,
+      submitted_empty: 0,
       pending: 0,
       overdue: 1,
     });
@@ -400,6 +541,7 @@ describe('ReportsComplianceService', () => {
       expect(data.items[0].quarterly).toEqual({
         expected: 2,
         submitted: 1,
+        submitted_empty: 0,
         pending: 0,
         overdue: 1,
       });
@@ -472,6 +614,67 @@ describe('ReportsComplianceService', () => {
       expect(data.items[0].quarterly.expected).toBe(1);
     });
 
+    it('only sections that owe a month of the period are expected (monthly delivery universe)', async () => {
+      const { service } = setup({
+        profile: adminProfile(),
+        sections: [
+          section(22, 10, 'Amanecer', 2),
+          section(23, 11, 'Brisas', 2),
+          section(24, 12, 'Cumbre', 2),
+          section(25, 13, 'Delta', 2),
+        ],
+        // 22 active, 23 closed, 24 pending with a February report, 25 none.
+        yearEnrollments: [
+          { club_section_id: 22, ecclesiastical_year_id: 1, status: 'active' },
+          { club_section_id: 23, ecclesiastical_year_id: 1, status: 'closed' },
+          {
+            club_section_id: 24,
+            ecclesiastical_year_id: 1,
+            status: 'pending_validation',
+          },
+        ],
+        monthlyReported: [
+          { year: 2026, month: 2, club_enrollment: { club_section_id: 24 } },
+        ],
+      });
+
+      const quarter = await service.getCompliance('admin', {}, LATE);
+      const expectedQ1 = Object.fromEntries(
+        quarter.items.map((item) => [item.club_name, item.quarterly.expected]),
+      );
+      expect(expectedQ1).toEqual({
+        Amanecer: 1,
+        Brisas: 1,
+        Cumbre: 1,
+        Delta: 0,
+      });
+
+      const year = await service.getCompliance(
+        'admin',
+        {},
+        new Date('2027-02-01T00:00:00.000Z'),
+      );
+      expect(year.totals.annual.expected).toBe(3);
+    });
+
+    it('a pending enrollment without reports owes no quarter', async () => {
+      const { service } = setup({
+        profile: adminProfile(),
+        sections: [section(22, 10, 'Amanecer', 2)],
+        yearEnrollments: [
+          {
+            club_section_id: 22,
+            ecclesiastical_year_id: 1,
+            status: 'pending_validation',
+          },
+        ],
+      });
+
+      const data = await service.getCompliance('admin', {}, LATE);
+
+      expect(data.items[0].quarterly.expected).toBe(0);
+    });
+
     it('annual: one expected report per section once the year is over', async () => {
       const { service } = setup({
         profile: adminProfile(),
@@ -491,6 +694,7 @@ describe('ReportsComplianceService', () => {
       expect(data.items[0].annual).toEqual({
         expected: 2,
         submitted: 1,
+        submitted_empty: 0,
         pending: 0,
         overdue: 1,
       });
@@ -509,8 +713,10 @@ describe('ReportsComplianceService', () => {
     expect(data.totals.monthly.by_period.map((p) => p.month)).toEqual([2]);
     expect(data.totals.quarterly.by_period.map((p) => p.quarter)).toEqual([1]);
     expect(
-      prisma.club_enrollments.findMany.mock.calls[0][0].select.monthly_reports
-        .where,
+      prisma.club_enrollments.findMany.mock.calls.find(
+        ([args]: [{ select?: { monthly_reports?: unknown } }]) =>
+          args.select?.monthly_reports,
+      )[0].select.monthly_reports.where,
     ).toEqual({ OR: [{ year: 2026, month: 2 }] });
   });
 

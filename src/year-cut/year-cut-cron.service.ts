@@ -1,8 +1,10 @@
-import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
+import { Injectable, Logger, OnModuleInit, Optional } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
 import { YearCutService } from './year-cut.service';
 import { DistributedLockService } from '../common/services/distributed-lock.service';
 import { CronRunLogger } from '../common/services/cron-run-logger.service';
+import { PrismaService } from '../prisma/prisma.service';
+import { findYearsDueForClosing } from '../year-end/year-end-schedule';
 
 /** Distributed lock TTL (~23 hours in ms) — appropriate for a daily job. */
 const LOCK_TTL_MS = 23 * 60 * 60 * 1000;
@@ -21,6 +23,8 @@ export class YearCutCronService implements OnModuleInit {
     private readonly yearCutService: YearCutService,
     private readonly lockService: DistributedLockService,
     private readonly cronLogger: CronRunLogger,
+    @Optional()
+    private readonly prisma?: PrismaService,
   ) {}
 
   /**
@@ -38,11 +42,22 @@ export class YearCutCronService implements OnModuleInit {
    * and leaves returning people not enrolled. Does not activate leftover
    * designated CRA rows.
    *
-   * Does NOT call YearEndService.closeYear.
+   * Runs after the year-end closing (00:00 of E + 1 in the ecclesiastical
+   * zone, 06:00 UTC): while a year that already ended has no completed
+   * closing, the cut waits; the closing runs it itself when it finishes.
    * Does NOT blacklist JWT tokens.
    */
   @Cron('5 6 * * *', { name: YEAR_CUT_JOB_NAME, timeZone: 'UTC' })
-  async handleYearCut(): Promise<void> {
+  async handleYearCut(now: Date = new Date()): Promise<void> {
+    if (await this.yearEndClosingPending(now)) {
+      this.logger.log('A year-end closing is still pending — the cut waits');
+      await this.cronLogger.trackSkipped(
+        YEAR_CUT_JOB_NAME,
+        'year_end_closing_pending',
+      );
+      return;
+    }
+
     const acquired = await this.lockService.tryAcquire(
       YEAR_CUT_LOCK_KEY,
       LOCK_TTL_MS,
@@ -59,7 +74,7 @@ export class YearCutCronService implements OnModuleInit {
 
     try {
       await this.cronLogger.track(YEAR_CUT_JOB_NAME, async () => {
-        const summary = await this.yearCutService.applyCut();
+        const summary = await this.yearCutService.applyCut(now);
 
         this.logger.log(
           `Year cut finished: ended=${summary.ended}, activated=${summary.activated}, ` +
@@ -80,6 +95,17 @@ export class YearCutCronService implements OnModuleInit {
       this.logger.error(`Year cut cron failed: ${message}`);
     } finally {
       await this.lockService.release(YEAR_CUT_LOCK_KEY);
+    }
+  }
+
+  private async yearEndClosingPending(now: Date): Promise<boolean> {
+    if (!this.prisma) return false;
+    try {
+      return (await findYearsDueForClosing(this.prisma, now)).length > 0;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      this.logger.warn(`Could not check pending year-end closings: ${message}`);
+      return false;
     }
   }
 }

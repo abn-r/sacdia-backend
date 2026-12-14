@@ -17,6 +17,11 @@ import {
   FinancePeriodCloseMonthPayload,
 } from '../background-jobs/background-jobs.types';
 import { GlobalRole } from '../common/authorization/roles';
+import {
+  ECCLESIASTICAL_YEAR_TIMEZONE,
+  EcclesiasticalYearService,
+} from '../common/services/ecclesiastical-year.service';
+import { previousMonthInTimeZone } from '../common/clock/previous-month';
 import type { Prisma } from '@prisma/client';
 import {
   type FinancePeriod,
@@ -100,6 +105,8 @@ export class FinancePeriodService {
     @Optional()
     @InjectQueue(BACKGROUND_JOBS_QUEUE)
     private readonly financePeriodQueue: Queue | null,
+    @Optional()
+    private readonly ecclesiasticalYears?: EcclesiasticalYearService,
   ) {}
 
   async closeMonthForClub(
@@ -320,10 +327,29 @@ export class FinancePeriodService {
     return clean;
   }
 
-  @Cron('0 0 1 * *', { name: 'finance-period-closing', timeZone: 'UTC' })
+  @Cron('0 0 1 * *', {
+    name: 'finance-period-closing',
+    timeZone: ECCLESIASTICAL_YEAR_TIMEZONE,
+  })
   async handleMonthlyClosing(): Promise<void> {
-    const { month, year } = previousUtcMonth(new Date());
+    const { month, year } = previousMonthInTimeZone(
+      new Date(),
+      ECCLESIASTICAL_YEAR_TIMEZONE,
+    );
     const period = `${year}-${String(month).padStart(2, '0')}`;
+
+    // The closing month of an ecclesiastical year is closed by the year-end
+    // closing, after its last day ends; the monthly cron leaves it alone.
+    const closingYear = await this.ecclesiasticalYears?.findYearClosingInMonth(
+      year,
+      month,
+    );
+    if (closingYear) {
+      this.logger.log(
+        `Finance period-closing cron: ${period} is the closing month of ecclesiastical year ${closingYear.year_id} — left to the year-end closing.`,
+      );
+      return;
+    }
 
     this.logger.log(
       `Finance period-closing cron triggered for ${period} — enqueuing BullMQ job...`,

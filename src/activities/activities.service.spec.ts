@@ -2024,7 +2024,7 @@ describe('ActivitiesService', () => {
       },
     );
 
-    it('detail: present narrows with the calendar quarter, one assignments query', async () => {
+    it('detail: present narrows with the quarter (calendar without a year row), one assignments query', async () => {
       mockPrismaService.activities.findUnique.mockResolvedValue(activity());
 
       const result: any = await service.findOne(1, null, {
@@ -2047,6 +2047,28 @@ describe('ActivitiesService', () => {
         ],
       });
       expect(mockPrismaService.enrollments.findMany).not.toHaveBeenCalled();
+    });
+
+    it('detail: the quarter counts from the start of the ecclesiastical year (Sep-Aug)', async () => {
+      mockPrismaService.activities.findUnique.mockResolvedValue(activity());
+      mockPrismaService.ecclesiastical_years.findFirst.mockResolvedValue({
+        start_date: day('2025-09-01'),
+        end_date: day('2026-08-31'),
+      });
+
+      await service.findOne(1, null, { sectionAttendance: true });
+
+      // 2026-05-10 is in Q3 of a Sep-Aug year: March to May.
+      const calls = mockPrismaService.club_role_assignments.findMany.mock.calls;
+      expect(calls[0][0].where.start_date).toEqual({
+        lt: new Date('2026-06-01T00:00:00Z'),
+      });
+      expect(calls[0][0].where.AND).toContainEqual({
+        OR: [
+          { end_date: null },
+          { end_date: { gte: new Date('2026-03-01T00:00:00Z') } },
+        ],
+      });
     });
 
     it('detail without activity_date returns an empty section_attendance', async () => {

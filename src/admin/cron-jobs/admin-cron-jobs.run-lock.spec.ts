@@ -115,13 +115,16 @@ const cases: JobCase[] = [
     jobName: 'member-of-month-auto-evaluate',
     logsRuns: true,
     build: (h) => {
-      const work = jest.fn().mockResolvedValue([]);
+      // First step under the lock: is the previous month a closing month?
+      const work = jest.fn().mockResolvedValue(null);
       return {
         instance: new MemberOfMonthCronService(
-          { club_sections: { findMany: work } } as never,
-          {} as never,
+          {
+            findSectionsToEvaluate: jest.fn().mockResolvedValue([]),
+          } as never,
           passThroughLogger as never,
           h.runLock,
+          { findYearClosingInMonth: work } as never,
         ),
         method: 'handleAutoEvaluate',
         work,

@@ -662,7 +662,6 @@
   "REPORT_PDF_NOT_GENERATED": "No se puede generar el PDF para un informe con este estado. Solo informes generados o enviados pueden descargarse",
   "MONTHLY_REPORT_GENERATION_LOCK_CONFLICT": "La generación del informe mensual ya está en curso. Reintenta en unos instantes",
   "REPORT_PDF_NO_SNAPSHOT": "El informe no tiene datos de instantánea. Genere el informe primero",
-  "YEAR_END_YEAR_CLOSED": "El año eclesiástico ya está inactivo. Puede haber sido cerrado anteriormente",
   "YEAR_END_ECCLESIASTICAL_YEAR_NOT_FOUND": "Año eclesiástico no encontrado",
   "SYSTEM_CONFIG_NOT_FOUND": "Configuración no encontrada",
   "NOTIF_SEND_FORBIDDEN": "Necesitas una asignación de club activa para esta instancia",
@@ -1055,5 +1054,14 @@
   "CAMPOREE_ORDER_LINE_NOT_FOUND": "Artículo del pedido no encontrado.",
   "CAMPOREE_ORDER_DISTRIBUTION_FORBIDDEN": "No tienes permiso para distribuir los artículos de este pedido.",
   "REPORT_PERIOD_IN_FUTURE": "No se puede generar un informe de un periodo que aún no comienza.",
-  "PERIODIC_REPORTS_FORBIDDEN": "Los informes trimestrales y anuales no están disponibles para tu rol."
+  "PERIODIC_REPORTS_FORBIDDEN": "Los informes trimestrales y anuales no están disponibles para tu rol.",
+  "REPORTS_SCOPE_FORBIDDEN": "Ese territorio está fuera de tu alcance.",
+  "REPORTS_GENERATE_TOO_MANY": "Son demasiadas secciones para generar de una vez (máximo 500). Elige un territorio más pequeño.",
+  "MONTHLY_REPORT_PERIOD_OPEN": "El informe de ese mes todavía está en captura: se entrega en el corte.",
+  "MONTHLY_REPORT_ALREADY_DELIVERED": "El informe de ese mes ya se entregó.",
+  "MONTHLY_REPORT_YEAR_CLOSED": "El año eclesiástico de ese informe ya cerró: no se puede entregar.",
+  "ADMIN_ECCLESIASTICAL_YEAR_MONTH_BOUNDS": "El año eclesiástico debe empezar el día 1 de un mes y terminar el último día de un mes.",
+  "ADMIN_ECCLESIASTICAL_YEAR_LENGTH": "El año eclesiástico debe durar exactamente 12 meses.",
+  "ADMIN_ECCLESIASTICAL_YEAR_GAP": "El año eclesiástico debe empezar el día siguiente al fin del año anterior y terminar el día antes del inicio del año siguiente.",
+  "ADMIN_ECCLESIASTICAL_YEAR_CLOSED_LOCKED": "Las fechas de un año eclesiástico cuyo cierre ya empezó o terminó no se pueden cambiar."
 }

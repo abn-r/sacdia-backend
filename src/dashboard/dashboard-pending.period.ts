@@ -67,3 +67,24 @@ export function resolveMonthlyReportDue(
     days_left: Math.round((due.getTime() - todayUtc) / 86_400_000),
   };
 }
+
+/**
+ * The report of the month that contains the year's `end_date` (E) is due on
+ * E, not on the cut day of the next month: the year closes right after it.
+ */
+export function applyClosingMonthDue(
+  due: MonthlyReportDue,
+  today: CalendarDate,
+  endDate: Date,
+): MonthlyReportDue {
+  const closesInPeriod =
+    endDate.getUTCFullYear() === due.period_year &&
+    endDate.getUTCMonth() + 1 === due.period_month;
+  if (!closesInPeriod) return due;
+  const todayUtc = Date.UTC(today.year, today.month - 1, today.day);
+  return {
+    ...due,
+    due_date: `${endDate.getUTCFullYear()}-${pad(endDate.getUTCMonth() + 1)}-${pad(endDate.getUTCDate())}`,
+    days_left: Math.round((endDate.getTime() - todayUtc) / 86_400_000),
+  };
+}

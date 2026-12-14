@@ -28,6 +28,8 @@ export class QuarterlyReportsCronService {
    * quarterly report of every club section that owes one, for every quarter that ended more
    * than `reports.periodic_freeze_grace_days` days ago and is not frozen yet,
    * so the last monthly report of the quarter can still be submitted.
+   * It also recomputes the drafts still in progress, so reading a report
+   * never writes.
    * Feature flag: reports.quarterly_auto_generate_enabled must be 'true'.
    */
   @Cron('0 3 * * *', { name: CRON_NAME, timeZone: 'UTC' })
@@ -66,7 +68,7 @@ export class QuarterlyReportsCronService {
 
         this.logger.log(
           `Quarterly freeze complete (grace ${graceDays}d): ` +
-            `${result.success} frozen, ${result.skipped} skipped, ${result.errors} errors`,
+            `${result.success} frozen, ${result.refreshed} drafts refreshed, ${result.skipped} skipped, ${result.errors} errors`,
         );
 
         return { itemsProcessed: result.success };

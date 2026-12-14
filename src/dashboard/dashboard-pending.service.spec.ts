@@ -425,8 +425,40 @@ describe('DashboardPendingService', () => {
       expect(result.items[0]).toMatchObject({
         period_month: 12,
         period_year: 2026,
-        due_date: '2027-01-05',
+        due_date: '2026-12-31',
+        days_left: -3,
+      });
+    });
+
+    it('closing month (E = 31 dec): due on E, not on the cut day', async () => {
+      // 2026-12-28 Mexico City: period is December, the closing month.
+      clock.set(new Date('2026-12-28T18:00:00Z'));
+      prisma.monthly_reports.findUnique.mockResolvedValue(null);
+      const result = await service.getPending('u1');
+      expect(result.items[0]).toMatchObject({
+        period_month: 12,
+        period_year: 2026,
+        due_date: '2026-12-31',
+        days_left: 3,
+      });
+    });
+
+    it('closing month (E = 30 sep, year oct-sep): due on E', async () => {
+      clock.set(new Date('2026-09-28T18:00:00Z'));
+      const yearRow = {
+        year_id: 9,
+        start_date: new Date('2025-10-01'),
+        end_date: new Date('2026-09-30'),
+      };
+      prisma.ecclesiastical_years.findFirst.mockResolvedValue(yearRow);
+      prisma.monthly_reports.findUnique.mockResolvedValue(null);
+      const result = await service.getPending('u1');
+      expect(result.items[0]).toMatchObject({
+        period_month: 9,
+        period_year: 2026,
+        due_date: '2026-09-30',
         days_left: 2,
+        severity: 'urgent',
       });
     });
 

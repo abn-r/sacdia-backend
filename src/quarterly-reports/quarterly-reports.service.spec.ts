@@ -3,6 +3,7 @@ import { ErrorCode } from '../common/errors/error-codes';
 import { createFakeReportStore } from '../reports/fake-report-store.testing';
 import type { PeriodicBaseData } from '../reports/periodic-report-data.service';
 import { aggregateMonthlyData } from '../reports/periodic-monthly-data';
+import { operatingTables } from '../reports/operating-sections.testing';
 
 const baseData = (over: Partial<PeriodicBaseData> = {}): PeriodicBaseData => ({
   section: { club_section_id: 7, club_type_id: 2, name: 'Conquistadores' },
@@ -90,14 +91,44 @@ const baseData = (over: Partial<PeriodicBaseData> = {}): PeriodicBaseData => ({
   ...over,
 });
 
+const utcDay = (iso: string) => new Date(`${iso}T00:00:00Z`);
+
+/**
+ * Ecclesiastical years by id. Ids 2025 and 2026 are calendar years (their
+ * quarters are the calendar ones); 2526 runs October to September.
+ */
+const YEARS: Record<
+  number,
+  { year_id: number; start_date: Date; end_date: Date }
+> = {
+  2025: {
+    year_id: 2025,
+    start_date: utcDay('2025-01-01'),
+    end_date: utcDay('2025-12-31'),
+  },
+  2026: {
+    year_id: 2026,
+    start_date: utcDay('2026-01-01'),
+    end_date: utcDay('2026-12-31'),
+  },
+  2526: {
+    year_id: 2526,
+    start_date: utcDay('2025-10-01'),
+    end_date: utcDay('2026-09-30'),
+  },
+};
+
 function build(opts: { grace?: number; base?: PeriodicBaseData } = {}) {
   const store = createFakeReportStore({
     idField: 'quarterly_report_id',
-    keyFields: ['club_section_id', 'year', 'quarter'],
-    compoundName: 'club_section_id_year_quarter',
+    keyFields: ['club_section_id', 'ecclesiastical_year_id', 'quarter'],
+    compoundName: 'club_section_id_ecclesiastical_year_id_quarter',
   });
+  const operating = operatingTables();
   const prisma: any = {
     quarterly_reports: store.delegate,
+    club_enrollments: operating.club_enrollments,
+    monthly_reports: operating.monthly_reports,
     clubs: {
       findUnique: jest.fn().mockResolvedValue({ club_id: 10, active: true }),
       findFirst: jest.fn().mockResolvedValue({ club_id: 10 }),
@@ -111,7 +142,13 @@ function build(opts: { grace?: number; base?: PeriodicBaseData } = {}) {
       }),
       findMany: jest.fn().mockResolvedValue([]),
     },
-    ecclesiastical_years: { findFirst: jest.fn().mockResolvedValue(null) },
+    ecclesiastical_years: {
+      findFirst: jest.fn().mockResolvedValue(null),
+      findUnique: jest.fn(
+        async ({ where }: any) => YEARS[where.year_id as number] ?? null,
+      ),
+      findMany: jest.fn().mockResolvedValue([]),
+    },
   };
   const auth: any = { resolveUserAuthorization: jest.fn() };
   const data: any = {
@@ -124,11 +161,10 @@ function build(opts: { grace?: number; base?: PeriodicBaseData } = {}) {
       active: true,
       created_at: new Date('2020-01-01T00:00:00Z'),
     }),
-    getReportedMonthKeysBySection: jest.fn().mockResolvedValue(new Map()),
     getFreezeGraceDays: jest.fn().mockResolvedValue(opts.grace ?? 15),
   };
   const service = new QuarterlyReportsService(prisma, auth, undefined, data);
-  return { service, store, prisma, auth, data };
+  return { service, store, prisma, auth, data, operating: operating.tables };
 }
 
 const at = (iso: string) => jest.useFakeTimers({ now: new Date(iso) });
@@ -226,7 +262,7 @@ describe('QuarterlyReportsService.computeData', () => {
     const computed = await service.computeData(7, 2026, 2);
 
     expect(computed).toMatchObject({
-      quarter_label: 'Q2 2026',
+      quarter_label: 'T2 2026 · abr – jun',
       months_in_quarter: [4, 5, 6],
       member_count: 3,
       directiva: [
@@ -290,14 +326,45 @@ describe('QuarterlyReportsService.computeData', () => {
     );
   });
 
-  it('rejects an invalid quarter or year', async () => {
+  it('rejects an invalid quarter or an unknown ecclesiastical year', async () => {
     const { service } = build();
     await expect(service.computeData(7, 2026, 5)).rejects.toMatchObject({
       code: ErrorCode.QUARTERLY_REPORT_INVALID_QUARTER,
     });
-    await expect(service.computeData(7, 2019, 1)).rejects.toMatchObject({
-      code: ErrorCode.QUARTERLY_REPORT_INVALID_YEAR,
+    await expect(service.computeData(7, 1999, 1)).rejects.toMatchObject({
+      code: ErrorCode.ANNUAL_REPORT_YEAR_NOT_FOUND,
     });
+  });
+
+  it('counts the quarter from the start of an Oct-Sep year and labels it', async () => {
+    const { service, data } = build();
+
+    const computed = await service.computeData(7, 2526, 2);
+
+    const period = data.compute.mock.calls[0][1];
+    expect(period.months).toEqual([
+      { year: 2026, month: 1 },
+      { year: 2026, month: 2 },
+      { year: 2026, month: 3 },
+    ]);
+    expect(computed).toMatchObject({
+      year: 2026,
+      ecclesiastical_year_id: 2526,
+      quarter: 2,
+      quarter_label: 'T2 2025–2026 · ene – mar',
+      months_in_quarter: [1, 2, 3],
+    });
+  });
+
+  it('a Jan-Dec year keeps the calendar quarters', async () => {
+    const { service, data } = build();
+
+    const computed = await service.computeData(7, 2026, 4);
+
+    expect(data.compute.mock.calls[0][1].startDate).toEqual(
+      utcDay('2026-10-01'),
+    );
+    expect(computed.quarter_label).toBe('T4 2026 · oct – dic');
   });
 });
 
@@ -311,11 +378,24 @@ describe('QuarterlyReportsService.getOrCreateDraft (one report per section)', ()
       data: {
         club_id: 10,
         club_section_id: 7,
+        ecclesiastical_year_id: 2026,
         year: 2026,
         quarter: 2,
         status: 'draft',
       },
     });
+  });
+
+  it('stores the calendar year of the first month for a quarter that crosses years', async () => {
+    const { service, store } = build();
+
+    await service.getOrCreateDraft(7, 2526, 1);
+    await service.getOrCreateDraft(7, 2526, 2);
+
+    expect(store.rows.map((r) => [r.ecclesiastical_year_id, r.year])).toEqual([
+      [2526, 2025],
+      [2526, 2026],
+    ]);
   });
 
   it('looks the row up by the per-section unique key', async () => {
@@ -325,9 +405,9 @@ describe('QuarterlyReportsService.getOrCreateDraft (one report per section)', ()
 
     expect(store.delegate.findUnique).toHaveBeenCalledWith({
       where: {
-        club_section_id_year_quarter: {
+        club_section_id_ecclesiastical_year_id_quarter: {
           club_section_id: 7,
-          year: 2026,
+          ecclesiastical_year_id: 2026,
           quarter: 2,
         },
       },
@@ -358,12 +438,22 @@ describe('QuarterlyReportsService.getOrCreateDraft (one report per section)', ()
   it('the per-section unique key rejects a duplicate row (P2002)', async () => {
     const { store } = build();
     await store.delegate.create({
-      data: { club_id: 10, club_section_id: 7, year: 2026, quarter: 2 },
+      data: {
+        club_id: 10,
+        club_section_id: 7,
+        ecclesiastical_year_id: 2026,
+        quarter: 2,
+      },
     });
 
     await expect(
       store.delegate.create({
-        data: { club_id: 10, club_section_id: 7, year: 2026, quarter: 2 },
+        data: {
+          club_id: 10,
+          club_section_id: 7,
+          ecclesiastical_year_id: 2026,
+          quarter: 2,
+        },
       }),
     ).rejects.toMatchObject({ code: 'P2002' });
   });
@@ -382,11 +472,22 @@ describe('QuarterlyReportsService.getOrCreateDraft (one report per section)', ()
 
 describe('QuarterlyReportsService lifecycle', () => {
   describe('refreshDraft / getReport', () => {
-    it('recomputes a draft on read and writes only while it is still a draft', async () => {
+    it('getReport never writes, not even for a draft (H9)', async () => {
+      const { service, store, data } = build();
+      await service.getOrCreateDraft(7, 2026, 2);
+
+      const report = await service.getReport(1);
+
+      expect(report).toMatchObject({ quarterly_report_id: 1, status: 'draft' });
+      expect(data.compute).not.toHaveBeenCalled();
+      expect(store.delegate.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('refreshDraft recomputes a draft and writes only while it is still a draft', async () => {
       const { service, store } = build();
       await service.getOrCreateDraft(7, 2026, 2);
 
-      await service.getReport(1);
+      await service.refreshDraft(1);
 
       expect(store.delegate.updateMany).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -403,6 +504,7 @@ describe('QuarterlyReportsService lifecycle', () => {
         quarterly_report_id: 1,
         club_id: 10,
         club_section_id: 7,
+        ecclesiastical_year_id: 2026,
         year: 2026,
         quarter: 1,
         status: 'finalized',
@@ -494,6 +596,7 @@ describe('QuarterlyReportsService lifecycle', () => {
         quarterly_report_id: 1,
         club_id: 10,
         club_section_id: 7,
+        ecclesiastical_year_id: 2026,
         year: 2026,
         quarter: 1,
         status: 'finalized',
@@ -501,10 +604,12 @@ describe('QuarterlyReportsService lifecycle', () => {
         computed_data: { old: true },
       });
 
-      await service.regenerate(1);
+      await service.regenerate(1, 'admin-1');
 
       expect(store.rows[0].status).toBe('finalized');
       expect(store.rows[0].computed_data).toMatchObject({ quarter: 1 });
+      expect(store.rows[0].recalculated_by).toBe('admin-1');
+      expect(store.rows[0].recalculated_at).toBeInstanceOf(Date);
       expect(store.delegate.updateMany).toHaveBeenCalledWith(
         expect.objectContaining({
           where: { quarterly_report_id: 1, status: 'finalized' },
@@ -516,7 +621,7 @@ describe('QuarterlyReportsService lifecycle', () => {
       const { service, store } = build();
       await service.getOrCreateDraft(7, 2026, 2);
 
-      await service.regenerate(1);
+      await service.regenerate(1, 'admin-1');
 
       expect(store.rows[0].status).toBe('draft');
     });
@@ -529,7 +634,7 @@ describe('QuarterlyReportsService lifecycle', () => {
         return baseData();
       });
 
-      await service.regenerate(1);
+      await service.regenerate(1, 'admin-1');
 
       expect(store.rows[0].status).toBe('finalized');
       expect(store.rows[0].computed_data).toMatchObject({ quarter: 2 });
@@ -537,7 +642,7 @@ describe('QuarterlyReportsService lifecycle', () => {
 
     it('404s for an unknown report', async () => {
       const { service } = build();
-      await expect(service.regenerate(9)).rejects.toMatchObject({
+      await expect(service.regenerate(9, 'admin-1')).rejects.toMatchObject({
         code: ErrorCode.QUARTERLY_REPORT_NOT_FOUND,
       });
     });
@@ -592,6 +697,7 @@ describe('QuarterlyReportsService lifecycle', () => {
         quarterly_report_id: 1,
         club_id: 10,
         club_section_id: 7,
+        ecclesiastical_year_id: 2026,
         year: 2026,
         quarter: 2,
         status: 'finalized',
@@ -614,6 +720,7 @@ describe('QuarterlyReportsService lifecycle', () => {
           quarterly_report_id: 1,
           club_id: 10,
           club_section_id: 7,
+          ecclesiastical_year_id: 2026,
           year: 2026,
           quarter: 2,
           status: 'draft',
@@ -671,6 +778,16 @@ describe('QuarterlyReportsService.freezeDueReports (daily catch-up)', () => {
   function withCatchUp(opts: Parameters<typeof build>[0] = {}) {
     const ctx = build(opts);
     ctx.prisma.club_sections.findMany.mockResolvedValue(sections);
+    // Both sections enrolled (active) in both ecclesiastical years.
+    for (const id of [7, 8]) {
+      for (const yearId of [2425, 2526]) {
+        ctx.operating.enrollments.push({
+          club_section_id: id,
+          ecclesiastical_year_id: yearId,
+          status: 'active',
+        });
+      }
+    }
     ctx.data.getSection.mockImplementation(async (id: number) => ({
       club_section_id: id,
       club_id: 10,
@@ -688,13 +805,27 @@ describe('QuarterlyReportsService.freezeDueReports (daily catch-up)', () => {
         return { start_date: new Date('2024-10-01T00:00:00Z') };
       },
     );
+    const octSep = [
+      {
+        year_id: 2425,
+        start_date: utcDay('2024-10-01'),
+        end_date: utcDay('2025-09-30'),
+      },
+      YEARS[2526],
+    ];
+    ctx.prisma.ecclesiastical_years.findMany.mockResolvedValue(octSep);
+    ctx.prisma.ecclesiastical_years.findUnique.mockImplementation(
+      async ({ where }: any) =>
+        octSep.find((y) => y.year_id === where.year_id) ?? null,
+    );
     return ctx;
   }
 
   it('loops over SECTIONS: one frozen report per section and quarter past grace', async () => {
     const { service, store } = withCatchUp();
 
-    // 2026-04-20: Q1 2026 ended Mar 31 (20 days ago > 15) -> due. Q2 still open.
+    // 2026-04-20: Q2 of 2025-2026 (Jan-Mar) ended Mar 31 (20 days ago > 15)
+    // -> due. Q3 (Apr-Jun) still open.
     const result = await service.freezeDueReports(
       15,
       new Date('2026-04-20T12:00:00Z'),
@@ -702,14 +833,20 @@ describe('QuarterlyReportsService.freezeDueReports (daily catch-up)', () => {
 
     const frozen = store.rows
       .filter((r) => r.status === 'finalized')
-      .map((r) => `${r.club_section_id}:${r.year}Q${r.quarter}`)
+      .map(
+        (r) => `${r.club_section_id}:${r.ecclesiastical_year_id}Q${r.quarter}`,
+      )
       .sort();
-    // Lower bound is 2024-10-01 -> Q4 2024 .. Q1 2026, 2 sections each.
-    expect(frozen).toContain('7:2026Q1');
-    expect(frozen).toContain('8:2026Q1');
-    expect(frozen).toContain('7:2024Q4');
-    expect(frozen.some((k) => k.includes('2024Q3'))).toBe(false);
-    expect(frozen.some((k) => k.includes('2026Q2'))).toBe(false);
+    // Lower bound is 2024-10-01 -> the 4 quarters of 2024-2025 and Q1-Q2 of
+    // 2025-2026, 2 sections each.
+    expect(frozen).toContain('7:2526Q2');
+    expect(frozen).toContain('8:2526Q2');
+    expect(frozen).toContain('7:2425Q1');
+    expect(frozen.some((k) => k.includes('2526Q3'))).toBe(false);
+    const q2 = store.rows.find(
+      (r) => r.ecclesiastical_year_id === 2526 && r.quarter === 2,
+    );
+    expect(q2?.year).toBe(2026);
     expect(result.success).toBe(frozen.length);
     expect(result.success).toBe(2 * 6);
     expect(result.errors).toBe(0);
@@ -722,12 +859,12 @@ describe('QuarterlyReportsService.freezeDueReports (daily catch-up)', () => {
 
     await service.freezeDueReports(15, new Date('2026-04-10T12:00:00Z'));
 
-    expect(store.rows.some((r) => r.year === 2026 && r.quarter === 1)).toBe(
-      false,
-    );
-    expect(store.rows.some((r) => r.year === 2025 && r.quarter === 4)).toBe(
-      true,
-    );
+    const has = (yearId: number, quarter: number) =>
+      store.rows.some(
+        (r) => r.ecclesiastical_year_id === yearId && r.quarter === quarter,
+      );
+    expect(has(2526, 2)).toBe(false);
+    expect(has(2526, 1)).toBe(true);
   });
 
   it('a larger grace pushes the freeze back', async () => {
@@ -735,9 +872,11 @@ describe('QuarterlyReportsService.freezeDueReports (daily catch-up)', () => {
 
     await service.freezeDueReports(30, new Date('2026-04-20T12:00:00Z'));
 
-    expect(store.rows.some((r) => r.year === 2026 && r.quarter === 1)).toBe(
-      false,
-    );
+    expect(
+      store.rows.some(
+        (r) => r.ecclesiastical_year_id === 2526 && r.quarter === 2,
+      ),
+    ).toBe(false);
   });
 
   it('is idempotent: a second run freezes nothing and never recomputes finalized rows', async () => {
@@ -760,8 +899,9 @@ describe('QuarterlyReportsService.freezeDueReports (daily catch-up)', () => {
       quarterly_report_id: 100,
       club_id: 10,
       club_section_id: 7,
+      ecclesiastical_year_id: 2526,
       year: 2026,
-      quarter: 1,
+      quarter: 2,
       status: 'draft',
       computed_data: null,
     });
@@ -795,10 +935,55 @@ describe('QuarterlyReportsService.freezeDueReports (daily catch-up)', () => {
     ).toHaveLength(6);
   });
 
+  it('recomputes the drafts of quarters still open, and leaves finalized rows alone', async () => {
+    const { service, store, data } = withCatchUp();
+    store.rows.push(
+      {
+        quarterly_report_id: 200,
+        club_id: 10,
+        club_section_id: 7,
+        ecclesiastical_year_id: 2526,
+        year: 2026,
+        quarter: 3,
+        status: 'draft',
+        computed_data: null,
+      },
+      {
+        quarterly_report_id: 201,
+        club_id: 10,
+        club_section_id: 8,
+        ecclesiastical_year_id: 2526,
+        year: 2026,
+        quarter: 3,
+        status: 'finalized',
+        computed_data: { frozen: true },
+      },
+    );
+
+    const result = await service.freezeDueReports(
+      15,
+      new Date('2026-04-20T12:00:00Z'),
+    );
+
+    const open = store.rows.find((r) => r.quarterly_report_id === 200)!;
+    expect(open.status).toBe('draft');
+    expect(open.computed_data).toMatchObject({ quarter: 3 });
+    expect(result.refreshed).toBe(1);
+    expect(
+      store.rows.find((r) => r.quarterly_report_id === 201)!.computed_data,
+    ).toEqual({ frozen: true });
+    expect(data.compute).toHaveBeenCalled();
+  });
+
   describe('which sections owe a report for a quarter', () => {
+    // Due on 2026-04-20: the four quarters of 2024-2025 and Q1-Q2 of 2025-2026.
     const run = async (
-      section: Record<string, unknown>,
-      reported: Map<number, Set<string>> = new Map(),
+      opts: {
+        section?: Record<string, unknown>;
+        /** Enrollment of 2025-2026; null for none. */
+        status?: string | null;
+        reports?: { year: number; month: number }[];
+      } = {},
     ) => {
       const ctx = withCatchUp();
       ctx.prisma.club_sections.findMany.mockResolvedValue([
@@ -808,63 +993,93 @@ describe('QuarterlyReportsService.freezeDueReports (daily catch-up)', () => {
           created_at: new Date('2020-01-01T00:00:00Z'),
           club_types: { name: 'Guías Mayores' },
           clubs: { name: 'A' },
-          ...section,
+          ...opts.section,
         },
       ]);
-      // The real method answers for the period asked: keep only its months.
-      ctx.data.getReportedMonthKeysBySection.mockImplementation(
-        async (period: { months: { year: number; month: number }[] }) =>
-          new Map(
-            [...reported].map(([id, keys]) => [
-              id,
-              new Set(
-                [...keys].filter((key) =>
-                  period.months.some((m) => `${m.year}-${m.month}` === key),
-                ),
-              ),
-            ]),
-          ),
-      );
+      const status = opts.status === undefined ? 'active' : opts.status;
+      if (status !== null) {
+        ctx.operating.enrollments.push({
+          club_section_id: 12,
+          ecclesiastical_year_id: 2526,
+          status,
+        });
+      }
+      for (const report of opts.reports ?? []) {
+        ctx.operating.reports.push({ club_section_id: 12, ...report });
+      }
       await ctx.service.freezeDueReports(15, new Date('2026-04-20T12:00:00Z'));
-      return ctx.store.rows.map((r) => `${r.year}Q${r.quarter}`);
+      return ctx.store.rows
+        .filter((r) => r.club_section_id === 12)
+        .map((r) => `${r.ecclesiastical_year_id}Q${r.quarter}`)
+        .sort();
     };
 
+    it('an active enrollment owes the quarters of its year only', async () => {
+      expect(await run()).toEqual(['2526Q1', '2526Q2']);
+    });
+
+    it('a closed enrollment owes them too', async () => {
+      expect(await run({ status: 'closed' })).toEqual(['2526Q1', '2526Q2']);
+    });
+
+    it('a section without an enrollment owes nothing, even if it is active', async () => {
+      expect(await run({ status: null })).toEqual([]);
+    });
+
+    it('a pending enrollment owes only the quarters where it has a monthly report', async () => {
+      expect(
+        await run({
+          status: 'pending_validation',
+          reports: [{ year: 2025, month: 11 }],
+        }),
+      ).toEqual(['2526Q1']);
+      expect(await run({ status: 'pending_validation' })).toEqual([]);
+    });
+
+    it('a rejected enrollment owes nothing without reports', async () => {
+      expect(await run({ status: 'rejected' })).toEqual([]);
+    });
+
+    it('a report of a month without an enrollment of the year still makes it owed', async () => {
+      expect(
+        await run({ status: null, reports: [{ year: 2026, month: 1 }] }),
+      ).toEqual(['2526Q2']);
+    });
+
     it('skips quarters before the section existed', async () => {
-      const periods = await run({
-        created_at: new Date('2026-02-10T00:00:00Z'),
-      });
-      expect(periods).toEqual(['2026Q1']);
+      expect(
+        await run({
+          section: { created_at: new Date('2026-02-10T00:00:00Z') },
+        }),
+      ).toEqual(['2526Q2']);
     });
 
     it('a section enabled on the last day of a quarter owes only that month', async () => {
-      const periods = await run({
-        created_at: new Date('2026-03-31T18:00:00Z'),
-      });
-      expect(periods).toEqual(['2026Q1']);
-    });
-
-    it('an inactive section without monthly reports owes nothing', async () => {
-      expect(await run({ active: false })).toEqual([]);
-    });
-
-    it('an inactive section keeps the quarters where it has monthly reports', async () => {
-      const periods = await run(
-        { active: false },
-        new Map([[12, new Set(['2025-11', '2026-1'])]]),
-      );
-      // keys are `${year}-${month}`: Nov 2025 -> 2025Q4, Jan 2026 -> 2026Q1.
-      expect(periods.sort()).toEqual(['2025Q4', '2026Q1']);
+      expect(
+        await run({
+          section: { created_at: new Date('2026-03-31T18:00:00Z') },
+        }),
+      ).toEqual(['2526Q2']);
     });
 
     it('a report in a month wins over the creation date', async () => {
-      const periods = await run(
-        { created_at: new Date('2026-03-15T00:00:00Z'), active: false },
-        new Map([[12, new Set(['2025-11'])]]),
-      );
       // Nov 2025 predates the section, but a monthly report exists there.
-      // Q1 2026 has an applicable month (March) but the section is inactive
-      // and reported nothing in it.
-      expect(periods.sort()).toEqual(['2025Q4']);
+      // Q2 (Jan-Mar 2026) has an applicable month (March) but the pending
+      // enrollment reported nothing in it.
+      expect(
+        await run({
+          section: { created_at: new Date('2026-03-15T00:00:00Z') },
+          status: 'pending_validation',
+          reports: [{ year: 2025, month: 11 }],
+        }),
+      ).toEqual(['2526Q1']);
+    });
+
+    it('a disabled section with an active enrollment owes like the delivery screen', async () => {
+      expect(await run({ section: { active: false } })).toEqual([
+        '2526Q1',
+        '2526Q2',
+      ]);
     });
   });
 
@@ -877,7 +1092,12 @@ describe('QuarterlyReportsService.freezeDueReports (daily catch-up)', () => {
       new Date('2026-04-20T12:00:00Z'),
     );
 
-    expect(result).toEqual({ success: 0, skipped: 0, errors: 0 });
+    expect(result).toEqual({
+      success: 0,
+      skipped: 0,
+      errors: 0,
+      refreshed: 0,
+    });
     expect(store.rows).toHaveLength(0);
   });
 });
@@ -1275,15 +1495,19 @@ describe('QuarterlyReportsService club-role visibility (own sections only)', () 
       ]);
 
       const rows = await service.listForClub(10, {
-        year: 2026,
+        ecclesiasticalYearId: 2026,
         sectionId: 9,
         sectionLimit: [7, 9],
       });
 
       expect(prisma.quarterly_reports.findMany.mock.calls[0][0]).toMatchObject({
-        where: { club_id: 10, club_section_id: 9, year: 2026 },
+        where: {
+          club_id: 10,
+          club_section_id: 9,
+          ecclesiastical_year_id: 2026,
+        },
         orderBy: [
-          { year: 'desc' },
+          { ecclesiastical_year: { start_date: 'desc' } },
           { quarter: 'desc' },
           { club_section_id: 'asc' },
         ],
