@@ -8,6 +8,7 @@ import { CronAlertService } from '../../common/services/cron-alert.service';
 import { DataExportService } from '../../data-export/data-export.service';
 import { FinancePeriodService } from '../../finances/finance-period.service';
 import { FinanceReminderService } from '../../finances/finance-reminder.service';
+import { InsuranceDeadlineReminderService } from '../../insurance/insurance-deadline-reminder.service';
 import { DependentProfilesPurgeCronService } from '../../guardianships/dependent-profiles-purge-cron.service';
 import { FamilyMajorityReleaseCronService } from '../../guardianships/family-majority-release-cron.service';
 import { FamilyAgeTransitionsCronService } from '../../guardianships/family-age-transitions-cron.service';
@@ -158,6 +159,16 @@ export const CRON_JOB_DEFINITIONS: readonly CronJobDefinition[] = [
     source: 'guardianships/pending-teen-cron.service.ts#handleDaily',
     description:
       'Inicia el reloj de tutor de adolescentes pendientes, envía recordatorios y pone en pausa los vencidos (nunca los borra).',
+  },
+  {
+    jobName: 'insurance-deadline-reminder',
+    target: InsuranceDeadlineReminderService,
+    method: 'handleDeadlineReminders',
+    source:
+      'insurance/insurance-deadline-reminder.service.ts#handleDeadlineReminders',
+    description:
+      'Cada hora: a las 10:00 locales del ciclo avisa a la directiva de las secciones con miembros sin seguro (30 y 7 días antes del plazo de compra, el día del plazo y el día siguiente) y, a 7 días, al Campo Local.',
+    queueBacked: true,
   },
   {
     jobName: 'investiture-achievement-intent',
