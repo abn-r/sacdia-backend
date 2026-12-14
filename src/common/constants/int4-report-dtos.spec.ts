@@ -61,7 +61,7 @@ describe('int4 range validation on report DTOs', () => {
       expect(
         await failingProps(GenerateQuarterlyReportDto, {
           club_section_id: OVERFLOW,
-          year: 2026,
+          ecclesiastical_year_id: 1,
           quarter: 2,
         }),
       ).toEqual(['club_section_id']);
@@ -71,7 +71,7 @@ describe('int4 range validation on report DTOs', () => {
       expect(
         await failingProps(GenerateQuarterlyReportDto, {
           club_section_id: INT4_MAX,
-          year: 2026,
+          ecclesiastical_year_id: INT4_MAX,
           quarter: 2,
         }),
       ).toEqual([]);

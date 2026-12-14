@@ -49,13 +49,16 @@ export class ListQuarterlyReportsQueryDto {
   @Max(INT4_MAX)
   clubSectionId?: number;
 
-  @ApiPropertyOptional({ type: Number, example: 2026 })
+  @ApiPropertyOptional({
+    type: Number,
+    description: 'Solo los trimestres de este año eclesiástico',
+  })
   @IsOptional()
   @Type(() => Number)
   @IsInt()
-  @Min(2020)
-  @Max(2100)
-  year?: number;
+  @Min(1)
+  @Max(INT4_MAX)
+  ecclesiasticalYearId?: number;
 
   @ApiPropertyOptional({ type: Number, minimum: 1, maximum: 4 })
   @IsOptional()

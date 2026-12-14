@@ -645,7 +645,6 @@
   "REPORT_PDF_NOT_GENERATED": "Impossible de générer le PDF pour un rapport avec ce statut. Seuls les rapports générés ou soumis peuvent être téléchargés",
   "MONTHLY_REPORT_GENERATION_LOCK_CONFLICT": "La génération du rapport mensuel est déjà en cours. Réessayez dans un instant",
   "REPORT_PDF_NO_SNAPSHOT": "Le rapport n'a pas de données d'instantané. Générez d'abord le rapport",
-  "YEAR_END_YEAR_CLOSED": "L'année ecclésiastique est déjà inactive. Elle a peut-être déjà été clôturée",
   "YEAR_END_ECCLESIASTICAL_YEAR_NOT_FOUND": "Année ecclésiastique introuvable",
   "SYSTEM_CONFIG_NOT_FOUND": "Configuration introuvable",
   "NOTIF_SEND_FORBIDDEN": "Vous avez besoin d'une affectation de club active pour cette instance précise",
@@ -1043,5 +1042,14 @@
   "CAMPOREE_ORDER_LINE_NOT_FOUND": "Article de la commande introuvable.",
   "CAMPOREE_ORDER_DISTRIBUTION_FORBIDDEN": "Vous n’avez pas la permission de distribuer les articles de cette commande.",
   "REPORT_PERIOD_IN_FUTURE": "Impossible de générer un rapport pour une période qui n'a pas encore commencé.",
-  "PERIODIC_REPORTS_FORBIDDEN": "Les rapports trimestriels et annuels ne sont pas disponibles pour votre rôle."
+  "PERIODIC_REPORTS_FORBIDDEN": "Les rapports trimestriels et annuels ne sont pas disponibles pour votre rôle.",
+  "REPORTS_SCOPE_FORBIDDEN": "Ce territoire est hors de votre périmètre.",
+  "REPORTS_GENERATE_TOO_MANY": "Trop de sections à générer en une fois (500 au maximum). Choisissez un territoire plus petit.",
+  "MONTHLY_REPORT_PERIOD_OPEN": "Le rapport de ce mois est encore en saisie : il est remis à la clôture.",
+  "MONTHLY_REPORT_ALREADY_DELIVERED": "Le rapport de ce mois a déjà été remis.",
+  "MONTHLY_REPORT_YEAR_CLOSED": "L'année ecclésiastique de ce rapport est déjà clôturée : il ne peut pas être remis.",
+  "ADMIN_ECCLESIASTICAL_YEAR_MONTH_BOUNDS": "L'année ecclésiastique doit commencer le 1er d'un mois et finir le dernier jour d'un mois.",
+  "ADMIN_ECCLESIASTICAL_YEAR_LENGTH": "L'année ecclésiastique doit durer exactement 12 mois.",
+  "ADMIN_ECCLESIASTICAL_YEAR_GAP": "L'année ecclésiastique doit commencer le lendemain de la fin de l'année précédente et finir la veille du début de l'année suivante.",
+  "ADMIN_ECCLESIASTICAL_YEAR_CLOSED_LOCKED": "Les dates d'une année ecclésiastique dont la clôture a déjà commencé ou est terminée ne peuvent pas être modifiées."
 }

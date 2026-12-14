@@ -136,7 +136,10 @@ const baseline = {
   'support/support.service.ts': 'effectiveWhere|T09|1|1048e37fdce1',
   'units/units.service.ts': 'effectiveWhere|T08|1|46d392950956',
   'validation/validation.service.ts': 'effectiveWhere|T09|1|0e83c7546cf5',
-  'year-cut/year-cut.service.ts': 'workflowWhere|allowlist|5|6bd1f33a51dc',
+  'year-cut/year-cut.service.ts': 'workflowWhere|allowlist|5|960b40bffab1',
+  'year-end/year-end-commit.ts': 'workflowWhere|allowlist|6|fb3204201c7f',
+  'year-end/year-end-overview.service.ts':
+    'workflowWhere|allowlist|1|4374bfbf89dd',
 } as const;
 
 export const ASSIGNMENT_QUERY_INVENTORY: readonly AssignmentQueryInventoryEntry[] =

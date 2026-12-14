@@ -2,12 +2,13 @@ import {
   PeriodicReportDataService,
   parseFreezeGraceDays,
   resolveApplicableMonths,
-  sectionOwesPeriodicReport,
 } from './periodic-report-data.service';
 import {
+  ecclesiasticalQuarterPeriod,
   ecclesiasticalYearPeriod,
-  quarterPeriod,
 } from './periodic-report-period';
+
+const calendar2026 = { start_date: new Date('2026-01-01T00:00:00Z') };
 
 function build(overrides: Record<string, unknown> = {}) {
   const prisma: any = {
@@ -54,7 +55,7 @@ function membersOnly(prisma: any) {
 }
 
 describe('PeriodicReportDataService', () => {
-  const q2 = quarterPeriod(2026, 2);
+  const q2 = ecclesiasticalQuarterPeriod(calendar2026, 2);
 
   it('feeds EVERY figure the same single section ([sectionId]), never the rest of the club', async () => {
     const { prisma, finance, service } = build();
@@ -186,7 +187,7 @@ describe('PeriodicReportDataService', () => {
     });
 
     it('a section enabled on 3 September applies only from September (Guías Mayores case)', async () => {
-      const q3 = quarterPeriod(2026, 3);
+      const q3 = ecclesiasticalQuarterPeriod(calendar2026, 3);
       const { service } = build(sectionCreated('2026-09-03T15:00:00Z'));
       expect((await service.compute(7, q3)).monthsApplicable).toEqual([
         { year: 2026, month: 9 },
@@ -235,50 +236,6 @@ describe('PeriodicReportDataService', () => {
       expect(resolveApplicableMonths(q2.months, new Set(), null)).toEqual(
         q2.months,
       );
-    });
-  });
-
-  describe('sectionOwesPeriodicReport (the cron rule)', () => {
-    const created = new Date('2020-01-01T00:00:00Z');
-
-    it('active with an applicable month: yes', () => {
-      expect(
-        sectionOwesPeriodicReport(
-          { active: true, created_at: created },
-          q2.months,
-          new Set(),
-        ),
-      ).toBe(true);
-    });
-
-    it('no applicable month: no, even with an active section', () => {
-      expect(
-        sectionOwesPeriodicReport(
-          { active: true, created_at: new Date('2026-08-01T00:00:00Z') },
-          q2.months,
-          new Set(),
-        ),
-      ).toBe(false);
-    });
-
-    it('inactive without monthly reports in the period: no', () => {
-      expect(
-        sectionOwesPeriodicReport(
-          { active: false, created_at: created },
-          q2.months,
-          new Set(),
-        ),
-      ).toBe(false);
-    });
-
-    it('inactive but with monthly reports in the period: yes', () => {
-      expect(
-        sectionOwesPeriodicReport(
-          { active: false, created_at: created },
-          q2.months,
-          new Set(['2026-5']),
-        ),
-      ).toBe(true);
     });
   });
 

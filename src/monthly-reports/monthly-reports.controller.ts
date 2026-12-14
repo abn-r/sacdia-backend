@@ -27,7 +27,7 @@ import type { Response } from 'express';
 import { MonthlyReportsService } from './monthly-reports.service';
 import { MonthlyReportArtifactsService } from './monthly-report-artifacts.service';
 import { monthlyReportContentDisposition } from './monthly-report-download-filename';
-import { UpdateManualDataDto } from './dto';
+import { ListMonthlyReportsAdminQueryDto, UpdateManualDataDto } from './dto';
 import {
   AuthorizationResource,
   RequirePermissions,
@@ -374,46 +374,91 @@ export class MonthlyReportsController {
   @RequirePermissions('reports:read')
   @AuthorizationResource({ type: 'active_assignment' })
   @ApiOperation({ summary: 'Listar reportes multi-club (admin/coordinator)' })
-  @ApiQuery({ name: 'club_type_id', required: false, type: Number })
-  @ApiQuery({ name: 'division_id', required: false, type: Number })
-  @ApiQuery({ name: 'union_id', required: false, type: Number })
-  @ApiQuery({ name: 'local_field_id', required: false, type: Number })
-  @ApiQuery({ name: 'year', required: false, type: Number })
-  @ApiQuery({ name: 'month', required: false, type: Number })
-  @ApiQuery({
-    name: 'status',
-    required: false,
-    enum: ['draft', 'generated', 'submitted'],
+  @ApiResponse({
+    status: 400,
+    description: 'Query inválida (status, month, year, page o limit)',
   })
-  @ApiQuery({ name: 'page', required: false, type: Number })
-  @ApiQuery({ name: 'limit', required: false, type: Number })
   async listForAdmin(
     @Req() req: any,
-    @Query('club_type_id', new ParseIntPipe({ optional: true }))
-    clubTypeId?: number,
-    @Query('division_id', new ParseIntPipe({ optional: true }))
-    divisionId?: number,
-    @Query('union_id', new ParseIntPipe({ optional: true }))
-    unionId?: number,
-    @Query('local_field_id', new ParseIntPipe({ optional: true }))
-    localFieldId?: number,
-    @Query('year', new ParseIntPipe({ optional: true })) year?: number,
-    @Query('month', new ParseIntPipe({ optional: true })) month?: number,
-    @Query('status') status?: string,
-    @Query('page', new ParseIntPipe({ optional: true })) page?: number,
-    @Query('limit', new ParseIntPipe({ optional: true })) limit?: number,
+    @Query() query: ListMonthlyReportsAdminQueryDto,
   ) {
     const data = await this.monthlyReportsService.listForAdmin(req.user.sub, {
-      clubTypeId,
-      divisionId,
-      unionId,
-      localFieldId,
+      clubTypeId: query.club_type_id,
+      divisionId: query.division_id,
+      unionId: query.union_id,
+      localFieldId: query.local_field_id,
+      year: query.year,
+      month: query.month,
+      status: query.status,
+      page: query.page,
+      limit: query.limit,
+    });
+    return { status: 'success', data };
+  }
+
+  // ========================================
+  // SECTION MONTH (panel)
+  // ========================================
+
+  @Get('sections/:sectionId/:year/:month')
+  @RequirePermissions('reports:read')
+  @AuthorizationResource({
+    type: 'club_section',
+    idParam: 'sectionId',
+    coordinatorSections: true,
+  })
+  @ApiOperation({
+    summary: 'Informe mensual de una sección (exista o no)',
+    description:
+      'Fila de entrega, sección, lo que registra el sistema (snapshot o vista previa en vivo) y los datos del club. Solo lectura.',
+  })
+  @ApiResponse({ status: 200 })
+  @ApiResponse({ status: 404, description: 'Sección o año no encontrado' })
+  async getSectionMonth(
+    @Param('sectionId', ParseIntPipe) sectionId: number,
+    @Param('year', ParseIntPipe) year: number,
+    @Param('month', ParseIntPipe) month: number,
+  ) {
+    const data = await this.monthlyReportsService.getSectionMonth(
+      sectionId,
       year,
       month,
-      status,
-      page,
-      limit,
-    });
+    );
+    return { status: 'success', data };
+  }
+
+  @Post('sections/:sectionId/:year/:month/deliver')
+  @HttpCode(HttpStatus.OK)
+  @RequirePermissions('reports:update')
+  @AuthorizationResource({ type: 'club_section', idParam: 'sectionId' })
+  @ApiOperation({
+    summary: 'Generar y entregar ahora un informe mensual atrasado',
+    description:
+      'Crea el borrador si falta, lo genera y lo entrega a nombre del club (delivered_via = manual). ' +
+      'Solo roles territoriales dentro de su territorio, después del corte y con el año abierto.',
+  })
+  @ApiResponse({ status: 200, description: 'Fila del informe entregado' })
+  @ApiResponse({
+    status: 400,
+    description: 'MONTHLY_REPORT_PERIOD_OPEN: el corte no ha pasado',
+  })
+  @ApiResponse({
+    status: 409,
+    description:
+      'MONTHLY_REPORT_ALREADY_DELIVERED o MONTHLY_REPORT_YEAR_CLOSED',
+  })
+  async deliverLate(
+    @Req() req: any,
+    @Param('sectionId', ParseIntPipe) sectionId: number,
+    @Param('year', ParseIntPipe) year: number,
+    @Param('month', ParseIntPipe) month: number,
+  ) {
+    const data = await this.monthlyReportsService.deliverLate(
+      req.user.sub,
+      sectionId,
+      year,
+      month,
+    );
     return { status: 'success', data };
   }
 

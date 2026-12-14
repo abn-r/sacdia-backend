@@ -22,7 +22,6 @@ import {
 } from '../reports/report-visibility-scope';
 import {
   PeriodicReportDataService,
-  sectionOwesPeriodicReport,
   type PeriodicActivityItem,
   type PeriodicFinanceMonth,
   type PeriodicSectionInfo,
@@ -32,14 +31,19 @@ import {
   withSectionShape,
 } from '../reports/periodic-report-section';
 import { resolveHistoryLowerBound } from '../reports/periodic-report-history';
+import { loadOwedMonths, owesPeriod } from '../reports/operating-sections';
 import type { MonthlyTextEntry } from '../reports/periodic-monthly-data';
 import {
+  ecclesiasticalQuarterPeriod,
+  ecclesiasticalQuarters,
   isPastGrace,
-  quarterOf,
-  quarterPeriod,
+  quarterLabel,
   reportsToday,
+  type ReportPeriod,
   type YearMonth,
 } from '../reports/periodic-report-period';
+
+type QuarterYear = { year_id: number; start_date: Date; end_date: Date };
 
 // ============================================================
 // Shape of the computed_data JSON column
@@ -78,7 +82,9 @@ export interface QuarterlyComputedData {
   /** The section the report belongs to; `name` is its club type name. */
   section: PeriodicSectionInfo;
   quarter_label: string;
+  /** Calendar year of the quarter's first month (display only). */
   year: number;
+  ecclesiastical_year_id: number;
   quarter: number;
   months_in_quarter: number[];
   /** Months of the quarter that apply to the section (the rest are "not applicable"). */
@@ -126,6 +132,10 @@ export interface QuarterlyComputedData {
 
 export type PeriodicReportStatus = 'draft' | 'finalized';
 
+const ECCLESIASTICAL_YEAR_SELECT = {
+  select: { year_id: true, start_date: true, end_date: true, active: true },
+} as const;
+
 @Injectable()
 export class QuarterlyReportsService {
   private readonly logger = new Logger(QuarterlyReportsService.name);
@@ -150,16 +160,21 @@ export class QuarterlyReportsService {
   // GET OR CREATE DRAFT
   // ========================================
 
-  async getOrCreateDraft(sectionId: number, year: number, quarter: number) {
-    this.validateQuarterYear(quarter, year);
+  async getOrCreateDraft(
+    sectionId: number,
+    ecclesiasticalYearId: number,
+    quarter: number,
+  ) {
+    this.validateQuarter(quarter);
+    const eYear = await this.getYear(ecclesiasticalYearId);
     const section = await this.data.getSection(
       sectionId,
       ErrorCode.QUARTERLY_REPORT_SECTION_NOT_FOUND,
     );
     const key = {
-      club_section_id_year_quarter: {
+      club_section_id_ecclesiastical_year_id_quarter: {
         club_section_id: sectionId,
-        year,
+        ecclesiastical_year_id: ecclesiasticalYearId,
         quarter,
       },
     };
@@ -176,7 +191,11 @@ export class QuarterlyReportsService {
         data: {
           club_id: section.club_id,
           club_section_id: sectionId,
-          year,
+          ecclesiastical_year_id: ecclesiasticalYearId,
+          year: ecclesiasticalQuarterPeriod(
+            eYear,
+            quarter,
+          ).startDate.getUTCFullYear(),
           quarter,
           status: 'draft',
         },
@@ -199,15 +218,25 @@ export class QuarterlyReportsService {
    * finalized report is returned untouched. Same shape as `getReport`.
    * Callers must have checked section visibility first.
    */
-  async generateOnDemand(sectionId: number, year: number, quarter: number) {
-    this.validateQuarterYear(quarter, year);
-    this.assertQuarterStarted(year, quarter);
+  async generateOnDemand(
+    sectionId: number,
+    ecclesiasticalYearId: number,
+    quarter: number,
+  ) {
+    this.validateQuarter(quarter);
+    const eYear = await this.getYear(ecclesiasticalYearId);
+    const period = ecclesiasticalQuarterPeriod(eYear, quarter);
+    this.assertQuarterStarted(period);
 
-    const report = await this.getOrCreateDraft(sectionId, year, quarter);
+    const report = await this.getOrCreateDraft(
+      sectionId,
+      ecclesiasticalYearId,
+      quarter,
+    );
 
     if (report.status === 'draft') {
       const graceDays = await this.data.getFreezeGraceDays();
-      const { endDate } = quarterPeriod(year, quarter);
+      const { endDate } = period;
       if (isPastGrace(endDate, reportsToday(), graceDays)) {
         await this.freezeReport(report.quarterly_report_id);
       } else {
@@ -224,20 +253,22 @@ export class QuarterlyReportsService {
 
   async computeData(
     sectionId: number,
-    year: number,
+    ecclesiasticalYearId: number,
     quarter: number,
   ): Promise<QuarterlyComputedData> {
-    this.validateQuarterYear(quarter, year);
+    this.validateQuarter(quarter);
+    const eYear = await this.getYear(ecclesiasticalYearId);
 
-    const period = quarterPeriod(year, quarter);
+    const period = ecclesiasticalQuarterPeriod(eYear, quarter);
     const base = await this.data.compute(sectionId, period);
     const monthly = base.monthly;
 
     return {
       section: base.section,
       months_applicable: base.monthsApplicable,
-      quarter_label: `Q${quarter} ${year}`,
-      year,
+      quarter_label: quarterLabel(eYear, quarter),
+      year: period.startDate.getUTCFullYear(),
+      ecclesiastical_year_id: ecclesiasticalYearId,
       quarter,
       months_in_quarter: period.months.map((m) => m.month),
       member_count: base.memberCount,
@@ -292,7 +323,7 @@ export class QuarterlyReportsService {
       where: { quarterly_report_id: reportId },
       select: {
         club_section_id: true,
-        year: true,
+        ecclesiastical_year_id: true,
         quarter: true,
         status: true,
       },
@@ -304,7 +335,7 @@ export class QuarterlyReportsService {
 
     const computed = await this.computeData(
       report.club_section_id,
-      report.year,
+      report.ecclesiastical_year_id,
       report.quarter,
     );
     await this.prisma.quarterly_reports.updateMany({
@@ -327,7 +358,7 @@ export class QuarterlyReportsService {
       where: { quarterly_report_id: reportId },
       select: {
         club_section_id: true,
-        year: true,
+        ecclesiastical_year_id: true,
         quarter: true,
         status: true,
       },
@@ -339,7 +370,7 @@ export class QuarterlyReportsService {
 
     const computed = await this.computeData(
       report.club_section_id,
-      report.year,
+      report.ecclesiastical_year_id,
       report.quarter,
     );
     const now = new Date();
@@ -360,9 +391,9 @@ export class QuarterlyReportsService {
    * Support escape hatch (global admins only, enforced by the controller):
    * recomputes the report and keeps its status, finalized included. The write
    * is conditional on the status read, with one retry when it changed
-   * concurrently (draft frozen meanwhile).
+   * concurrently (draft frozen meanwhile). Stamps who recalculated it and when.
    */
-  async regenerate(reportId: number) {
+  async regenerate(reportId: number, actorUserId: string) {
     for (let attempt = 0; attempt < 2; attempt += 1) {
       const report = await this.prisma.quarterly_reports.findUnique({
         where: { quarterly_report_id: reportId },
@@ -373,14 +404,17 @@ export class QuarterlyReportsService {
 
       const computed = await this.computeData(
         report.club_section_id,
-        report.year,
+        report.ecclesiastical_year_id,
         report.quarter,
       );
+      const now = new Date();
       const result = await this.prisma.quarterly_reports.updateMany({
         where: { quarterly_report_id: reportId, status: report.status },
         data: {
           computed_data: computed as unknown as Prisma.InputJsonValue,
-          auto_generated_at: new Date(),
+          auto_generated_at: now,
+          recalculated_at: now,
+          recalculated_by: actorUserId,
         },
       });
       if (result.count > 0) break;
@@ -393,40 +427,136 @@ export class QuarterlyReportsService {
   // ========================================
 
   /**
-   * Freezes every quarterly report whose quarter ended more than `graceDays`
-   * days ago and is not finalized yet, for every section that owes one (it
-   * has an applicable month in the quarter and is active or has monthly
-   * reports in it). Covers the
-   * quarters from the start of the previous ecclesiastical year up to the
-   * latest one past grace. Idempotent: finalized reports are skipped.
+   * Nightly catch-up over the quarters of the ecclesiastical years from the
+   * start of the previous one (`resolveHistoryLowerBound`) up to today:
+   * - a quarter that ended more than `graceDays` days ago is frozen for every
+   *   section that owes one of its months (`loadOwedMonths`);
+   * - every draft of a quarter still in progress (or within grace) is
+   *   recomputed, so reads never have to write.
+   * Idempotent: finalized reports are skipped.
    */
   async freezeDueReports(
     graceDays: number,
     now: Date = new Date(),
-  ): Promise<{ success: number; skipped: number; errors: number }> {
-    const result = { success: 0, skipped: 0, errors: 0 };
+  ): Promise<{
+    success: number;
+    skipped: number;
+    errors: number;
+    refreshed: number;
+  }> {
+    const result = { success: 0, skipped: 0, errors: 0, refreshed: 0 };
     const today = reportsToday(now);
 
     const lowerBound = await resolveHistoryLowerBound(this.prisma, today);
     if (!lowerBound) return result;
 
-    const quarters: { year: number; quarter: number }[] = [];
-    let { year, quarter } = quarterOf(lowerBound);
-    for (;;) {
-      if (
-        !isPastGrace(quarterPeriod(year, quarter).endDate, today, graceDays)
-      ) {
-        break;
-      }
-      quarters.push({ year, quarter });
-      quarter += 1;
-      if (quarter > 4) {
-        quarter = 1;
-        year += 1;
+    const years: QuarterYear[] =
+      await this.prisma.ecclesiastical_years.findMany({
+        where: { end_date: { gte: lowerBound }, start_date: { lte: today } },
+        orderBy: { start_date: 'asc' },
+        select: { year_id: true, start_date: true, end_date: true },
+      });
+
+    const due: {
+      year: QuarterYear;
+      quarter: number;
+      period: ReportPeriod;
+    }[] = [];
+    for (const year of years) {
+      for (const { quarter, period } of ecclesiasticalQuarters(year)) {
+        if (isPastGrace(period.endDate, today, graceDays)) {
+          due.push({ year, quarter, period });
+        }
       }
     }
-    if (quarters.length === 0) return result;
 
+    if (due.length > 0) {
+      await this.freezeQuarters(due, result);
+    }
+
+    await this.refreshOpenDrafts(
+      years.map((y) => y.year_id),
+      new Set(due.map((d) => `${d.year.year_id}:${d.quarter}`)),
+      result,
+    );
+
+    return result;
+  }
+
+  /**
+   * Year-end closing: freezes the four quarters of the year (the one that
+   * holds `end_date` included) for every section that owes them, without
+   * waiting for the grace period, and then any other draft of the year.
+   * Idempotent: finalized reports are skipped. Failures carry a ref
+   * (`quarterly:{sectionId}:{quarter}`) for `freezeSectionQuarter`.
+   */
+  async freezeYearQuarters(year: QuarterYear): Promise<{
+    success: number;
+    skipped: number;
+    errors: number;
+    failures: { ref: string; reason: string }[];
+  }> {
+    const result = {
+      success: 0,
+      skipped: 0,
+      errors: 0,
+      failures: [] as { ref: string; reason: string }[],
+    };
+    await this.freezeQuarters(
+      ecclesiasticalQuarters(year).map(({ quarter, period }) => ({
+        year,
+        quarter,
+        period,
+      })),
+      result,
+    );
+    const drafts = await this.prisma.quarterly_reports.findMany({
+      where: { ecclesiastical_year_id: year.year_id, status: 'draft' },
+      select: {
+        quarterly_report_id: true,
+        club_section_id: true,
+        quarter: true,
+      },
+    });
+    for (const draft of drafts) {
+      try {
+        if (await this.freezeReport(draft.quarterly_report_id)) {
+          result.success += 1;
+        }
+      } catch (err) {
+        result.errors += 1;
+        result.failures.push({
+          ref: `quarterly:${draft.club_section_id}:${draft.quarter}`,
+          reason: err instanceof Error ? err.message : String(err),
+        });
+      }
+    }
+    return result;
+  }
+
+  /** Freezes one section's quarter (the year-end closing retries by ref). */
+  async freezeSectionQuarter(
+    sectionId: number,
+    ecclesiasticalYearId: number,
+    quarter: number,
+  ): Promise<boolean> {
+    const report = await this.getOrCreateDraft(
+      sectionId,
+      ecclesiasticalYearId,
+      quarter,
+    );
+    return this.freezeReport(report.quarterly_report_id);
+  }
+
+  private async freezeQuarters(
+    due: { year: QuarterYear; quarter: number; period: ReportPeriod }[],
+    result: {
+      success: number;
+      skipped: number;
+      errors: number;
+      failures?: { ref: string; reason: string }[];
+    },
+  ): Promise<void> {
     const sections = await this.prisma.club_sections.findMany({
       where: { main_club_id: { not: null }, clubs: { active: true } },
       select: {
@@ -438,70 +568,142 @@ export class QuarterlyReportsService {
       },
     });
     const finalized = await this.prisma.quarterly_reports.findMany({
-      where: { status: 'finalized', OR: quarters },
-      select: { club_section_id: true, year: true, quarter: true },
+      where: {
+        status: 'finalized',
+        OR: due.map((d) => ({
+          ecclesiastical_year_id: d.year.year_id,
+          quarter: d.quarter,
+        })),
+      },
+      select: {
+        club_section_id: true,
+        ecclesiastical_year_id: true,
+        quarter: true,
+      },
     });
     const done = new Set(
-      finalized.map((r) => `${r.club_section_id}:${r.year}:${r.quarter}`),
+      finalized.map(
+        (r) => `${r.club_section_id}:${r.ecclesiastical_year_id}:${r.quarter}`,
+      ),
     );
 
-    for (const target of quarters) {
-      const period = quarterPeriod(target.year, target.quarter);
-      const reportedBySection =
-        await this.data.getReportedMonthKeysBySection(period);
+    const owed = await loadOwedMonths(
+      this.prisma,
+      sections,
+      due.flatMap((d) => d.period.months),
+    );
+
+    for (const target of due) {
+      const yearId = target.year.year_id;
       for (const section of sections) {
         const sectionId = section.club_section_id;
-        if (done.has(`${sectionId}:${target.year}:${target.quarter}`)) {
+        if (done.has(`${sectionId}:${yearId}:${target.quarter}`)) {
           result.skipped += 1;
           continue;
         }
-        // Nothing to report: no applicable month, or an inactive section
-        // that did not work in the quarter.
-        if (
-          !sectionOwesPeriodicReport(
-            section,
-            period.months,
-            reportedBySection.get(sectionId) ?? new Set<string>(),
-          )
-        ) {
+        // Same universe as the monthly delivery: a quarter is owed when the
+        // section owes at least one of its months.
+        if (!owesPeriod(owed.get(sectionId), target.period.months)) {
           result.skipped += 1;
           continue;
         }
         try {
           const report = await this.getOrCreateDraft(
             sectionId,
-            target.year,
+            yearId,
             target.quarter,
           );
           const frozen = await this.freezeReport(report.quarterly_report_id);
           if (frozen) {
             result.success += 1;
             this.logger.log(
-              `Froze quarterly report for section ${sectionId} (${section.clubs?.name} / ${section.club_types?.name}, ${target.year} Q${target.quarter})`,
+              `Froze quarterly report for section ${sectionId} (${section.clubs?.name} / ${section.club_types?.name}, year ${yearId} Q${target.quarter})`,
             );
           } else {
             result.skipped += 1;
           }
         } catch (err) {
           result.errors += 1;
+          result.failures?.push({
+            ref: `quarterly:${sectionId}:${target.quarter}`,
+            reason: err instanceof Error ? err.message : String(err),
+          });
           this.logger.error(
-            `Failed to freeze quarterly report for section ${sectionId} (${target.year} Q${target.quarter}): ${err instanceof Error ? err.message : String(err)}`,
+            `Failed to freeze quarterly report for section ${sectionId} (year ${yearId} Q${target.quarter}): ${err instanceof Error ? err.message : String(err)}`,
           );
         }
       }
     }
+  }
 
-    return result;
+  /** Recomputes the drafts of the given years whose quarter is not due to freeze. */
+  private async refreshOpenDrafts(
+    yearIds: number[],
+    dueKeys: Set<string>,
+    result: { errors: number; refreshed: number },
+  ): Promise<void> {
+    if (yearIds.length === 0) return;
+    const drafts = await this.prisma.quarterly_reports.findMany({
+      where: { status: 'draft', ecclesiastical_year_id: { in: yearIds } },
+      select: {
+        quarterly_report_id: true,
+        ecclesiastical_year_id: true,
+        quarter: true,
+      },
+    });
+    for (const draft of drafts) {
+      if (dueKeys.has(`${draft.ecclesiastical_year_id}:${draft.quarter}`)) {
+        continue;
+      }
+      try {
+        await this.refreshDraft(draft.quarterly_report_id);
+        result.refreshed += 1;
+      } catch (err) {
+        result.errors += 1;
+        this.logger.error(
+          `Failed to refresh quarterly draft ${draft.quarterly_report_id}: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    }
   }
 
   // ========================================
   // GET SINGLE
   // ========================================
 
-  /** A draft is recomputed first, so the answer is live; a finalized one is the snapshot. */
+  /**
+   * Read only: a draft answers its last stored computation (the nightly cron
+   * and "generate" recompute it); a finalized one is the snapshot.
+   */
   async getReport(reportId: number) {
-    await this.refreshDraft(reportId);
     return this.loadReport(reportId);
+  }
+
+  /**
+   * Live figures for the PDF of a draft that was never computed, without
+   * storing them. Null when the stored computation can be used.
+   */
+  async computedDataForPdf(
+    reportId: number,
+  ): Promise<QuarterlyComputedData | null> {
+    const report = await this.prisma.quarterly_reports.findUnique({
+      where: { quarterly_report_id: reportId },
+      select: {
+        club_section_id: true,
+        ecclesiastical_year_id: true,
+        quarter: true,
+        status: true,
+        computed_data: true,
+      },
+    });
+    if (!report || report.status !== 'draft' || report.computed_data) {
+      return null;
+    }
+    return this.computeData(
+      report.club_section_id,
+      report.ecclesiastical_year_id,
+      report.quarter,
+    );
   }
 
   private async loadReport(reportId: number) {
@@ -515,7 +717,11 @@ export class QuarterlyReportsService {
           },
         },
         club_section: { select: REPORT_SECTION_SELECT },
+        ecclesiastical_year: ECCLESIASTICAL_YEAR_SELECT,
         finalized_by_user: {
+          select: { user_id: true, name: true, paternal_last_name: true },
+        },
+        recalculated_by_user: {
           select: { user_id: true, name: true, paternal_last_name: true },
         },
       },
@@ -540,7 +746,7 @@ export class QuarterlyReportsService {
       localFieldId?: number;
       clubId?: number;
       clubSectionId?: number;
-      year?: number;
+      ecclesiasticalYearId?: number;
       quarter?: number;
       status?: PeriodicReportStatus;
       page?: number;
@@ -564,7 +770,9 @@ export class QuarterlyReportsService {
     const where: Prisma.quarterly_reportsWhereInput = {
       ...(filters.clubId !== undefined && { club_id: filters.clubId }),
       ...(sectionFilter !== undefined && { club_section_id: sectionFilter }),
-      ...(filters.year !== undefined && { year: filters.year }),
+      ...(filters.ecclesiasticalYearId !== undefined && {
+        ecclesiastical_year_id: filters.ecclesiasticalYearId,
+      }),
       ...(filters.quarter !== undefined && { quarter: filters.quarter }),
       ...(filters.status && { status: filters.status }),
       ...(Object.keys(clubWhere).length > 0 && { club: clubWhere }),
@@ -576,10 +784,14 @@ export class QuarterlyReportsService {
         where,
         skip,
         take: limit,
-        orderBy: [{ year: 'desc' }, { quarter: 'desc' }],
+        orderBy: [
+          { ecclesiastical_year: { start_date: 'desc' } },
+          { quarter: 'desc' },
+        ],
         include: {
           club: { select: { club_id: true, name: true } },
           club_section: { select: REPORT_SECTION_SELECT },
+          ecclesiastical_year: ECCLESIASTICAL_YEAR_SELECT,
           finalized_by_user: {
             select: { user_id: true, name: true, paternal_last_name: true },
           },
@@ -738,7 +950,7 @@ export class QuarterlyReportsService {
   async listForClub(
     clubId: number,
     options: {
-      year?: number;
+      ecclesiasticalYearId?: number;
       sectionId?: number;
       sectionLimit?: number[];
     } = {},
@@ -753,15 +965,18 @@ export class QuarterlyReportsService {
       where: {
         club_id: clubId,
         ...(sectionFilter !== undefined && { club_section_id: sectionFilter }),
-        ...(options.year !== undefined && { year: options.year }),
+        ...(options.ecclesiasticalYearId !== undefined && {
+          ecclesiastical_year_id: options.ecclesiasticalYearId,
+        }),
       },
       orderBy: [
-        { year: 'desc' },
+        { ecclesiastical_year: { start_date: 'desc' } },
         { quarter: 'desc' },
         { club_section_id: 'asc' },
       ],
       include: {
         club_section: { select: REPORT_SECTION_SELECT },
+        ecclesiastical_year: ECCLESIASTICAL_YEAR_SELECT,
         finalized_by_user: {
           select: { user_id: true, name: true, paternal_last_name: true },
         },
@@ -775,22 +990,29 @@ export class QuarterlyReportsService {
   // ========================================
 
   /** A quarter that starts after today (Mexico City civil day) has no data yet. */
-  private assertQuarterStarted(year: number, quarter: number) {
-    const quarterStart = new Date(Date.UTC(year, (quarter - 1) * 3, 1));
-    if (quarterStart.getTime() > reportsToday().getTime()) {
+  private assertQuarterStarted(period: ReportPeriod) {
+    if (period.startDate.getTime() > reportsToday().getTime()) {
       throw new AppBadRequestException(ErrorCode.REPORT_PERIOD_IN_FUTURE);
     }
   }
 
-  private validateQuarterYear(quarter: number, year: number) {
-    if (quarter < 1 || quarter > 4) {
+  private validateQuarter(quarter: number) {
+    if (!Number.isInteger(quarter) || quarter < 1 || quarter > 4) {
       throw new AppBadRequestException(
         ErrorCode.QUARTERLY_REPORT_INVALID_QUARTER,
       );
     }
-    if (year < 2020 || year > 2100) {
-      throw new AppBadRequestException(ErrorCode.QUARTERLY_REPORT_INVALID_YEAR);
+  }
+
+  private async getYear(ecclesiasticalYearId: number): Promise<QuarterYear> {
+    const year = await this.prisma.ecclesiastical_years.findUnique({
+      where: { year_id: ecclesiasticalYearId },
+      select: { year_id: true, start_date: true, end_date: true },
+    });
+    if (!year) {
+      throw new AppNotFoundException(ErrorCode.ANNUAL_REPORT_YEAR_NOT_FOUND);
     }
+    return year;
   }
 
   private async validateClubExists(clubId: number) {

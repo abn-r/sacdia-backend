@@ -10,7 +10,8 @@ import { ErrorCode } from '../common/errors/error-codes';
 import { resolveSectionKind } from '../common/pdf/brand-logos';
 import { QuarterlyComputedData } from './quarterly-reports.service';
 import { buildQuarterlyReportDownloadFilename } from '../monthly-reports/monthly-report-download-filename';
-import { quarterPeriod } from '../reports/periodic-report-period';
+import { ecclesiasticalQuarterPeriod } from '../reports/periodic-report-period';
+import { ecclesiasticalYearName } from '../common/services/ecclesiastical-year.service';
 import { renderPeriodicReportPdf } from '../reports/periodic-report-pdf.renderer';
 import {
   countFigure,
@@ -32,9 +33,13 @@ export class QuarterlyReportsPdfService {
 
   /**
    * Generates a PDF buffer for the given quarterly report.
-   * Only works for reports with computed_data present.
+   * Uses the stored computed_data, or `liveComputed` (a draft never
+   * computed, read without storing it).
    */
-  async generatePdf(reportId: number): Promise<Buffer> {
+  async generatePdf(
+    reportId: number,
+    liveComputed?: QuarterlyComputedData | null,
+  ): Promise<Buffer> {
     const report = await this.prisma.quarterly_reports.findUnique({
       where: { quarterly_report_id: reportId },
       include: {
@@ -51,6 +56,9 @@ export class QuarterlyReportsPdfService {
             club_types: { select: { name: true } },
           },
         },
+        ecclesiastical_year: {
+          select: { start_date: true, end_date: true },
+        },
       },
     });
 
@@ -58,7 +66,8 @@ export class QuarterlyReportsPdfService {
       throw new AppNotFoundException(ErrorCode.QUARTERLY_REPORT_NOT_FOUND);
     }
 
-    if (!report.computed_data) {
+    const computedData = liveComputed ?? report.computed_data;
+    if (!computedData) {
       throw new AppBadRequestException(
         ErrorCode.QUARTERLY_REPORT_PDF_NOT_READY,
       );
@@ -68,12 +77,16 @@ export class QuarterlyReportsPdfService {
     const intlLocale = pdfIntlLocale(locale);
     const t = periodicPdfTranslator(this.i18n, locale);
 
-    const computed = report.computed_data as unknown as QuarterlyComputedData;
+    const computed = computedData as unknown as QuarterlyComputedData;
     const monthly = computed.monthly_data;
     const sectionName =
       report.club_section?.club_types?.name ?? computed.section?.name ?? '';
     const sectionKind = resolveSectionKind(sectionName);
-    const period = quarterPeriod(report.year, report.quarter);
+    const period = ecclesiasticalQuarterPeriod(
+      report.ecclesiastical_year,
+      report.quarter,
+    );
+    const yearLabel = ecclesiasticalYearName(report.ecclesiastical_year);
     const first = period.months[0];
     const last = period.months[period.months.length - 1];
     const finances = computed.finances;
@@ -86,13 +99,13 @@ export class QuarterlyReportsPdfService {
       section: { name: sectionName, kind: sectionKind },
       subtitle: t('subtitle.quarterly', {
         ordinal: t(`quarter_ordinal.${report.quarter}`),
-        year: report.year,
+        year: yearLabel,
         from: pdfMonthName(intlLocale, first.year, first.month),
         to: pdfMonthName(intlLocale, last.year, last.month),
       }),
       shortTitle: t('short.quarterly', {
         quarter: report.quarter,
-        year: report.year,
+        year: yearLabel,
       }),
       status: {
         finalized: report.status !== 'draft',

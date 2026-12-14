@@ -107,6 +107,10 @@ const baseReport = (overrides: Record<string, unknown> = {}) => ({
   quarterly_report_id: 1,
   quarter: 1,
   year: 2025,
+  ecclesiastical_year: {
+    start_date: new Date('2025-01-01T00:00:00Z'),
+    end_date: new Date('2025-12-31T00:00:00Z'),
+  },
   status: 'draft',
   finalized_at: null,
   modified_at: new Date('2025-04-02T12:00:00Z'),
@@ -168,6 +172,15 @@ describe('QuarterlyReportsPdfService guards', () => {
     await expect(service.generatePdf(1)).rejects.toBeInstanceOf(
       AppBadRequestException,
     );
+  });
+
+  it('prints a draft never computed from the live figures it is given', async () => {
+    const stored = baseReport();
+    const { service } = buildService(baseReport({ computed_data: null }));
+
+    expect(
+      countPages(await service.generatePdf(1, stored.computed_data as any)),
+    ).toBeGreaterThan(0);
   });
 });
 
@@ -430,7 +443,23 @@ describe('QuarterlyReportsPdfService month states', () => {
     const { lines } = await render(baseReport());
 
     expect(lines).toContain(
-      `${NS}subtitle.quarterly {"ordinal":"${NS}quarter_ordinal.1","year":2025,"from":"enero","to":"marzo"}`,
+      `${NS}subtitle.quarterly {"ordinal":"${NS}quarter_ordinal.1","year":"2025","from":"enero","to":"marzo"}`,
+    );
+  });
+
+  it('counts the quarter from the start of an Oct-Sep year and names both years', async () => {
+    const { lines } = await render(
+      baseReport({
+        year: 2024,
+        ecclesiastical_year: {
+          start_date: new Date('2024-10-01T00:00:00Z'),
+          end_date: new Date('2025-09-30T00:00:00Z'),
+        },
+      }),
+    );
+
+    expect(lines).toContain(
+      `${NS}subtitle.quarterly {"ordinal":"${NS}quarter_ordinal.1","year":"2024-2025","from":"octubre","to":"diciembre"}`,
     );
   });
 });

@@ -43,7 +43,7 @@ import {
   assertServerLogHasWarningMarker,
   requireInvestitureServerLogPath,
 } from './helpers/investiture-server-log';
-import { YearEndService } from '../src/year-end/year-end.service';
+import { commitYearClosing } from '../src/year-end/year-end-commit';
 import { YearCutService } from '../src/year-cut/year-cut.service';
 import {
   prepareAnnualCycleDatabase,
@@ -2499,12 +2499,23 @@ describe('investiture authorization requests on isolated PostgreSQL', () => {
     expect(await presentationIntents(prisma, enrollmentId)).toBe(2);
   });
 
-  function yearEndService(): YearEndService {
-    return new YearEndService(
-      prisma as never,
-      {
-        generate: async () => undefined,
-      } as never,
+  /** The closing transaction of the automatic year-end closing. */
+  function closeYear(
+    closingYearId: number,
+  ): Promise<{ investiturePendingClosed: number }> {
+    return prisma.$transaction(
+      async (tx) => {
+        const year = await tx.ecclesiastical_years.findUniqueOrThrow({
+          where: { year_id: closingYearId },
+          select: { year_id: true, start_date: true, end_date: true },
+        });
+        const result = await commitYearClosing(tx, year, {
+          now: new Date(),
+          folderContexts: new Map(),
+        });
+        return { investiturePendingClosed: result.counts.investitures };
+      },
+      { timeout: 60_000 },
     );
   }
 
@@ -2660,7 +2671,7 @@ describe('investiture authorization requests on isolated PostgreSQL', () => {
     );
     const presentation = present();
     await waitForAdvisoryWaiter(held.pid);
-    const closing = yearEndService().closeYear(yearId);
+    const closing = closeYear(yearId);
     await waitForAdvisoryWaiters(url, held.pid, 2);
     await held.release();
     await presentation;
@@ -2693,7 +2704,7 @@ describe('investiture authorization requests on isolated PostgreSQL', () => {
       INSIDE,
     );
     await waitForAdvisoryWaiter(held.pid);
-    const closing = yearEndService().closeYear(yearId);
+    const closing = closeYear(yearId);
     await waitForAdvisoryWaiters(url, held.pid, 2);
     await held.release();
     await adding;
@@ -3932,7 +3943,7 @@ describe('investiture authorization requests on isolated PostgreSQL', () => {
       const holder = await holdAdvisory(
         `${INVESTITURE_REQUEST_USER_LOCK_PREFIX}${MEMBER}`,
       );
-      const startClose = () => yearEndService().closeYear(yearId);
+      const startClose = () => closeYear(yearId);
       const startApprove = () =>
         approveSubmittedClass({
           userId: MEMBER,

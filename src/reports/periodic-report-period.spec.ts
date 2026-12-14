@@ -1,18 +1,29 @@
 import {
   buildReportPeriod,
+  ecclesiasticalQuarterOf,
+  ecclesiasticalQuarterPeriod,
+  ecclesiasticalQuarters,
   ecclesiasticalYearPeriod,
   isPastGrace,
-  quarterOf,
-  quarterPeriod,
+  quarterLabel,
   reportsToday,
   startOfDayInTimeZone,
 } from './periodic-report-period';
 
 const utc = (iso: string) => new Date(`${iso}T00:00:00Z`);
 
+const calendarYear = {
+  start_date: utc('2026-01-01'),
+  end_date: utc('2026-12-31'),
+};
+const octSepYear = {
+  start_date: utc('2025-10-01'),
+  end_date: utc('2026-09-30'),
+};
+
 describe('periodic report periods', () => {
   it('builds a half-open quarter: the day after the last day is the exclusive end', () => {
-    const q2 = quarterPeriod(2026, 2);
+    const q2 = ecclesiasticalQuarterPeriod(calendarYear, 2);
 
     expect(q2.startDate).toEqual(utc('2026-04-01'));
     expect(q2.endDate).toEqual(utc('2026-06-30'));
@@ -25,7 +36,7 @@ describe('periodic report periods', () => {
   });
 
   it('puts the Mexico City midnights on the timestamp bounds (UTC-6, no DST)', () => {
-    const q2 = quarterPeriod(2026, 2);
+    const q2 = ecclesiasticalQuarterPeriod(calendarYear, 2);
     expect(q2.startInstant).toEqual(new Date('2026-04-01T06:00:00Z'));
     // A timestamp at 23:30 local on June 30 (05:30Z on July 1) is inside.
     expect(q2.endExclusiveInstant).toEqual(new Date('2026-07-01T06:00:00Z'));
@@ -76,8 +87,45 @@ describe('periodic report periods', () => {
     expect(isPastGrace(end, utc('2026-07-01'), 0)).toBe(true);
   });
 
-  it('quarterOf reads the calendar quarter', () => {
-    expect(quarterOf(utc('2026-04-01'))).toEqual({ year: 2026, quarter: 2 });
-    expect(quarterOf(utc('2026-12-31'))).toEqual({ year: 2026, quarter: 4 });
+  it('counts the quarters of an Oct-Sep year from its start_date', () => {
+    const q1 = ecclesiasticalQuarterPeriod(octSepYear, 1);
+    expect(q1.startDate).toEqual(utc('2025-10-01'));
+    expect(q1.endDate).toEqual(utc('2025-12-31'));
+
+    const q2 = ecclesiasticalQuarterPeriod(octSepYear, 2);
+    expect(q2.months).toEqual([
+      { year: 2026, month: 1 },
+      { year: 2026, month: 2 },
+      { year: 2026, month: 3 },
+    ]);
+
+    const q4 = ecclesiasticalQuarterPeriod(octSepYear, 4);
+    expect(q4.startDate).toEqual(utc('2026-07-01'));
+    expect(q4.endDate).toEqual(octSepYear.end_date);
+  });
+
+  it('the four quarters of a Jan-Dec year are the calendar quarters', () => {
+    const quarters = ecclesiasticalQuarters(calendarYear);
+    expect(quarters.map((q) => q.period.startDate)).toEqual([
+      utc('2026-01-01'),
+      utc('2026-04-01'),
+      utc('2026-07-01'),
+      utc('2026-10-01'),
+    ]);
+    expect(quarters[3].period.endDate).toEqual(utc('2026-12-31'));
+  });
+
+  it('ecclesiasticalQuarterOf reads the quarter inside the year, null outside', () => {
+    expect(ecclesiasticalQuarterOf(utc('2025-10-01'), octSepYear)).toBe(1);
+    expect(ecclesiasticalQuarterOf(utc('2026-01-15'), octSepYear)).toBe(2);
+    expect(ecclesiasticalQuarterOf(utc('2026-09-30'), octSepYear)).toBe(4);
+    expect(ecclesiasticalQuarterOf(utc('2026-10-01'), octSepYear)).toBeNull();
+    expect(ecclesiasticalQuarterOf(utc('2026-04-01'), calendarYear)).toBe(2);
+  });
+
+  it('labels a quarter with its year and months', () => {
+    expect(quarterLabel(calendarYear, 1)).toBe('T1 2026 · ene – mar');
+    expect(quarterLabel(octSepYear, 1)).toBe('T1 2025–2026 · oct – dic');
+    expect(quarterLabel(octSepYear, 4, 'en')).toBe('Q4 2025–2026 · Jul – Sep');
   });
 });

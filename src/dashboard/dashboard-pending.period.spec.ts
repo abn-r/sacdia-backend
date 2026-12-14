@@ -1,4 +1,5 @@
 import {
+  applyClosingMonthDue,
   calendarDateInZone,
   resolveMonthlyReportDue,
 } from './dashboard-pending.period';
@@ -76,5 +77,23 @@ describe('calendarDateInZone', () => {
       month: 11,
       day: 4,
     });
+  });
+});
+
+describe('applyClosingMonthDue', () => {
+  const today = { year: 2026, month: 12, day: 28 };
+  const due = resolveMonthlyReportDue(today, 5);
+
+  it('moves the due date to E in the closing month', () => {
+    expect(applyClosingMonthDue(due, today, new Date('2026-12-31'))).toEqual({
+      period_month: 12,
+      period_year: 2026,
+      due_date: '2026-12-31',
+      days_left: 3,
+    });
+  });
+
+  it('keeps the cut-day due date in any other month', () => {
+    expect(applyClosingMonthDue(due, today, new Date('2027-09-30'))).toBe(due);
   });
 });

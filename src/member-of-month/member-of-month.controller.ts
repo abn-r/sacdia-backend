@@ -20,6 +20,12 @@ import {
 } from '@nestjs/swagger';
 import { MemberOfMonthService } from './member-of-month.service';
 import { EvaluateMemberOfMonthDto } from './dto/member-of-month.dto';
+import {
+  MomCoverageQueryDto,
+  MomHistoryQueryDto,
+  MomSectionsQueryDto,
+} from './dto/member-of-month-coverage.dto';
+import { MemberOfMonthCoverageService } from './member-of-month-coverage.service';
 import { JwtAuthGuard, PermissionsGuard } from '../common/guards';
 import {
   AuthorizationResource,
@@ -33,7 +39,74 @@ import { ActingScope } from '../auth/acting-for/acting-scope.decorator';
 @UseGuards(JwtAuthGuard, PermissionsGuard)
 @ApiBearerAuth()
 export class MemberOfMonthController {
-  constructor(private readonly memberOfMonthService: MemberOfMonthService) {}
+  constructor(
+    private readonly memberOfMonthService: MemberOfMonthService,
+    private readonly coverageService: MemberOfMonthCoverageService,
+  ) {}
+
+  @Get('member-of-month/admin/coverage')
+  @RequirePermissions('mom:supervise')
+  @AuthorizationResource({ type: 'active_assignment' })
+  @ApiOperation({
+    summary:
+      'Cobertura del miembro del mes de un mes: totales del territorio y bajada al nivel siguiente',
+  })
+  @ApiResponse({ status: 200, description: 'Coverage of the month' })
+  @ApiResponse({
+    status: 403,
+    description: 'mom:supervise required, or scope outside the actor scope',
+  })
+  async getCoverage(@Req() req: any, @Query() query: MomCoverageQueryDto) {
+    const data = await this.coverageService.getCoverage(req.user.sub, query);
+    return { status: 'success', data };
+  }
+
+  @Get('member-of-month/admin/sections')
+  @RequirePermissions('mom:supervise')
+  @AuthorizationResource({ type: 'active_assignment' })
+  @ApiOperation({
+    summary:
+      'Secciones esperadas del mes con su estado (ganador, empate, sin puntos, pendiente, sin evaluar)',
+  })
+  @ApiResponse({ status: 200, description: 'Paginated sections of the month' })
+  @ApiResponse({
+    status: 403,
+    description: 'mom:supervise required, or scope outside the actor scope',
+  })
+  async listSections(@Req() req: any, @Query() query: MomSectionsQueryDto) {
+    const data = await this.coverageService.listSections(req.user.sub, query);
+    return { status: 'success', data };
+  }
+
+  @Get('member-of-month/admin/sections/:sectionId/history')
+  @RequirePermissions('mom:supervise')
+  @AuthorizationResource({
+    type: 'club_section',
+    idParam: 'sectionId',
+    coordinatorSections: true,
+  })
+  @ApiOperation({
+    summary: 'Historial del miembro del mes de una sección, mes por mes',
+  })
+  @ApiParam({ name: 'sectionId', type: Number })
+  @ApiResponse({ status: 200, description: 'Month-by-month history' })
+  @ApiResponse({
+    status: 403,
+    description: 'mom:supervise required, or section outside the actor scope',
+  })
+  @ApiResponse({ status: 404, description: 'Sección no encontrada' })
+  async getSectionHistory(
+    @Req() req: any,
+    @Param('sectionId', ParseIntPipe) sectionId: number,
+    @Query() query: MomHistoryQueryDto,
+  ) {
+    const data = await this.coverageService.getSectionHistory(
+      req.user.sub,
+      sectionId,
+      query.limit ?? 12,
+    );
+    return { status: 'success', data };
+  }
 
   @Get('member-of-month/admin/list')
   @RequirePermissions('mom:supervise')

@@ -1,9 +1,48 @@
-import { MonthlyReportsService } from './monthly-reports.service';
+import {
+  MonthlyReportsService,
+  resolveReminderSchedule,
+} from './monthly-reports.service';
 import { ErrorCode } from '../common/errors/error-codes';
 import { AppInternalServerErrorException } from '../common/errors/app.exception';
 import { plainToInstance } from 'class-transformer';
 import { validate } from 'class-validator';
 import { UpdateManualDataDto } from './dto/update-manual-data.dto';
+import { readFileSync } from 'fs';
+import { join } from 'path';
+
+/** Resolves `{file}.{key.path}` against the real locale JSON files. */
+function jsonI18n() {
+  const cache = new Map<string, any>();
+  const load = (lang: string, file: string) => {
+    const key = `${lang}/${file}`;
+    if (!cache.has(key)) {
+      cache.set(
+        key,
+        JSON.parse(
+          readFileSync(
+            join(__dirname, '..', 'i18n', lang, `${file}.json`),
+            'utf8',
+          ),
+        ),
+      );
+    }
+    return cache.get(key);
+  };
+  return {
+    translate: jest.fn(
+      (path: string, opts: { lang: string; args?: Record<string, string> }) => {
+        const [file, ...rest] = path.split('.');
+        let value: any = load(opts.lang, file);
+        for (const part of rest) value = value?.[part];
+        if (typeof value !== 'string') return path;
+        return value.replace(
+          /\{(\w+)\}/g,
+          (_: string, name: string) => opts.args?.[name] ?? `{${name}}`,
+        );
+      },
+    ),
+  };
+}
 
 const nonNullableManualDataFields: (keyof UpdateManualDataDto)[] = [
   'planning_meetings',
@@ -452,6 +491,10 @@ describe('MonthlyReportsService scheduled reminders', () => {
     monthly_reports: {
       findUnique: jest.fn(),
     },
+    ecclesiastical_years: {
+      findMany: jest.fn(),
+      findUnique: jest.fn(),
+    },
   };
 
   const mockNotifications = {
@@ -466,8 +509,16 @@ describe('MonthlyReportsService scheduled reminders', () => {
       mockPrisma as any,
       {} as any,
       mockNotifications as any,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      jsonI18n() as any,
     );
     mockPrisma.system_config.findUnique.mockResolvedValue(null);
+    mockPrisma.ecclesiastical_years.findMany.mockResolvedValue([]);
     mockPrisma.club_enrollments.findMany.mockResolvedValue([
       {
         club_enrollment_id: 'enrollment-1',
@@ -543,6 +594,123 @@ describe('MonthlyReportsService scheduled reminders', () => {
 
     expect(result).toEqual({ itemsProcessed: 0 });
     expect(mockNotifications.sendToSectionRole).not.toHaveBeenCalled();
+  });
+
+  it('builds the Spanish texts from the i18n catalog', async () => {
+    await service.runReminderNotifications(
+      new Date('2026-06-04T15:00:00.000Z'),
+    );
+
+    expect(mockNotifications.sendToSectionRole).toHaveBeenCalledWith(
+      44,
+      expect.any(Array),
+      'Último día para el informe de mayo',
+      'Revisen que todo esté completo antes del cierre.',
+      expect.objectContaining({ action: 'one_day_left' }),
+      'monthly_reports:reminder',
+    );
+  });
+
+  it('sends the closing notice on E - 4 for the month that closes the year', async () => {
+    mockPrisma.ecclesiastical_years.findMany.mockResolvedValue([
+      {
+        year_id: 1,
+        start_date: new Date('2026-01-01T00:00:00.000Z'),
+        end_date: new Date('2026-12-31T00:00:00.000Z'),
+      },
+    ]);
+
+    await service.runReminderNotifications(
+      new Date('2026-12-27T15:00:00.000Z'),
+    );
+
+    expect(mockNotifications.sendToSectionRole).toHaveBeenCalledWith(
+      44,
+      expect.any(Array),
+      'Quedan 5 días para el informe de diciembre',
+      'Cierra con el año el 31 de diciembre.',
+      expect.objectContaining({
+        action: 'closing_five_days_left',
+        reportMonth: '12',
+        reportYear: '2026',
+      }),
+      'monthly_reports:reminder',
+    );
+  });
+});
+
+describe('resolveReminderSchedule', () => {
+  const calendarYear = {
+    year_id: 1,
+    start_date: new Date('2026-01-01T00:00:00.000Z'),
+    end_date: new Date('2026-12-31T00:00:00.000Z'),
+  };
+  const septemberYear = {
+    year_id: 2,
+    start_date: new Date('2025-10-01T00:00:00.000Z'),
+    end_date: new Date('2026-09-30T00:00:00.000Z'),
+  };
+  // Noon in Mexico City.
+  const at = (day: string) => new Date(`${day}T18:00:00.000Z`);
+
+  it.each([
+    ['2026-12-27', 'closing_five_days_left'],
+    ['2026-12-31', 'closing_last_day'],
+  ])('E = 31 Dec: %s is %s', (day, action) => {
+    expect(resolveReminderSchedule(at(day), [calendarYear])).toEqual(
+      expect.objectContaining({ action, month: 12, year: 2026 }),
+    );
+  });
+
+  it.each(['2027-01-01', '2027-01-04', '2027-01-05', '2027-01-06'])(
+    'E = 31 Dec: no regular notice on %s for the closing month',
+    (day) => {
+      expect(resolveReminderSchedule(at(day), [calendarYear])).toBeNull();
+    },
+  );
+
+  it.each([
+    ['2026-09-26', 'closing_five_days_left'],
+    ['2026-09-30', 'closing_last_day'],
+  ])('E = 30 Sep: %s is %s', (day, action) => {
+    expect(resolveReminderSchedule(at(day), [septemberYear])).toEqual(
+      expect.objectContaining({ action, month: 9, year: 2026 }),
+    );
+  });
+
+  it.each([
+    '2026-09-27',
+    '2026-10-01',
+    '2026-10-04',
+    '2026-10-05',
+    '2026-10-06',
+  ])(
+    'E = 30 Sep: the regular days of the closing month stay silent (%s)',
+    (day) => {
+      expect(resolveReminderSchedule(at(day), [septemberYear])).toBeNull();
+    },
+  );
+
+  it('keeps the regular calendar for the months before the closing month', () => {
+    expect(resolveReminderSchedule(at('2026-08-27'), [septemberYear])).toEqual({
+      action: 'capture_reminder',
+      month: 8,
+      year: 2026,
+    });
+    expect(resolveReminderSchedule(at('2026-09-05'), [septemberYear])).toEqual({
+      action: 'closed',
+      month: 8,
+      year: 2026,
+    });
+  });
+
+  it('uses the Mexico City civil day', () => {
+    // 05:00 UTC on 1 Jan is still 31 Dec in Mexico City.
+    expect(
+      resolveReminderSchedule(new Date('2027-01-01T05:00:00.000Z'), [
+        calendarYear,
+      ]),
+    ).toEqual(expect.objectContaining({ action: 'closing_last_day' }));
   });
 });
 
@@ -879,6 +1047,12 @@ describe('MonthlyReportsService draft creation and generation transitions', () =
     club_enrollments: {
       findUnique: jest.fn(),
     },
+    system_config: {
+      findUnique: jest.fn(),
+    },
+    ecclesiastical_years: {
+      findUnique: jest.fn(),
+    },
     monthly_reports: {
       findUnique: jest.fn(),
       findMany: jest.fn(),
@@ -905,6 +1079,11 @@ describe('MonthlyReportsService draft creation and generation transitions', () =
     service = new MonthlyReportsService(mockPrisma as any, {} as any);
     mockPrisma.club_enrollments.findUnique.mockResolvedValue({
       club_enrollment_id: 'enrollment-1',
+      ecclesiastical_year_id: 9,
+    });
+    mockPrisma.system_config.findUnique.mockResolvedValue(null);
+    mockPrisma.ecclesiastical_years.findUnique.mockResolvedValue({
+      end_date: new Date('2026-12-31'),
     });
   });
 
@@ -960,11 +1139,73 @@ describe('MonthlyReportsService draft creation and generation transitions', () =
 
     mockPrisma.monthly_reports.findUnique.mockResolvedValue({
       ...draft,
+      club_enrollment: { ecclesiastical_year_id: 9 },
       pdf_size_bytes: BigInt(99),
     });
     const fetched = await service.getReport('report-1');
     expect(fetched.pdf_size_bytes).toBe(99);
     expect(() => JSON.stringify(fetched)).not.toThrow();
+  });
+
+  describe('due_at', () => {
+    const row = (month: number, year: number) => ({
+      ...draft,
+      month,
+      year,
+      club_enrollment: { ecclesiastical_year_id: 9 },
+    });
+
+    it('lists a regular month due on the cut day of the next month', async () => {
+      mockPrisma.monthly_reports.findMany.mockResolvedValue([
+        row(6, 2026),
+        row(12, 2025),
+      ]);
+      const listed = await service.listReports('enrollment-1');
+      expect(listed.map((r: any) => r.due_at)).toEqual([
+        '2026-07-05T23:00:00.000Z',
+        '2026-01-05T23:00:00.000Z',
+      ]);
+      expect(listed.map((r: any) => r.due_date)).toEqual([
+        '2026-07-05',
+        '2026-01-05',
+      ]);
+    });
+
+    it('lists the closing month due at the end of E (E = 31 dec)', async () => {
+      mockPrisma.monthly_reports.findMany.mockResolvedValue([row(12, 2026)]);
+      const listed = await service.listReports('enrollment-1');
+      // 2027-01-01 00:00 in Mexico City (UTC-6)
+      expect(listed[0].due_at).toBe('2027-01-01T06:00:00.000Z');
+      expect(listed[0].due_date).toBe('2026-12-31');
+    });
+
+    it('lists the closing month due at the end of E (E = 30 sep)', async () => {
+      mockPrisma.ecclesiastical_years.findUnique.mockResolvedValue({
+        end_date: new Date('2026-09-30'),
+      });
+      mockPrisma.monthly_reports.findMany.mockResolvedValue([
+        row(9, 2026),
+        row(8, 2026),
+      ]);
+      const listed = await service.listReports('enrollment-1');
+      expect(listed[0].due_at).toBe('2026-10-01T06:00:00.000Z');
+      expect(listed[1].due_at).toBe('2026-09-05T23:00:00.000Z');
+      expect(listed.map((r: any) => r.due_date)).toEqual([
+        '2026-09-30',
+        '2026-09-05',
+      ]);
+    });
+
+    it('getReport carries due_at, closing month and regular month', async () => {
+      mockPrisma.monthly_reports.findUnique.mockResolvedValue(row(12, 2026));
+      expect((await service.getReport('report-1')).due_at).toBe(
+        '2027-01-01T06:00:00.000Z',
+      );
+      mockPrisma.monthly_reports.findUnique.mockResolvedValue(row(11, 2026));
+      expect((await service.getReport('report-1')).due_at).toBe(
+        '2026-12-05T23:00:00.000Z',
+      );
+    });
   });
 
   it('rejects a stale generation when the atomic draft transition loses the race', async () => {
@@ -1226,7 +1467,7 @@ describe('MonthlyReportsService auto-generation catch-up', () => {
 
   it('bulk-loads report states, generates missing or draft periods and delivers generated ones', async () => {
     mockPrisma.club_enrollments.findMany.mockResolvedValue([
-      enrollment('2026-05-01T00:00:00.000Z', '2026-07-31T00:00:00.000Z'),
+      enrollment('2026-05-01T00:00:00.000Z', '2026-08-31T00:00:00.000Z'),
     ]);
     mockPrisma.monthly_reports.findMany.mockResolvedValue([
       {
@@ -1295,7 +1536,7 @@ describe('MonthlyReportsService auto-generation catch-up', () => {
       Array.from({ length: 501 }, (_, index) =>
         enrollment(
           '2026-06-01T00:00:00.000Z',
-          '2026-06-30T00:00:00.000Z',
+          '2026-07-31T00:00:00.000Z',
           `enrollment-${index + 1}`,
         ),
       ),
@@ -1332,7 +1573,7 @@ describe('MonthlyReportsService auto-generation catch-up', () => {
 
   it('bounds reconciliation by the enrollment start/end months and crosses December into January in UTC', async () => {
     mockPrisma.club_enrollments.findMany.mockResolvedValue([
-      enrollment('2025-11-15T00:00:00.000Z', '2026-01-10T00:00:00.000Z'),
+      enrollment('2025-11-15T00:00:00.000Z', '2026-02-10T00:00:00.000Z'),
     ]);
     const getOrCreateDraft = jest
       .spyOn(service, 'getOrCreateDraft')
@@ -1361,7 +1602,7 @@ describe('MonthlyReportsService auto-generation catch-up', () => {
 
   it('waits until 23:00 UTC on the configured day of the following month', async () => {
     mockPrisma.club_enrollments.findMany.mockResolvedValue([
-      enrollment('2026-06-01T00:00:00.000Z', '2026-06-30T00:00:00.000Z'),
+      enrollment('2026-06-01T00:00:00.000Z', '2026-07-31T00:00:00.000Z'),
     ]);
     const getOrCreateDraft = jest
       .spyOn(service, 'getOrCreateDraft')
@@ -1389,7 +1630,7 @@ describe('MonthlyReportsService auto-generation catch-up', () => {
 
   it('is idempotent when a repeated invocation finds the existing report already delivered', async () => {
     mockPrisma.club_enrollments.findMany.mockResolvedValue([
-      enrollment('2026-06-01T00:00:00.000Z', '2026-06-30T00:00:00.000Z'),
+      enrollment('2026-06-01T00:00:00.000Z', '2026-07-31T00:00:00.000Z'),
     ]);
     mockPrisma.monthly_reports.findMany
       .mockResolvedValueOnce([])
@@ -1429,7 +1670,7 @@ describe('MonthlyReportsService auto-generation catch-up', () => {
 
   it('logs a failed period and continues reconciling the following periods of the same enrollment', async () => {
     mockPrisma.club_enrollments.findMany.mockResolvedValue([
-      enrollment('2026-05-01T00:00:00.000Z', '2026-07-31T00:00:00.000Z'),
+      enrollment('2026-05-01T00:00:00.000Z', '2026-08-31T00:00:00.000Z'),
     ]);
     const getOrCreateDraft = jest
       .spyOn(service, 'getOrCreateDraft')
@@ -1473,7 +1714,7 @@ describe('MonthlyReportsService auto-generation catch-up', () => {
 
   it('rethrows storage failures after logging so BullMQ can retry the batch', async () => {
     mockPrisma.club_enrollments.findMany.mockResolvedValue([
-      enrollment('2026-06-01T00:00:00.000Z', '2026-06-30T00:00:00.000Z'),
+      enrollment('2026-06-01T00:00:00.000Z', '2026-07-31T00:00:00.000Z'),
     ]);
     jest.spyOn(service, 'getOrCreateDraft').mockResolvedValue({
       monthly_report_id: 'june-report',
@@ -1490,6 +1731,33 @@ describe('MonthlyReportsService auto-generation catch-up', () => {
     await expect(
       service.runAutoGeneration(new Date('2026-07-10T12:00:00.000Z')),
     ).rejects.toMatchObject({ code: ErrorCode.R2_UPLOAD_FAILED });
+  });
+
+  it('leaves the closing month of the year to the year-end closing', async () => {
+    mockPrisma.club_enrollments.findMany.mockResolvedValue([
+      enrollment('2025-10-01T00:00:00.000Z', '2026-09-30T00:00:00.000Z'),
+    ]);
+    mockPrisma.monthly_reports.findMany.mockResolvedValue([]);
+    const getOrCreateDraft = jest
+      .spyOn(service, 'getOrCreateDraft')
+      .mockImplementation(
+        async (enrollmentId, month, year) =>
+          ({
+            monthly_report_id: `${enrollmentId}-${year}-${month}`,
+            month,
+            year,
+            status: 'draft',
+          }) as any,
+      );
+    jest.spyOn(service, 'generate').mockResolvedValue({} as any);
+
+    await service.runAutoGeneration(new Date('2026-10-20T12:00:00.000Z'));
+
+    const periods = getOrCreateDraft.mock.calls.map(
+      ([, month, year]) => `${year}-${month}`,
+    );
+    expect(periods).toContain('2026-8');
+    expect(periods).not.toContain('2026-9');
   });
 
   it('keeps the feature flag as a kill switch', async () => {
@@ -1752,6 +2020,7 @@ describe('MonthlyReportsService members, draft status and submit', () => {
           status: 'submitted',
           submitted_at: closedAt,
           submitted_by: null,
+          delivered_via: 'cut',
         },
       });
     });

@@ -7,7 +7,11 @@ import {
 import { ErrorCode } from '../common/errors/error-codes';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
-import { EcclesiasticalYearService } from '../common/services/ecclesiastical-year.service';
+import {
+  ECCLESIASTICAL_YEAR_TIMEZONE,
+  EcclesiasticalYearService,
+} from '../common/services/ecclesiastical-year.service';
+import { calendarDateIn } from '../common/age/age.util';
 import { escapeLikeWildcards } from '../common/utils/escape-like';
 import { deriveUniqueCatalogCode } from '../common/utils/catalog-code';
 import {
@@ -1110,6 +1114,7 @@ export class AdminReferenceService {
     const startDate = this.parseCatalogDate(dto.start_date);
     const endDate = this.parseCatalogDate(dto.end_date);
     this.validateDateRange(startDate, endDate);
+    this.assertEcclesiasticalYearShape(startDate, endDate);
 
     const data = {
       start_date: startDate,
@@ -1120,6 +1125,7 @@ export class AdminReferenceService {
     const year = await this.withEcclesiasticalYearOverlapGuard(() =>
       this.prisma.$transaction(async (tx) => {
         await this.assertNoEcclesiasticalYearOverlap(tx, startDate, endDate);
+        await this.assertNoEcclesiasticalYearGap(tx, startDate, endDate);
         if (data.active) {
           await this.lockEcclesiasticalYears(tx, await this.activeYearIds(tx));
           await tx.ecclesiastical_years.updateMany({
@@ -1128,7 +1134,18 @@ export class AdminReferenceService {
           });
         }
 
-        return tx.ecclesiastical_years.create({ data });
+        const created = await tx.ecclesiastical_years.create({ data });
+        if (
+          await this.activateIfClosingWaits(tx, {
+            year_id: created.year_id,
+            start_date: startDate,
+            end_date: endDate,
+            active: data.active,
+          })
+        ) {
+          return { ...created, active: true };
+        }
+        return created;
       }),
     );
 
@@ -1159,6 +1176,13 @@ export class AdminReferenceService {
       ? this.parseCatalogDate(dto.end_date)
       : current.end_date;
     this.validateDateRange(startDate, endDate);
+    const datesChange =
+      startDate.getTime() !== current.start_date.getTime() ||
+      endDate.getTime() !== current.end_date.getTime();
+    if (datesChange) {
+      await this.assertEcclesiasticalYearDatesEditable(yearId);
+      this.assertEcclesiasticalYearShape(startDate, endDate);
+    }
 
     const year = await this.withEcclesiasticalYearOverlapGuard(() =>
       this.prisma.$transaction(async (tx) => {
@@ -1168,6 +1192,14 @@ export class AdminReferenceService {
           endDate,
           yearId,
         );
+        if (datesChange) {
+          await this.assertNoEcclesiasticalYearGap(
+            tx,
+            startDate,
+            endDate,
+            yearId,
+          );
+        }
         const closing = [yearId];
         if (dto.active === true) {
           closing.push(...(await this.activeYearIds(tx, yearId)));
@@ -1462,6 +1494,141 @@ export class AdminReferenceService {
         { id: overlap.year_id },
       );
     }
+  }
+
+  /**
+   * Quarters and the monthly report per calendar month only add up when the
+   * year starts on day 1 of a month, ends on the last day of a month and lasts
+   * exactly 12 months.
+   */
+  private assertEcclesiasticalYearShape(startDate: Date, endDate: Date) {
+    const dayAfterEnd = new Date(endDate.getTime() + 24 * 60 * 60 * 1000);
+    if (startDate.getUTCDate() !== 1 || dayAfterEnd.getUTCDate() !== 1) {
+      throw new AppBadRequestException(
+        ErrorCode.ADMIN_ECCLESIASTICAL_YEAR_MONTH_BOUNDS,
+      );
+    }
+    const twelveMonthsLater = new Date(
+      Date.UTC(startDate.getUTCFullYear(), startDate.getUTCMonth() + 12, 1),
+    );
+    if (dayAfterEnd.getTime() !== twelveMonthsLater.getTime()) {
+      throw new AppBadRequestException(
+        ErrorCode.ADMIN_ECCLESIASTICAL_YEAR_LENGTH,
+      );
+    }
+  }
+
+  /**
+   * Consecutive years leave no gap: the previous year (if any) ends the day
+   * before `startDate` and the next one (if any) starts the day after
+   * `endDate`.
+   */
+  private async assertNoEcclesiasticalYearGap(
+    tx: Prisma.TransactionClient,
+    startDate: Date,
+    endDate: Date,
+    excludeYearId?: number,
+  ) {
+    const notSelf = excludeYearId ? { year_id: { not: excludeYearId } } : {};
+    const [previous, next] = await Promise.all([
+      tx.ecclesiastical_years.findFirst({
+        where: { start_date: { lt: startDate }, ...notSelf },
+        orderBy: { start_date: 'desc' },
+        select: { year_id: true, end_date: true },
+      }),
+      tx.ecclesiastical_years.findFirst({
+        where: { start_date: { gt: startDate }, ...notSelf },
+        orderBy: { start_date: 'asc' },
+        select: { year_id: true, start_date: true },
+      }),
+    ]);
+    const dayMs = 24 * 60 * 60 * 1000;
+    if (
+      previous &&
+      previous.end_date.getTime() + dayMs !== startDate.getTime()
+    ) {
+      throw new AppBadRequestException(
+        ErrorCode.ADMIN_ECCLESIASTICAL_YEAR_GAP,
+        {
+          id: previous.year_id,
+        },
+      );
+    }
+    if (next && endDate.getTime() + dayMs !== next.start_date.getTime()) {
+      throw new AppBadRequestException(
+        ErrorCode.ADMIN_ECCLESIASTICAL_YEAR_GAP,
+        {
+          id: next.year_id,
+        },
+      );
+    }
+  }
+
+  /**
+   * A year whose closing is running or done keeps its dates: its reports,
+   * quarters and closing were computed with them.
+   */
+  private async assertEcclesiasticalYearDatesEditable(yearId: number) {
+    const closure = await this.prisma.year_end_closures.findUnique({
+      where: { year_id: yearId },
+      select: { status: true },
+    });
+    if (closure && ['running', 'completed'].includes(closure.status)) {
+      throw new AppConflictException(
+        ErrorCode.ADMIN_ECCLESIASTICAL_YEAR_CLOSED_LOCKED,
+      );
+    }
+  }
+
+  /**
+   * A year created after its predecessor already closed is activated at once
+   * when it covers today: the closing could not activate it then (contract
+   * §4, "the closing happens anyway; activation waits").
+   */
+  private async activateIfClosingWaits(
+    tx: Prisma.TransactionClient,
+    year: {
+      year_id: number;
+      start_date: Date;
+      end_date: Date;
+      active: boolean;
+    },
+  ): Promise<boolean> {
+    const today = calendarDateIn(ECCLESIASTICAL_YEAR_TIMEZONE);
+    if (
+      year.active ||
+      year.start_date.getTime() > today.getTime() ||
+      year.end_date.getTime() < today.getTime()
+    ) {
+      return false;
+    }
+    const previousEnd = new Date(year.start_date.getTime() - 86_400_000);
+    const previous = await tx.ecclesiastical_years.findFirst({
+      where: { end_date: previousEnd },
+      select: { year_id: true },
+    });
+    if (!previous) return false;
+    const closure = await tx.year_end_closures.findUnique({
+      where: { year_id: previous.year_id },
+      select: { status: true, next_year_id: true },
+    });
+    if (closure?.status !== 'completed' || closure.next_year_id !== null) {
+      return false;
+    }
+    const now = new Date();
+    await tx.ecclesiastical_years.updateMany({
+      where: { active: true, NOT: { year_id: year.year_id } },
+      data: { active: false, modified_at: now },
+    });
+    await tx.ecclesiastical_years.update({
+      where: { year_id: year.year_id },
+      data: { active: true, modified_at: now },
+    });
+    await tx.year_end_closures.update({
+      where: { year_id: previous.year_id },
+      data: { next_year_id: year.year_id, next_year_activated_at: now },
+    });
+    return true;
   }
 
   private async withEcclesiasticalYearOverlapGuard<T>(

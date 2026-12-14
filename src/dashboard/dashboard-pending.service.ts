@@ -17,6 +17,7 @@ import {
 } from '../field-payment-orders/insurance-coverage.service';
 import {
   calendarDateInZone,
+  applyClosingMonthDue,
   resolveMonthlyReportDue,
 } from './dashboard-pending.period';
 import type {
@@ -282,7 +283,8 @@ export class DashboardPendingService {
     if (!section?.permissions.has(REPORT_SUBMIT_PERMISSION)) return null;
 
     const dueDay = await this.resolveDueDay();
-    const due = resolveMonthlyReportDue(calendarDateInZone(now), dueDay);
+    const today = calendarDateInZone(now);
+    const due = resolveMonthlyReportDue(today, dueDay);
 
     // The report belongs to the enrollment of the ecclesiastical year the
     // PERIOD falls in, which across a year boundary is not the current year
@@ -316,6 +318,8 @@ export class DashboardPendingService {
       periodYear.end_date.getUTCMonth();
     if (periodIndex < startIndex || periodIndex > endIndex) return null;
 
+    const effectiveDue = applyClosingMonthDue(due, today, periodYear.end_date);
+
     const report = await this.prisma.monthly_reports.findUnique({
       where: {
         club_enrollment_id_month_year: {
@@ -347,10 +351,11 @@ export class DashboardPendingService {
       period_month: due.period_month,
       period_year: due.period_year,
       report_status: reportStatus,
-      due_date: due.due_date,
-      days_left: due.days_left,
+      due_date: effectiveDue.due_date,
+      days_left: effectiveDue.days_left,
       severity:
-        due.days_left <= URGENT_DAYS_LEFT || reportStatus === 'rejected'
+        effectiveDue.days_left <= URGENT_DAYS_LEFT ||
+        reportStatus === 'rejected'
           ? 'urgent'
           : 'warning',
     };

@@ -163,7 +163,7 @@ export class AnnualReportsController {
       req.user.sub,
       id,
     );
-    const data = await this.annualReportsService.regenerate(id);
+    const data = await this.annualReportsService.regenerate(id, req.user.sub);
     return { status: 'success', data };
   }
 
@@ -196,8 +196,10 @@ export class AnnualReportsController {
       req.user.sub,
       id,
     );
-    await this.annualReportsService.refreshDraft(id);
-    const buffer = await this.annualReportsPdfService.generatePdf(id);
+    const buffer = await this.annualReportsPdfService.generatePdf(
+      id,
+      await this.annualReportsService.computedDataForPdf(id),
+    );
     const filename =
       await this.annualReportsPdfService.resolveDownloadFilename(id);
     res.set({
@@ -333,8 +335,10 @@ export class AnnualReportsController {
       id,
       sectionLimit,
     );
-    await this.annualReportsService.refreshDraft(id);
-    const buffer = await this.annualReportsPdfService.generatePdf(id);
+    const buffer = await this.annualReportsPdfService.generatePdf(
+      id,
+      await this.annualReportsService.computedDataForPdf(id),
+    );
     const filename =
       await this.annualReportsPdfService.resolveDownloadFilename(id);
     res.set({

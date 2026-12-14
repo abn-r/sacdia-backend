@@ -54,9 +54,13 @@ export class AnnualReportsPdfService {
 
   /**
    * Generates a PDF buffer for the given annual report.
-   * Only works for reports with computed_data present.
+   * Uses the stored computed_data, or `liveComputed` (a draft never
+   * computed, read without storing it).
    */
-  async generatePdf(reportId: number): Promise<Buffer> {
+  async generatePdf(
+    reportId: number,
+    liveComputed?: AnnualComputedData | null,
+  ): Promise<Buffer> {
     const report = await this.prisma.annual_reports.findUnique({
       where: { annual_report_id: reportId },
       include: {
@@ -81,7 +85,8 @@ export class AnnualReportsPdfService {
       throw new AppNotFoundException(ErrorCode.ANNUAL_REPORT_NOT_FOUND);
     }
 
-    if (!report.computed_data) {
+    const computedData = liveComputed ?? report.computed_data;
+    if (!computedData) {
       throw new AppBadRequestException(ErrorCode.ANNUAL_REPORT_PDF_NOT_READY);
     }
 
@@ -89,7 +94,7 @@ export class AnnualReportsPdfService {
     const intlLocale = pdfIntlLocale(locale);
     const t = periodicPdfTranslator(this.i18n, locale);
 
-    const computed = report.computed_data as unknown as AnnualComputedData;
+    const computed = computedData as unknown as AnnualComputedData;
     const monthly = computed.monthly_data;
     const sectionName =
       report.club_section?.club_types?.name ?? computed.section?.name ?? '';

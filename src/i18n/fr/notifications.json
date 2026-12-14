@@ -15,6 +15,40 @@
       "director_plan_activated_body": "Vous êtes le directeur de la section {sectionId} du club {club} pour la nouvelle année ecclésiastique.",
       "director_plan_activated_outgoing_title": "Succession du directeur terminée",
       "director_plan_activated_outgoing_body": "Votre mandat de directeur de la section {sectionId} du club {club} a pris fin avec le début de la nouvelle année ecclésiastique."
+    },
+    "monthly_reports_reminder": {
+      "capture_reminder_title": "Mettez à jour le rapport de {month}",
+      "capture_reminder_body": "Vous avez des données manuelles à vérifier avant la clôture du rapport mensuel.",
+      "five_days_left_title": "Plus que 5 jours pour le rapport de {month}",
+      "five_days_left_body": "Il est encore temps de compléter ou de vérifier les données du rapport.",
+      "one_day_left_title": "Dernier jour pour le rapport de {month}",
+      "one_day_left_body": "Vérifiez que tout est complet avant la clôture.",
+      "closed_title": "Le rapport de {month} est clôturé",
+      "closed_body": "La période de saisie est terminée. Le système préparera le rapport généré.",
+      "generated_title": "Le rapport de {month} est prêt",
+      "generated_body": "Vous pouvez consulter le rapport mensuel dans Rapports.",
+      "closing_five_days_left_title": "Plus que 5 jours pour le rapport de {month}",
+      "closing_five_days_left_body": "Il se clôture avec l'année le {date}.",
+      "closing_last_day_title": "Aujourd'hui est le dernier jour pour le rapport de {month}",
+      "closing_last_day_body": "À 23 h 59, l'année {year} se clôture et il ne pourra plus être modifié.",
+      "closing_delivered_title": "L'année {year} est clôturée",
+      "closing_delivered_body": "Le rapport de {month} a été remis."
+    },
+    "year_end": {
+      "advance_title": "L'année {year} se clôture dans {days} jours",
+      "advance_body": "Elle se clôture d'elle-même le {date} à 23:59. En attente dans votre champ : {items}. Ce qui n'est pas résolu est archivé à la clôture.",
+      "item_enrollments": "{count} inscriptions non validées",
+      "item_folders": "{count} dossiers non évalués",
+      "item_insurance_proofs": "{count} justificatifs d'assurance non vérifiés",
+      "item_investitures": "{count} demandes d'investiture non résolues",
+      "missing_next_year_title": "L'année ecclésiastique suivante manque",
+      "missing_next_year_body": "L'année {year} se clôture le {date} et aucune année ne commence le {next}. La clôture a lieu quand même ; l'année suivante s'active quand vous la créez dans Catalogues.",
+      "insurance_proofs_cancelled_title": "Justificatifs d'assurance annulés par la clôture de l'année",
+      "insurance_proofs_cancelled_body": "{count} ordres d'assurance avec un justificatif non vérifié ont été annulés à la clôture de l'année {year}. Le justificatif est conservé : rapprochez ou remboursez le paiement hors du système.",
+      "succession_cancelled_title": "Succession de directeur annulée",
+      "succession_cancelled_body": "La succession de directeur prévue pour l'année {year} a été annulée par la clôture de l'année : conditions non remplies.",
+      "closed_title": "L'année {year} est clôturée",
+      "closed_body": "La clôture automatique est terminée. Consultez le registre de la clôture dans Clôture de l'année."
     }
   }
 }

@@ -650,7 +650,6 @@
   "REPORT_PDF_NOT_GENERATED": "Cannot generate PDF for a report with this status. Only generated or submitted reports can be downloaded",
   "MONTHLY_REPORT_GENERATION_LOCK_CONFLICT": "Monthly report generation is already in progress. Retry shortly",
   "REPORT_PDF_NO_SNAPSHOT": "Report has no snapshot data. Generate the report first",
-  "YEAR_END_YEAR_CLOSED": "Ecclesiastical year is already inactive. It may have been closed previously",
   "YEAR_END_ECCLESIASTICAL_YEAR_NOT_FOUND": "Ecclesiastical year not found",
   "SYSTEM_CONFIG_NOT_FOUND": "Configuration not found",
   "NOTIF_SEND_FORBIDDEN": "You need an active club assignment for this exact instance",
@@ -1043,5 +1042,14 @@
   "CAMPOREE_ORDER_LINE_NOT_FOUND": "Order item not found.",
   "CAMPOREE_ORDER_DISTRIBUTION_FORBIDDEN": "You do not have permission to distribute the items of this order.",
   "REPORT_PERIOD_IN_FUTURE": "A report cannot be generated for a period that has not started yet.",
-  "PERIODIC_REPORTS_FORBIDDEN": "Quarterly and annual reports are not available for your role."
+  "PERIODIC_REPORTS_FORBIDDEN": "Quarterly and annual reports are not available for your role.",
+  "REPORTS_SCOPE_FORBIDDEN": "That territory is outside your scope.",
+  "REPORTS_GENERATE_TOO_MANY": "Too many sections to generate at once (500 at most). Choose a smaller territory.",
+  "MONTHLY_REPORT_PERIOD_OPEN": "That month's report is still being filled in: it is delivered at the cut.",
+  "MONTHLY_REPORT_ALREADY_DELIVERED": "That month's report was already delivered.",
+  "MONTHLY_REPORT_YEAR_CLOSED": "That report's ecclesiastical year is already closed: it cannot be delivered.",
+  "ADMIN_ECCLESIASTICAL_YEAR_MONTH_BOUNDS": "The ecclesiastical year must start on the 1st of a month and end on the last day of a month.",
+  "ADMIN_ECCLESIASTICAL_YEAR_LENGTH": "The ecclesiastical year must last exactly 12 months.",
+  "ADMIN_ECCLESIASTICAL_YEAR_GAP": "The ecclesiastical year must start the day after the previous year ends and end the day before the next year starts.",
+  "ADMIN_ECCLESIASTICAL_YEAR_CLOSED_LOCKED": "The dates of an ecclesiastical year whose closing already started or finished cannot be changed."
 }
