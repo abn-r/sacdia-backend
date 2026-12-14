@@ -150,6 +150,17 @@ describe('InsuranceReassignmentsService', () => {
           modified_by_id: 'director-1',
         }),
       });
+      // the former holder's paid line of the year frees its guard
+      expect(tx.field_payment_order_lines.updateMany).toHaveBeenCalledWith({
+        where: {
+          purpose: 'INSURANCE',
+          purpose_ref_id: 5,
+          beneficiary_user_id: 'from-user',
+          active_guard: true,
+          order: { status: 'APPROVED' },
+        },
+        data: { active_guard: false },
+      });
       // new ACTIVE on the same slot with the same valid_until
       expect(tx.insurance_assignments.create).toHaveBeenCalledWith({
         data: expect.objectContaining({
