@@ -7,6 +7,7 @@ import { Job } from 'bullmq';
 import { MonthlyReportsService } from '../monthly-reports/monthly-reports.service';
 import { FinancePeriodService } from '../finances/finance-period.service';
 import { FinanceReminderService } from '../finances/finance-reminder.service';
+import { InsuranceDeadlineReminderService } from '../insurance/insurance-deadline-reminder.service';
 import { RankingsService } from '../annual-folders/rankings.service';
 import { DataExportService } from '../data-export/data-export.service';
 import {
@@ -52,6 +53,7 @@ export class BackgroundJobsProcessor
     private readonly dataExportService: DataExportService,
     private readonly cronLogger: CronRunLogger,
     private readonly progressSnapshot: AnnualRankingProgressSnapshotService,
+    private readonly insuranceDeadlineReminderService: InsuranceDeadlineReminderService,
   ) {
     super();
   }
@@ -140,6 +142,16 @@ export class BackgroundJobsProcessor
           this.financeReminderService.runMonthEndReminders(
             data.year,
             data.month,
+          ),
+        );
+      }
+
+      case BackgroundJobName.INSURANCE_DEADLINE_REMINDER: {
+        const data =
+          job.data as BackgroundJobPayloadMap[typeof BackgroundJobName.INSURANCE_DEADLINE_REMINDER];
+        return runWithManualTriggerFromPayload(data, () =>
+          this.insuranceDeadlineReminderService.runDeadlineReminders(
+            new Date(data.triggeredAt),
           ),
         );
       }

@@ -76,6 +76,7 @@ describe('BackgroundJobsProcessor — monthly-reports', () => {
       module.get(DataExportService),
       module.get(CronRunLogger),
       { refreshYear: jest.fn() } as never,
+      { runDeadlineReminders: jest.fn() } as never,
     );
 
     Object.defineProperty(processor, 'worker', {

@@ -126,6 +126,19 @@ describe('cron job registry', () => {
       expect(info.time_zone).toBe('America/Mexico_City');
     });
 
+    it('reads the hourly UTC insurance deadline reminder (queue-backed)', () => {
+      const def = findCronJob('insurance-deadline-reminder')!;
+
+      expect(describeCronJob(def)).toEqual({
+        job_name: 'insurance-deadline-reminder',
+        schedule: '0 * * * *',
+        time_zone: 'UTC',
+        runnable: true,
+        description: def.description,
+      });
+      expect(def.queueBacked).toBe(true);
+    });
+
     it('returns a null time zone when the decorator sets none', () => {
       const info = describeCronJob(findCronJob('cron-alert-check')!);
 
