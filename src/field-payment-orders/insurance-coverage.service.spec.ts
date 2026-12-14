@@ -237,6 +237,20 @@ describe('InsuranceCoverageService.getOverview', () => {
     expect(await statusOf(FUTURE)).toBe('proof_rejected');
   });
 
+  it('only counts order lines that still hold the guard (a reassigned paid line does not)', async () => {
+    await service.findLiveOrderLines(prisma, YEAR.year_id, ['u-back']);
+
+    expect(prisma.field_payment_order_lines.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          purpose: 'INSURANCE',
+          beneficiary_user_id: { in: ['u-back'] },
+          active_guard: true,
+        }),
+      }),
+    );
+  });
+
   it('releaseExpiredOrders also expires lapsed PROOF_REJECTED orders and frees their guard', async () => {
     prisma.field_payment_orders.findMany.mockResolvedValue([
       { field_payment_order_id: 'o-rej' },

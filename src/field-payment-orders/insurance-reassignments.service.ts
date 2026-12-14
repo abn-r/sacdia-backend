@@ -443,6 +443,20 @@ export class InsuranceReassignmentsService {
       });
     }
 
+    // The former holder lost the coverage: free the guard of their paid line
+    // of this year so they can be insured again if they come back. The order
+    // stays APPROVED; only the one-person-one-live-order guard is released.
+    await tx.field_payment_order_lines.updateMany({
+      where: {
+        purpose: 'INSURANCE',
+        purpose_ref_id: yearId,
+        beneficiary_user_id: fromUserId,
+        active_guard: true,
+        order: { status: 'APPROVED' },
+      },
+      data: { active_guard: false },
+    });
+
     const replacement = await tx.insurance_assignments.create({
       data: {
         insurance_coverage_slot_id: slot.insurance_coverage_slot_id,
