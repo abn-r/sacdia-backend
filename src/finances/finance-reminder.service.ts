@@ -13,6 +13,7 @@ import {
   FinanceReminderPayload,
 } from '../background-jobs/background-jobs.types';
 import { ClubRole } from '../common/authorization/roles';
+import { spanishMonthName } from '../common/utils/spanish-months';
 
 export const FINANCE_REMINDER_SOURCE = 'finances:reminder';
 export const FINANCE_REMINDER_CRON_KEY = 'finance-month-end-reminder';
@@ -25,21 +26,6 @@ export const FINANCE_REMINDER_ROLES = [
 export const FINANCE_REMINDER_TIME_ZONE = 'America/Mexico_City';
 
 const SECTION_BATCH_SIZE = 500;
-
-const SPANISH_MONTHS = [
-  'enero',
-  'febrero',
-  'marzo',
-  'abril',
-  'mayo',
-  'junio',
-  'julio',
-  'agosto',
-  'septiembre',
-  'octubre',
-  'noviembre',
-  'diciembre',
-];
 
 /** Year and month of `date` in the product time zone (Mexico City). */
 export function financeReminderPeriod(date: Date): {
@@ -206,7 +192,7 @@ export class FinanceReminderService {
   }
 
   buildBody(clubName: string, sectionName: string, month: number): string {
-    const monthName = SPANISH_MONTHS[month - 1] ?? String(month);
+    const monthName = spanishMonthName(month);
     return `${clubName} (${sectionName}) aún no tiene movimientos de ${monthName}. Se cierra automáticamente el día 1.`;
   }
 

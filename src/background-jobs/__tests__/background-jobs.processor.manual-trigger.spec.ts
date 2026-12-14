@@ -65,6 +65,7 @@ describe('BackgroundJobsProcessor — manual trigger hand-off', () => {
       {} as unknown as DataExportService,
       cronLogger as unknown as CronRunLogger,
       { refreshYear: jest.fn() } as never,
+      { runDeadlineReminders: jest.fn() } as never,
     );
   });
 
