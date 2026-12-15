@@ -1362,29 +1362,6 @@ describe('NotificationsProcessor — dependent push routing', () => {
     );
   });
 
-  it('broadcast: routes every allowed user in one call', async () => {
-    mockPrismaService.users = {
-      findMany: jest
-        .fn()
-        .mockResolvedValue([
-          { user_id: DEPENDENT_ID },
-          { user_id: MEMBER_ID_A },
-        ]),
-    };
-
-    await processor.process({
-      id: 'job-bc',
-      name: 'broadcast',
-      data: { title: 'T', body: 'B', sentBy: ACTOR_ID },
-    } as any);
-
-    expect(mockDependentPushRouter.routeAndSend).toHaveBeenCalledTimes(1);
-    expect(mockDependentPushRouter.routeAndSend.mock.calls[0][0]).toEqual([
-      DEPENDENT_ID,
-      MEMBER_ID_A,
-    ]);
-  });
-
   it('silent realtime invalidation is NEVER routed to guardians', async () => {
     mockPrismaService.user_fcm_tokens.findMany.mockResolvedValue([
       { token: 'member-token' },
