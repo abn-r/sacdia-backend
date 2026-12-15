@@ -719,6 +719,22 @@ describe('ResourcesService summary, overview and publish targets', () => {
     expect(admin.deleted).toBe(4);
   });
 
+  it('summary counts every published resource as changeable for super-admin', async () => {
+    const prisma = buildPrisma();
+    prisma.resources.count.mockImplementation(({ where }) =>
+      Promise.resolve(
+        JSON.stringify(where).includes('"scope_level":"system"') ? 1 : 6,
+      ),
+    );
+    prisma.resources.groupBy.mockResolvedValue([]);
+    const { service } = buildService(prisma);
+
+    const summary = await service.summary({}, superAdmin);
+
+    expect(summary.published).toBe(6);
+    expect(summary.published_by_my_territory).toBe(6);
+  });
+
   it('overview adds reach and «Cómo lo ve un miembro»', async () => {
     const prisma = buildPrisma();
     prisma.resources.findFirst.mockResolvedValue({
