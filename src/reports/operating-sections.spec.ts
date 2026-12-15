@@ -1,6 +1,7 @@
 import {
   loadOperatingSections,
   loadOwedMonths,
+  owedMonthsOf,
   owesPeriod,
 } from './operating-sections';
 import {
@@ -103,5 +104,66 @@ describe('owesPeriod', () => {
     expect(owesPeriod(months(6, 7), months(4, 5, 6))).toBe(true);
     expect(owesPeriod(months(7), months(4, 5, 6))).toBe(false);
     expect(owesPeriod(undefined, months(4, 5, 6))).toBe(false);
+  });
+});
+
+describe('owedMonthsOf', () => {
+  const Q = [
+    { year: 2026, month: 1 },
+    { year: 2026, month: 2 },
+    { year: 2026, month: 3 },
+  ];
+
+  it('an operating section owes every applicable month', () => {
+    expect(
+      owedMonthsOf(Q, {
+        createdAt: null,
+        reported: new Set(),
+        operatesMonth: () => true,
+      }),
+    ).toEqual(Q);
+  });
+
+  it('a section that does not operate owes only the months it reported', () => {
+    expect(
+      owedMonthsOf(Q, {
+        createdAt: null,
+        reported: new Set(['2026-2']),
+        operatesMonth: () => false,
+      }),
+    ).toEqual([{ year: 2026, month: 2 }]);
+  });
+
+  it('skips the months before the creation month unless reported', () => {
+    expect(
+      owedMonthsOf(Q, {
+        createdAt: utc('2026-02-15'),
+        reported: new Set(['2026-1']),
+        operatesMonth: () => true,
+      }),
+    ).toEqual(Q);
+    expect(
+      owedMonthsOf(Q, {
+        createdAt: utc('2026-02-15'),
+        reported: new Set(),
+        operatesMonth: () => true,
+      }),
+    ).toEqual([
+      { year: 2026, month: 2 },
+      { year: 2026, month: 3 },
+    ]);
+  });
+
+  it('asks month by month whether the section operates', () => {
+    expect(
+      owedMonthsOf(Q, {
+        createdAt: null,
+        reported: new Set(),
+        operatesMonth: (m) => m.month !== 2,
+      }),
+    ).toEqual([
+      { year: 2026, month: 1 },
+      { year: 2026, month: 3 },
+    ]);
   });
 });

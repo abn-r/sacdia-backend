@@ -31,12 +31,10 @@ import {
   type TerritoryChildLevel,
   type TerritorySectionRow,
 } from './report-territory-scope';
-import {
-  PeriodicReportDataService,
-  resolveApplicableMonths,
-} from './periodic-report-data.service';
+import { PeriodicReportDataService } from './periodic-report-data.service';
 import {
   enrollmentOwesMonths,
+  owedMonthsOf,
   OWING_ENROLLMENT_STATUSES,
 } from './operating-sections';
 import {
@@ -986,13 +984,13 @@ export class ReportsDeliveryService {
       const enrollmentStatus =
         enrollmentBySection.get(section.club_section_id) ?? null;
       const enrolled = enrollmentOwesMonths(enrollmentStatus);
-      // Same universe as the monthly delivery: a month is owed by an
-      // enrollment of the year that owes reports, or by a report of the month.
-      const applicable = resolveApplicableMonths(
-        months,
+      // Same universe as the monthly delivery (`owedMonthsOf`): the enrollment
+      // of the period's year owes every month, a report owes its own.
+      const applicable = owedMonthsOf(months, {
+        createdAt: section.created_at,
         reported,
-        section.created_at,
-      ).filter((ym) => enrolled || reported.has(monthKey(ym.year, ym.month)));
+        operatesMonth: () => enrolled,
+      });
       if (applicable.length === 0 && !options.includeNotOwed) continue;
 
       const monthStates: PeriodicRowState['months'] = [];
