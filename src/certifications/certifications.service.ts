@@ -6,12 +6,6 @@ import {
   createPaginatedResult,
 } from '../common/dto/pagination.dto';
 import { EnrollCertificationDto } from './dto/enroll-certification.dto';
-import { ListCertificationEnrollmentsDto } from './dto/list-certification-enrollments.dto';
-import { Prisma } from '@prisma/client';
-import {
-  accentInsensitiveMatchSql,
-  searchTokens,
-} from '../common/search/accent-insensitive';
 import {
   AppBadRequestException,
   AppConflictException,
@@ -25,6 +19,14 @@ import {
   ENROLLMENT_NOT_ABANDONABLE_STATUSES,
   transitionEnrollment,
 } from './domain/certification-state-machine';
+
+/** Estados desde los que el panel puede retirar a un participante. */
+const WITHDRAWABLE_STATUSES: readonly string[] = [
+  'ENROLLED',
+  'IN_PROGRESS',
+  'READY_FOR_CLOSEOUT',
+  'CHANGES_REQUESTED',
+];
 
 export type CertificationSectionsSummary = {
   total: number;
@@ -68,6 +70,28 @@ function summarizeRequiredSections(
   }
   return summary;
 }
+
+type PublishedVersion = {
+  certification_version_id: number;
+  certification_id: number;
+  version_number: number;
+  min_duration_months: number | null;
+  max_duration_months: number | null;
+  published_at: Date | null;
+  certification_modules: {
+    module_id: number;
+    name: string;
+    description: string | null;
+    sort_order: number;
+    certification_sections: {
+      section_id: number;
+      name: string;
+      description: string | null;
+      required: boolean | null;
+      sort_order: number;
+    }[];
+  }[];
+};
 
 type VersionModule = {
   module_id: number;
@@ -117,7 +141,80 @@ export class CertificationsService {
   // ========================================
 
   /**
-   * Listar todas las certificaciones activas con paginación
+   * Versión PUBLISHED vigente de cada certificación, con su árbol activo
+   * (módulos y secciones, ordenados por sort_order). Sin versión publicada la
+   * certificación no tiene módulos ni requisitos.
+   */
+  private async loadPublishedVersions(certificationIds: number[]) {
+    if (certificationIds.length === 0)
+      return new Map<number, PublishedVersion>();
+    const versions = await this.prisma.certification_versions.findMany({
+      where: {
+        certification_id: { in: certificationIds },
+        status: 'PUBLISHED',
+        active: true,
+      },
+      orderBy: { version_number: 'desc' },
+      select: {
+        certification_version_id: true,
+        certification_id: true,
+        version_number: true,
+        min_duration_months: true,
+        max_duration_months: true,
+        published_at: true,
+        certification_modules: {
+          where: { active: true },
+          orderBy: [{ sort_order: 'asc' }, { module_id: 'asc' }],
+          select: {
+            module_id: true,
+            name: true,
+            description: true,
+            sort_order: true,
+            certification_sections: {
+              where: { active: true },
+              orderBy: [{ sort_order: 'asc' }, { section_id: 'asc' }],
+              select: {
+                section_id: true,
+                name: true,
+                description: true,
+                required: true,
+                sort_order: true,
+              },
+            },
+          },
+        },
+      },
+    });
+    // Newest published version wins per certification (ordered desc above).
+    const byCertification = new Map<number, PublishedVersion>();
+    for (const version of versions) {
+      if (!byCertification.has(version.certification_id)) {
+        byCertification.set(version.certification_id, version);
+      }
+    }
+    return byCertification;
+  }
+
+  private versionSummary(version: PublishedVersion | undefined) {
+    if (!version) return { version: null, requirements_count: 0 };
+    return {
+      version: {
+        version_id: version.certification_version_id,
+        version_number: version.version_number,
+        min_duration_months: version.min_duration_months,
+        max_duration_months: version.max_duration_months,
+        published_at: version.published_at,
+      },
+      requirements_count: version.certification_modules.reduce(
+        (total, module) => total + module.certification_sections.length,
+        0,
+      ),
+    };
+  }
+
+  /**
+   * Listar todas las certificaciones activas con paginación. `modules_count`
+   * cuenta solo la versión publicada.
    */
   async findAll(pagination?: PaginationDto): Promise<PaginatedResult<any>> {
     const where = { active: true };
@@ -125,13 +222,6 @@ export class CertificationsService {
     const [certifications, total] = await Promise.all([
       this.prisma.certifications.findMany({
         where,
-        include: {
-          _count: {
-            select: {
-              certification_modules: true,
-            },
-          },
-        },
         orderBy: { certification_id: 'asc' },
         skip: pagination?.skip ?? 0,
         take: pagination?.take ?? 50,
@@ -139,14 +229,21 @@ export class CertificationsService {
       this.prisma.certifications.count({ where }),
     ]);
 
-    // Transformar _count a modules_count
-    const data = certifications.map((cert) => ({
-      certification_id: cert.certification_id,
-      name: cert.name,
-      description: cert.description,
-      active: cert.active,
-      modules_count: cert._count.certification_modules,
-    }));
+    const published = await this.loadPublishedVersions(
+      certifications.map((cert) => cert.certification_id),
+    );
+
+    const data = certifications.map((cert) => {
+      const version = published.get(cert.certification_id);
+      return {
+        certification_id: cert.certification_id,
+        name: cert.name,
+        description: cert.description,
+        active: cert.active,
+        modules_count: version?.certification_modules.length ?? 0,
+        ...this.versionSummary(version),
+      };
+    });
 
     return createPaginatedResult(
       data,
@@ -156,41 +253,39 @@ export class CertificationsService {
   }
 
   /**
-   * Obtener detalles de una certificación con sus módulos y secciones
+   * Obtener detalles de una certificación con sus módulos y secciones de la
+   * versión publicada (activos, por sort_order).
    */
   async findOne(certificationId: number) {
     const certification = await this.prisma.certifications.findUnique({
       where: { certification_id: certificationId },
-      include: {
-        certification_modules: {
-          include: {
-            certification_sections: {
-              orderBy: { section_id: 'asc' },
-            },
-          },
-          orderBy: { module_id: 'asc' },
-        },
-      },
     });
 
     if (!certification) {
       throw new AppNotFoundException(ErrorCode.CERT_NOT_FOUND);
     }
 
-    // Transformar a formato del walkthrough
+    const version = (await this.loadPublishedVersions([certificationId])).get(
+      certificationId,
+    );
+
     return {
       certification_id: certification.certification_id,
       name: certification.name,
       description: certification.description,
       active: certification.active,
-      modules: certification.certification_modules.map((module) => ({
+      ...this.versionSummary(version),
+      modules: (version?.certification_modules ?? []).map((module) => ({
         module_id: module.module_id,
         name: module.name,
         description: module.description,
+        sort_order: module.sort_order,
         sections: module.certification_sections.map((section) => ({
           section_id: section.section_id,
           name: section.name,
           description: section.description,
+          required: section.required ?? true,
+          sort_order: section.sort_order,
         })),
       })),
     };
@@ -433,193 +528,6 @@ export class CertificationsService {
   }
 
   /**
-   * Listar inscritos de una certificación (vista administrativa, paginada).
-   * Progreso = secciones requeridas aprobadas / secciones requeridas de la
-   * versión a la que está ligada cada inscripción (motor configurable; el
-   * booleano legado de módulos ya no se escribe). Calculado en lote para la
-   * página (sin N+1).
-   */
-  async listCertificationEnrollments(
-    certificationId: number,
-    query: ListCertificationEnrollmentsDto,
-  ) {
-    const certification = await this.prisma.certifications.findUnique({
-      where: { certification_id: certificationId },
-      select: { certification_id: true },
-    });
-    if (!certification) {
-      throw new AppNotFoundException(ErrorCode.CERT_NOT_FOUND);
-    }
-
-    const page = query.page ?? 1;
-    const limit = query.limit ?? 20;
-    const tokens = searchTokens(query.search);
-
-    // Name search ignores case and accents («Perez» finds «Pérez»). Prisma
-    // cannot fold accents, so the matching enrollments are found in SQL first.
-    let matchingEnrollmentIds: number[] | null = null;
-    if (tokens.length > 0) {
-      const matches = await this.prisma.$queryRaw<{ enrollment_id: number }[]>(
-        Prisma.sql`
-          SELECT uc.enrollment_id
-          FROM users_certifications uc
-          JOIN users u ON u.user_id = uc.user_id
-          WHERE uc.certification_id = ${certificationId}
-            AND uc.active = TRUE
-            AND ${accentInsensitiveMatchSql(
-              ['u.name', 'u.paternal_last_name', 'u.maternal_last_name'],
-              tokens,
-            )}`,
-      );
-      matchingEnrollmentIds = matches.map((m) => Number(m.enrollment_id));
-    }
-
-    const where: Prisma.users_certificationsWhereInput = {
-      certification_id: certificationId,
-      active: true,
-      ...(query.status ? { status: query.status } : {}),
-      ...(matchingEnrollmentIds !== null
-        ? { enrollment_id: { in: matchingEnrollmentIds } }
-        : {}),
-    };
-
-    const [total, rows] = await Promise.all([
-      this.prisma.users_certifications.count({ where }),
-      this.prisma.users_certifications.findMany({
-        where,
-        select: {
-          enrollment_id: true,
-          user_id: true,
-          certification_version_id: true,
-          status: true,
-          enrollment_date: true,
-          users: {
-            select: {
-              name: true,
-              paternal_last_name: true,
-              maternal_last_name: true,
-            },
-          },
-        },
-        orderBy: [{ enrollment_date: 'desc' }, { enrollment_id: 'desc' }],
-        skip: (page - 1) * limit,
-        take: limit,
-      }),
-    ]);
-
-    const userIds = [...new Set(rows.map((r) => r.user_id))];
-    const enrollmentIds = rows.map((r) => r.enrollment_id);
-    const versionIds = [
-      ...new Set(rows.map((r) => r.certification_version_id)),
-    ];
-
-    const [versionModules, approvedRows, assignmentRows] =
-      rows.length > 0
-        ? await Promise.all([
-            this.prisma.certification_modules.findMany({
-              where: {
-                certification_version_id: { in: versionIds },
-                active: true,
-              },
-              select: {
-                certification_version_id: true,
-                certification_sections: {
-                  where: { active: true, required: true },
-                  select: { section_id: true },
-                },
-              },
-            }),
-            this.prisma.certification_section_progress.findMany({
-              where: {
-                enrollment_id: { in: enrollmentIds },
-                status: 'APPROVED',
-              },
-              select: { enrollment_id: true, section_id: true },
-            }),
-            this.prisma.club_role_assignments.findMany({
-              where: {
-                user_id: { in: userIds },
-                active: true,
-                status: 'active',
-                club_section_id: { not: null },
-              },
-              select: {
-                user_id: true,
-                club_sections: {
-                  select: {
-                    clubs: { select: { name: true } },
-                    club_types: { select: { name: true } },
-                  },
-                },
-              },
-              orderBy: [{ start_date: 'desc' }, { assignment_id: 'desc' }],
-            }),
-          ])
-        : [[], [], []];
-
-    const requiredByVersion = new Map<number, Set<number>>();
-    for (const module of versionModules) {
-      const set =
-        requiredByVersion.get(module.certification_version_id) ??
-        new Set<number>();
-      for (const section of module.certification_sections) {
-        set.add(section.section_id);
-      }
-      requiredByVersion.set(module.certification_version_id, set);
-    }
-    const approvedByEnrollment = new Map<number, Set<number>>();
-    for (const row of approvedRows) {
-      if (row.enrollment_id === null) continue;
-      const set =
-        approvedByEnrollment.get(row.enrollment_id) ?? new Set<number>();
-      set.add(row.section_id);
-      approvedByEnrollment.set(row.enrollment_id, set);
-    }
-
-    // Primera asignación activa más reciente por usuario.
-    const placeByUser = new Map<
-      string,
-      { club_name: string | null; section_name: string | null }
-    >();
-    for (const a of assignmentRows) {
-      if (placeByUser.has(a.user_id)) continue;
-      placeByUser.set(a.user_id, {
-        club_name: a.club_sections?.clubs?.name ?? null,
-        section_name: a.club_sections?.club_types?.name ?? null,
-      });
-    }
-
-    const items = rows.map((r) => {
-      const required =
-        requiredByVersion.get(r.certification_version_id) ?? new Set<number>();
-      const approved = approvedByEnrollment.get(r.enrollment_id);
-      let approvedRequired = 0;
-      for (const sectionId of required) {
-        if (approved?.has(sectionId)) approvedRequired += 1;
-      }
-      const percent =
-        required.size > 0
-          ? Math.round((approvedRequired / required.size) * 100)
-          : 0;
-      const place = placeByUser.get(r.user_id);
-      return {
-        enrollment_id: r.enrollment_id,
-        user_id: r.user_id,
-        name: r.users.name,
-        paternal_last_name: r.users.paternal_last_name ?? null,
-        maternal_last_name: r.users.maternal_last_name ?? null,
-        club_name: place?.club_name ?? null,
-        section_name: place?.section_name ?? null,
-        status: r.status,
-        progress_percent: Math.min(100, Math.max(0, percent)),
-        enrollment_date: r.enrollment_date.toISOString(),
-      };
-    });
-
-    return { items, total, page, limit };
-  }
-
-  /**
    * Ver progreso detallado de una certificación específica
    */
   async getCertificationProgress(userId: string, certificationId: number) {
@@ -750,6 +658,39 @@ export class CertificationsService {
    *   el usuario no quede bloqueado por CERT_ALREADY_ENROLLED.
    */
   async deleteCertification(userId: string, certificationId: number) {
+    return this.abandonEnrollment(userId, certificationId, {
+      performedById: userId,
+    });
+  }
+
+  /**
+   * Retirar a una persona de una certificación (panel). Solo desde ENROLLED,
+   * IN_PROGRESS, READY_FOR_CLOSEOUT o CHANGES_REQUESTED; cualquier otro estado
+   * responde 409 CERT_ENROLLMENT_NOT_ABANDONABLE. El evento WITHDRAWN guarda al
+   * actor y el motivo.
+   */
+  async withdrawEnrollment(
+    userId: string,
+    certificationId: number,
+    actorId: string,
+    reason: string,
+  ) {
+    return this.abandonEnrollment(userId, certificationId, {
+      performedById: actorId,
+      comment: reason,
+      allowedStatuses: WITHDRAWABLE_STATUSES,
+    });
+  }
+
+  private async abandonEnrollment(
+    userId: string,
+    certificationId: number,
+    options: {
+      performedById: string;
+      comment?: string;
+      allowedStatuses?: readonly string[];
+    },
+  ) {
     return this.prisma.$transaction(async (tx) => {
       const enrollment = await tx.users_certifications.findFirst({
         where: {
@@ -765,6 +706,15 @@ export class CertificationsService {
 
       const currentStatus = enrollment.status;
       assertEnrollmentAbandonable(currentStatus);
+      if (
+        options.allowedStatuses &&
+        !options.allowedStatuses.includes(currentStatus)
+      ) {
+        throw new AppConflictException(
+          ErrorCode.CERT_ENROLLMENT_NOT_ABANDONABLE,
+          { status: currentStatus },
+        );
+      }
 
       const keepsStatus =
         currentStatus === 'EXPIRED' || currentStatus === 'WITHDRAWN';
@@ -796,7 +746,10 @@ export class CertificationsService {
           data: {
             enrollment_id: enrollment.enrollment_id,
             event_type: 'WITHDRAWN',
-            performed_by_id: userId,
+            performed_by_id: options.performedById,
+            ...(options.comment !== undefined
+              ? { comment: options.comment }
+              : {}),
             from_status: currentStatus,
             to_status: nextStatus,
           },

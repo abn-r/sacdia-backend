@@ -14,6 +14,7 @@ import { CertificationRequirementsService } from './requirements/certification-r
 import { CertificationEvidenceService } from './evidence/certification-evidence.service';
 import { CertificationReviewService } from './review/certification-review.service';
 import { CertificationCloseoutService } from './closeout/certification-closeout.service';
+import { CertificationEnrollmentsService } from './enrollments/certification-enrollments.service';
 import { PrismaModule } from '../prisma/prisma.module';
 
 /**
@@ -33,6 +34,7 @@ import { PrismaModule } from '../prisma/prisma.module';
   ],
   providers: [
     CertificationsService,
+    CertificationEnrollmentsService,
     CertificationDefinitionsService,
     CertificationEligibilityService,
     CertificationRequirementsService,
@@ -42,6 +44,7 @@ import { PrismaModule } from '../prisma/prisma.module';
   ],
   exports: [
     CertificationsService,
+    CertificationEnrollmentsService,
     CertificationDefinitionsService,
     CertificationEligibilityService,
     CertificationRequirementsService,

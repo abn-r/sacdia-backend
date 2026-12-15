@@ -6,6 +6,7 @@ import {
   Body,
   Param,
   Query,
+  Req,
   ParseIntPipe,
   UseGuards,
 } from '@nestjs/common';
@@ -20,7 +21,15 @@ import {
 } from '@nestjs/swagger';
 import { CertificationsService } from './certifications.service';
 import { EnrollCertificationDto } from './dto/enroll-certification.dto';
-import { ListCertificationEnrollmentsDto } from './dto/list-certification-enrollments.dto';
+import {
+  ListCertificationEnrollmentsDto,
+  RequirementStatsQueryDto,
+} from './dto/list-certification-enrollments.dto';
+import { WithdrawCertificationDto } from './dto/withdraw-certification.dto';
+import { CertificationEnrollmentsService } from './enrollments/certification-enrollments.service';
+import type { ResolvedAuthorizationProfile } from '../common/services/authorization-context.service';
+import { AppForbiddenException } from '../common/errors/app.exception';
+import { ErrorCode } from '../common/errors/error-codes';
 import { PaginationDto } from '../common/dto/pagination.dto';
 import {
   AuthorizationResource,
@@ -32,6 +41,12 @@ import {
   OptionalJwtAuthGuard,
   PermissionsGuard,
 } from '../common/guards';
+
+type UserPayload = { sub?: string; user_id?: string; userId?: string };
+type RequestWithProfile = {
+  user?: UserPayload;
+  authorizationProfile?: ResolvedAuthorizationProfile;
+};
 
 // ========================================
 // CATÁLOGO DE CERTIFICACIONES (Público)
@@ -109,29 +124,89 @@ export class CertificationsController {
 @UseGuards(JwtAuthGuard, PermissionsGuard)
 @Controller('certifications')
 export class UserCertificationsController {
-  constructor(private readonly certificationsService: CertificationsService) {}
+  constructor(
+    private readonly certificationsService: CertificationsService,
+    private readonly enrollmentsService: CertificationEnrollmentsService,
+  ) {}
 
   @Get('certifications/:id/enrollments')
-  @RequirePermissions('certifications:configure')
-  @AuthorizationResource({ type: 'global' })
+  @RequirePermissions('user_certifications:read')
+  @AuthorizationResource({
+    type: 'global',
+    bind: [
+      {
+        kind: 'local_field',
+        source: 'query',
+        field: 'local_field_id',
+        optional: true,
+      },
+    ],
+  })
   @ApiOperation({
-    summary: 'Listar inscritos de una certificación (admin)',
+    summary: 'Seguimiento de inscritos de una certificación (panel)',
     description:
-      'Lista paginada de inscripciones activas con progreso (%), club y sección vigentes. Orden: fecha de inscripción desc.',
+      'Una fila por persona (inscripción activa, o la última terminada) dentro del territorio del actor, con resumen de requisitos, situación, fechas y conteos. Orden: situación, luego lo que más espera.',
   })
   @ApiParam({ name: 'id', description: 'ID de la certificación', example: 1 })
   @ApiResponse({
     status: 200,
-    description: '{ items, total, page, limit }',
+    description: '{ items, total, page, limit, counts, scope }',
+  })
+  @ApiResponse({
+    status: 403,
+    description: 'local_field_id fuera del alcance del actor',
   })
   @ApiResponse({ status: 404, description: 'Certificación no encontrada' })
   async listEnrollments(
+    @Req() request: RequestWithProfile,
     @Param('id', ParseIntPipe) id: number,
     @Query() query: ListCertificationEnrollmentsDto,
   ) {
-    const data = await this.certificationsService.listCertificationEnrollments(
+    const data = await this.enrollmentsService.list(
       id,
       query,
+      this.requireProfile(request),
+    );
+    return { status: 'success', data };
+  }
+
+  @Get('certifications/:id/enrollments/requirement-stats')
+  @RequirePermissions('user_certifications:read')
+  @AuthorizationResource({
+    type: 'global',
+    bind: [
+      {
+        kind: 'local_field',
+        source: 'query',
+        field: 'local_field_id',
+        optional: true,
+      },
+    ],
+  })
+  @ApiOperation({
+    summary: 'Estadísticas por requisito de la versión publicada',
+    description:
+      'Por requisito de la versión publicada: cuántas inscripciones activas no cerradas del alcance están aprobadas, enviadas, con cambios, en borrador o sin empezar.',
+  })
+  @ApiParam({ name: 'id', description: 'ID de la certificación', example: 1 })
+  @ApiResponse({
+    status: 200,
+    description: '{ version_id, enrollments, sections }',
+  })
+  @ApiResponse({
+    status: 403,
+    description: 'local_field_id fuera del alcance del actor',
+  })
+  @ApiResponse({ status: 404, description: 'Certificación no encontrada' })
+  async getRequirementStats(
+    @Req() request: RequestWithProfile,
+    @Param('id', ParseIntPipe) id: number,
+    @Query() query: RequirementStatsQueryDto,
+  ) {
+    const data = await this.enrollmentsService.requirementStats(
+      id,
+      query,
+      this.requireProfile(request),
     );
     return { status: 'success', data };
   }
@@ -312,5 +387,54 @@ export class UserCertificationsController {
       status: 'success',
       ...data,
     };
+  }
+
+  @Post('users/:userId/certifications/:certificationId/withdraw')
+  @RequirePermissions('user_certifications:manage')
+  @AuthorizationResource({ type: 'user', ownerParam: 'userId' })
+  @ApiOperation({
+    summary: 'Retirar a una persona de una certificación (panel)',
+    description:
+      'Retira la inscripción activa con un motivo. Solo desde ENROLLED, IN_PROGRESS, READY_FOR_CLOSEOUT o CHANGES_REQUESTED. El evento WITHDRAWN guarda al actor y el motivo.',
+  })
+  @ApiParam({ name: 'userId', description: 'UUID del usuario' })
+  @ApiParam({ name: 'certificationId', description: 'ID de la certificación' })
+  @ApiResponse({ status: 201, description: 'Inscripción retirada' })
+  @ApiResponse({
+    status: 404,
+    description: 'Inscripción en certificación no encontrada',
+  })
+  @ApiResponse({
+    status: 409,
+    description:
+      'CERT_ENROLLMENT_NOT_ABANDONABLE: el estado no permite retirar',
+  })
+  async withdrawCertification(
+    @Req() request: RequestWithProfile,
+    @Param('userId', ParseUuidParamPipe) userId: string,
+    @Param('certificationId', ParseIntPipe) certificationId: number,
+    @Body() dto: WithdrawCertificationDto,
+  ) {
+    const actorId =
+      request.user?.sub ?? request.user?.user_id ?? request.user?.userId;
+    if (!actorId) {
+      throw new AppForbiddenException(ErrorCode.GUARD_USER_NOT_AUTHENTICATED);
+    }
+    const data = await this.certificationsService.withdrawEnrollment(
+      userId,
+      certificationId,
+      actorId,
+      dto.reason,
+    );
+    return { status: 'success', ...data };
+  }
+
+  private requireProfile(
+    request: RequestWithProfile,
+  ): ResolvedAuthorizationProfile {
+    if (!request.authorizationProfile) {
+      throw new AppForbiddenException(ErrorCode.GUARD_USER_NOT_AUTHENTICATED);
+    }
+    return request.authorizationProfile;
   }
 }
