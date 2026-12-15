@@ -115,7 +115,7 @@ const baseline = {
   'investiture-requests/investiture-presentation-context.ts':
     'historicalWhere|allowlist|2|aaf0b4f4e058',
   'member-of-month/member-of-month.service.ts':
-    'effectiveWhere|T09|2|618beda01bbe',
+    'effectiveWhere|T09|2|1364bd99a9db',
   'membership-requests/membership-request-cancellation.ts':
     'workflowWhere|allowlist|2|fa70b81836f8',
   'membership-requests/membership-requests.service.ts':

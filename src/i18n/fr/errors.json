@@ -639,7 +639,7 @@
   "ANALYTICS_JOB_RETRY_FAILED": "Seuls les jobs échoués peuvent être relancés",
   "ANALYTICS_SCOPE_CHAIN_INVALID": "La hiérarchie territoriale demandée est incohérente",
   "ANALYTICS_REPORTING_PERIOD_OUTSIDE_ECCLESIASTICAL_YEAR": "Le mois du rapport doit être compris dans l’année ecclésiastique sélectionnée",
-  "MOM_FORBIDDEN": "Seuls les directeurs du club peuvent lancer l'évaluation du Membre du Mois",
+  "MOM_FORBIDDEN": "Seuls le directeur ou le directeur adjoint de la section peuvent lancer l'évaluation du Membre du Mois",
   "MOM_SECTION_NOT_FOUND": "Section introuvable ou n'appartient pas au club",
   "MOM_PERIOD_NOT_FOUND": "Période introuvable",
   "MOM_SECTION_NOT_OPERATING": "La section ne fonctionne pas ce mois-là : elle n'a ni inscription pour l'année ni rapport mensuel pour le mois",
