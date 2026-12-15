@@ -50,6 +50,7 @@ const mockPrisma = {
   },
   certification_versions: {
     findFirst: jest.fn(),
+    findMany: jest.fn(),
   },
   users_certifications: {
     findFirst: jest.fn(),
@@ -88,22 +89,44 @@ const baseCertification = {
   name: 'Guía Mayor Pro',
   description: 'Certificación avanzada',
   active: true,
-  _count: { certification_modules: 3 },
 };
 
-const baseCertificationWithModules = {
+const publishedVersion = {
+  certification_version_id: 7,
   certification_id: CERT_ID,
-  name: 'Guía Mayor Pro',
-  description: 'Certificación avanzada',
-  active: true,
+  version_number: 2,
+  min_duration_months: 12,
+  max_duration_months: 24,
+  published_at: new Date('2026-06-01T00:00:00.000Z'),
   certification_modules: [
     {
       module_id: MODULE_ID,
       name: 'Módulo 1',
       description: 'Desc módulo 1',
+      sort_order: 1,
       certification_sections: [
-        { section_id: SECTION_ID, name: 'Sección 1', description: 'Desc S1' },
+        {
+          section_id: SECTION_ID,
+          name: 'Sección 1',
+          description: 'Desc S1',
+          required: true,
+          sort_order: 1,
+        },
+        {
+          section_id: SECTION_ID + 1,
+          name: 'Sección 2',
+          description: null,
+          required: false,
+          sort_order: 2,
+        },
       ],
+    },
+    {
+      module_id: MODULE_ID + 1,
+      name: 'Módulo 2',
+      description: null,
+      sort_order: 2,
+      certification_sections: [],
     },
   ],
 };
@@ -161,6 +184,9 @@ describe('CertificationsService', () => {
     it('TC01 - returns paginated list with modules_count', async () => {
       mockPrisma.certifications.findMany.mockResolvedValue([baseCertification]);
       mockPrisma.certifications.count.mockResolvedValue(1);
+      mockPrisma.certification_versions.findMany.mockResolvedValue([
+        publishedVersion,
+      ]);
 
       const pagination = new PaginationDto();
       const result = await service.findAll(pagination);
@@ -171,7 +197,26 @@ describe('CertificationsService', () => {
         name: 'Guía Mayor Pro',
         description: 'Certificación avanzada',
         active: true,
-        modules_count: 3,
+        modules_count: 2,
+        requirements_count: 2,
+        version: {
+          version_id: 7,
+          version_number: 2,
+          min_duration_months: 12,
+          max_duration_months: 24,
+          published_at: publishedVersion.published_at,
+        },
+      });
+      // Only the published, active version counts.
+      expect(mockPrisma.certification_versions.findMany).toHaveBeenCalledTimes(
+        1,
+      );
+      expect(
+        mockPrisma.certification_versions.findMany.mock.calls[0][0].where,
+      ).toEqual({
+        certification_id: { in: [CERT_ID] },
+        status: 'PUBLISHED',
+        active: true,
       });
       expect(result.meta.total).toBe(1);
       expect(result.meta.page).toBe(1);
@@ -222,18 +267,70 @@ describe('CertificationsService', () => {
   // ==========================================================================
 
   describe('findOne', () => {
+    beforeEach(() => {
+      mockPrisma.certification_versions.findMany.mockResolvedValue([
+        publishedVersion,
+      ]);
+    });
+
     it('TC05 - happy path: returns certification with modules and sections', async () => {
-      mockPrisma.certifications.findUnique.mockResolvedValue(
-        baseCertificationWithModules,
-      );
+      mockPrisma.certifications.findUnique.mockResolvedValue(baseCertification);
 
       const result = await service.findOne(CERT_ID);
 
       expect(result.certification_id).toBe(CERT_ID);
-      expect(result.modules).toHaveLength(1);
+      expect(result.modules).toHaveLength(2);
       expect(result.modules[0].module_id).toBe(MODULE_ID);
-      expect(result.modules[0].sections).toHaveLength(1);
+      expect(result.modules[0].sections).toHaveLength(2);
       expect(result.modules[0].sections[0].section_id).toBe(SECTION_ID);
+    });
+
+    it('TC05b - adds version, requirements_count, required and sort_order, keeping legacy fields', async () => {
+      mockPrisma.certifications.findUnique.mockResolvedValue(baseCertification);
+
+      const result = await service.findOne(CERT_ID);
+
+      expect(result.version).toEqual({
+        version_id: 7,
+        version_number: 2,
+        min_duration_months: 12,
+        max_duration_months: 24,
+        published_at: publishedVersion.published_at,
+      });
+      expect(result.requirements_count).toBe(2);
+      expect(result.modules[0]).toEqual({
+        module_id: MODULE_ID,
+        name: 'Módulo 1',
+        description: 'Desc módulo 1',
+        sort_order: 1,
+        sections: [
+          {
+            section_id: SECTION_ID,
+            name: 'Sección 1',
+            description: 'Desc S1',
+            required: true,
+            sort_order: 1,
+          },
+          {
+            section_id: SECTION_ID + 1,
+            name: 'Sección 2',
+            description: null,
+            required: false,
+            sort_order: 2,
+          },
+        ],
+      });
+    });
+
+    it('TC05c - no published version: modules [], version null, count 0', async () => {
+      mockPrisma.certifications.findUnique.mockResolvedValue(baseCertification);
+      mockPrisma.certification_versions.findMany.mockResolvedValue([]);
+
+      const result = await service.findOne(CERT_ID);
+
+      expect(result.modules).toEqual([]);
+      expect(result.version).toBeNull();
+      expect(result.requirements_count).toBe(0);
     });
 
     it('TC06 - not found → NotFoundException', async () => {
@@ -245,9 +342,7 @@ describe('CertificationsService', () => {
     });
 
     it('TC07 - includes modules nested under certification', async () => {
-      mockPrisma.certifications.findUnique.mockResolvedValue(
-        baseCertificationWithModules,
-      );
+      mockPrisma.certifications.findUnique.mockResolvedValue(baseCertification);
 
       const result = await service.findOne(CERT_ID);
 
@@ -1103,6 +1198,100 @@ describe('CertificationsService', () => {
   // ==========================================================================
   // Member views: status + summary
   // ==========================================================================
+
+  describe('withdrawEnrollment', () => {
+    const ACTOR_ID = 'actor-uuid-009';
+    const withStatus = (status: string) => ({ ...baseEnrollment, status });
+
+    beforeEach(() => {
+      txMock.users_certifications.updateMany.mockResolvedValue({ count: 1 });
+      txMock.certification_review_events.create.mockResolvedValue({});
+    });
+
+    it('records the actor and the reason in the WITHDRAWN event', async () => {
+      txMock.users_certifications.findFirst.mockResolvedValue(
+        withStatus('READY_FOR_CLOSEOUT'),
+      );
+
+      await service.withdrawEnrollment(
+        USER_ID,
+        CERT_ID,
+        ACTOR_ID,
+        'Left the club',
+      );
+
+      expect(txMock.certification_review_events.create).toHaveBeenCalledWith({
+        data: {
+          enrollment_id: ENROLLMENT_ID,
+          event_type: 'WITHDRAWN',
+          performed_by_id: ACTOR_ID,
+          comment: 'Left the club',
+          from_status: 'READY_FOR_CLOSEOUT',
+          to_status: 'WITHDRAWN',
+        },
+      });
+      expect(txMock.users_certifications.updateMany).toHaveBeenCalledWith({
+        where: {
+          enrollment_id: ENROLLMENT_ID,
+          active: true,
+          status: 'READY_FOR_CLOSEOUT',
+        },
+        data: {
+          status: 'WITHDRAWN',
+          active: false,
+          lock_version: { increment: 1 },
+        },
+      });
+    });
+
+    it.each([
+      'ENROLLED',
+      'IN_PROGRESS',
+      'READY_FOR_CLOSEOUT',
+      'CHANGES_REQUESTED',
+    ])('allows withdrawing from %s', async (status) => {
+      txMock.users_certifications.findFirst.mockResolvedValue(
+        withStatus(status),
+      );
+      await service.withdrawEnrollment(USER_ID, CERT_ID, ACTOR_ID, 'reason');
+      expect(txMock.certification_review_events.create).toHaveBeenCalledTimes(
+        1,
+      );
+    });
+
+    it.each([
+      'SUBMITTED_FOR_FINAL_REVIEW',
+      'APPROVED',
+      'CERTIFIED',
+      'EXPIRED',
+      'WITHDRAWN',
+    ])(
+      '%s → 409 CERT_ENROLLMENT_NOT_ABANDONABLE, nothing written',
+      async (status) => {
+        txMock.users_certifications.findFirst.mockResolvedValue(
+          withStatus(status),
+        );
+
+        await expect(
+          service.withdrawEnrollment(USER_ID, CERT_ID, ACTOR_ID, 'reason'),
+        ).rejects.toMatchObject({
+          code: ErrorCode.CERT_ENROLLMENT_NOT_ABANDONABLE,
+        });
+        expect(txMock.users_certifications.updateMany).not.toHaveBeenCalled();
+        expect(
+          txMock.certification_review_events.create,
+        ).not.toHaveBeenCalled();
+      },
+    );
+
+    it('no active enrollment → 404 CERT_ENROLLMENT_NOT_FOUND', async () => {
+      txMock.users_certifications.findFirst.mockResolvedValue(null);
+
+      await expect(
+        service.withdrawEnrollment(USER_ID, CERT_ID, ACTOR_ID, 'reason'),
+      ).rejects.toMatchObject({ code: ErrorCode.CERT_ENROLLMENT_NOT_FOUND });
+    });
+  });
 
   describe('member views status/summary', () => {
     it('getUserCertifications adds status, certified_at and summary with a single grouped progress query', async () => {

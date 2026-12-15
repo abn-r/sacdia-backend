@@ -2353,6 +2353,25 @@ ON CONFLICT (role_id, permission_id) DO UPDATE SET
   active = true,
   modified_at = now();
 
+-- Certifications follow-up is read-only for union, division and assistant-admin
+-- (decisions D3 and D4, 2026-12-15). Union and division copy the assistant-lf
+-- set and assistant-admin takes every non-delete key, so the manage grant is
+-- removed here, after those blocks. Same cleanup as migration
+-- 20261215100000_certifications_manage_read_only_roles.
+DELETE FROM role_permissions rp
+USING roles r, permissions p
+WHERE rp.role_id = r.role_id
+  AND rp.permission_id = p.permission_id
+  AND r.role_category = 'GLOBAL'
+  AND r.role_name IN (
+    'director-union',
+    'assistant-union',
+    'director-dia',
+    'assistant-dia',
+    'assistant-admin'
+  )
+  AND p.permission_name = 'user_certifications:manage';
+
 -- BEGIN family permissions (phase 3c)
 -- ============================
 -- dependents:create / consent:verify (director-created minors, independent consent verification)
