@@ -56,14 +56,39 @@ export async function loadOwedMonths(
   );
   for (const section of sections) {
     const id = section.club_section_id;
-    const sectionMonths = resolveApplicableMonths(
-      months,
-      reported.get(id) ?? new Set<string>(),
-      section.created_at,
-    ).filter((m) => operating.get(monthKey(m))?.has(id));
+    const sectionMonths = owedMonthsOf(months, {
+      createdAt: section.created_at,
+      reported: reported.get(id) ?? new Set<string>(),
+      operatesMonth: (m) => operating.get(monthKey(m))?.has(id) ?? false,
+    });
     if (sectionMonths.length > 0) owed.set(id, sectionMonths);
   }
   return owed;
+}
+
+/**
+ * The months of `months` a section owes, in order: the month applies to it
+ * (not before its creation, unless it has a report there) and it operates the
+ * month (an owing enrollment of the month's year, or a report of the month).
+ * The single rule behind `loadOwedMonths` and the periodic rows of the
+ * delivery screen, which already hold the enrollment and the reports.
+ */
+export function owedMonthsOf(
+  months: YearMonth[],
+  section: {
+    createdAt: Date | null;
+    /** `year-month` keys with a monthly report of the section. */
+    reported: ReadonlySet<string>;
+    operatesMonth: (month: YearMonth) => boolean;
+  },
+): YearMonth[] {
+  return resolveApplicableMonths(
+    months,
+    section.reported,
+    section.createdAt,
+  ).filter(
+    (m) => section.reported.has(monthKey(m)) || section.operatesMonth(m),
+  );
 }
 
 /** Whether `owedMonths` (from `loadOwedMonths`) includes a month of the period. */
