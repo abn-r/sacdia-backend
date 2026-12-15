@@ -745,3 +745,90 @@ describe('MemberOfMonthService evaluateMemberOfMonth universe', () => {
     expect(runSpy).not.toHaveBeenCalled();
   });
 });
+
+describe('MemberOfMonthService section directors', () => {
+  const ROLES = ['director', 'deputy-director'];
+
+  it('lets the director or deputy director trigger the manual evaluation', async () => {
+    const findFirst = jest.fn().mockResolvedValue({ assignment_id: 'a-1' });
+    const service = new MemberOfMonthService(
+      { club_role_assignments: { findFirst } } as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+    );
+
+    await (service as any).assertIsDirector('deputy-1', 5);
+
+    expect(findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          user_id: 'deputy-1',
+          club_section_id: 5,
+          roles: { role_name: { in: ROLES } },
+        }),
+      }),
+    );
+  });
+
+  it('rejects anyone without a director or deputy director assignment', async () => {
+    const service = new MemberOfMonthService(
+      {
+        club_role_assignments: { findFirst: jest.fn().mockResolvedValue(null) },
+      } as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+    );
+
+    await expect(
+      (service as any).assertIsDirector('secretary-1', 5),
+    ).rejects.toMatchObject({ code: ErrorCode.MOM_FORBIDDEN });
+  });
+
+  it('tells the director and the deputy director about the winners', async () => {
+    const findMany = jest.fn().mockResolvedValue([]);
+    const service = new MemberOfMonthService(
+      {
+        club_sections: {
+          findUnique: jest.fn().mockResolvedValue({
+            clubs: { club_id: 3, name: 'Club Sur' },
+            club_types: { name: 'Conquistadores' },
+          }),
+        },
+        club_role_assignments: { findMany },
+        users: { findMany: jest.fn().mockResolvedValue([]) },
+        member_of_month: { updateMany: jest.fn().mockResolvedValue({}) },
+      } as any,
+      { notifySafe: jest.fn().mockResolvedValue(undefined) } as any,
+      {
+        filterClubDataRecipients: jest.fn((ids: string[]) =>
+          Promise.resolve(ids),
+        ),
+      } as any,
+      {} as any,
+      {} as any,
+      {} as any,
+    );
+
+    await (service as any).sendMemberOfMonthNotifications(
+      5,
+      [{ user_id: 'u1', total_points: 10 }],
+      3,
+      2026,
+    );
+
+    expect(findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          club_section_id: 5,
+          roles: { role_name: { in: ROLES } },
+        }),
+      }),
+    );
+  });
+});
