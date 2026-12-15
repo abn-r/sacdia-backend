@@ -7,6 +7,7 @@ import {
 } from './finance-period.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { AuthorizationContextService } from '../common/services/authorization-context.service';
+import { EcclesiasticalYearService } from '../common/services/ecclesiastical-year.service';
 import { CronRunLogger } from '../common/services/cron-run-logger.service';
 import { ErrorCode } from '../common/errors/error-codes';
 
@@ -95,6 +96,10 @@ describe('FinancePeriodService', () => {
     hasAnyGlobalRole: jest.fn(),
   };
 
+  const mockEcclesiasticalYears = {
+    findYearClosingInMonth: jest.fn(),
+  };
+
   beforeEach(async () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
@@ -112,6 +117,10 @@ describe('FinancePeriodService', () => {
             ),
             trackSkipped: jest.fn().mockResolvedValue(undefined),
           },
+        },
+        {
+          provide: EcclesiasticalYearService,
+          useValue: mockEcclesiasticalYears,
         },
       ],
     }).compile();
@@ -624,6 +633,7 @@ describe('FinancePeriodService', () => {
       jest.useFakeTimers();
       jest.setSystemTime(new Date('2026-04-01T12:00:00'));
       jest.spyOn(service, 'closeMonthForClub').mockResolvedValue(null);
+      mockEcclesiasticalYears.findYearClosingInMonth.mockResolvedValue(null);
     });
 
     afterEach(() => {
@@ -649,7 +659,7 @@ describe('FinancePeriodService', () => {
       expect(service.closeMonthForClub).toHaveBeenCalledWith(2, 2026, 3);
     });
 
-    it('closes the previous UTC month at 00:00 UTC on the 1st', async () => {
+    it('reads the previous month in the ecclesiastical-year zone: 00:00Z on Sep 1 is still Aug 31 in Mexico', async () => {
       jest.setSystemTime(new Date('2026-09-01T00:00:00.000Z'));
       mockPrismaService.clubs.findMany
         .mockResolvedValueOnce([{ club_id: 1, name: 'ACV' }])
@@ -657,7 +667,37 @@ describe('FinancePeriodService', () => {
 
       await service.handleMonthlyClosing();
 
+      expect(service.closeMonthForClub).toHaveBeenCalledWith(1, 2026, 7);
+    });
+
+    it('closes August at 00:00 of Sep 1 in Mexico (06:00Z)', async () => {
+      jest.setSystemTime(new Date('2026-09-01T06:00:00.000Z'));
+      mockPrismaService.clubs.findMany
+        .mockResolvedValueOnce([{ club_id: 1, name: 'ACV' }])
+        .mockResolvedValueOnce([]);
+
+      await service.handleMonthlyClosing();
+
+      expect(
+        mockEcclesiasticalYears.findYearClosingInMonth,
+      ).toHaveBeenCalledWith(2026, 8);
       expect(service.closeMonthForClub).toHaveBeenCalledWith(1, 2026, 8);
+    });
+
+    it('leaves the closing month of an ecclesiastical year to the year-end closing', async () => {
+      jest.setSystemTime(new Date('2027-01-01T06:00:00.000Z'));
+      mockEcclesiasticalYears.findYearClosingInMonth.mockResolvedValue({
+        year_id: 1,
+        end_date: new Date('2026-12-31T00:00:00.000Z'),
+      });
+
+      await service.handleMonthlyClosing();
+
+      expect(
+        mockEcclesiasticalYears.findYearClosingInMonth,
+      ).toHaveBeenCalledWith(2026, 12);
+      expect(mockPrismaService.clubs.findMany).not.toHaveBeenCalled();
+      expect(service.closeMonthForClub).not.toHaveBeenCalled();
     });
 
     it('should isolate errors per club and continue processing', async () => {

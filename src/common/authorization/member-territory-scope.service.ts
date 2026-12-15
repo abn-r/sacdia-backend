@@ -55,9 +55,11 @@ export class MemberTerritoryScopeService {
   /**
    * Predicado efectivo para un recorte territorial. Campo Local: el suyo. Unión
    * / división abarcan varios Campos Locales y la consulta lleva un solo
-   * predicado: se usa la zona del Campo Local de menor id del territorio (todos
-   * comparten país en la práctica). Sin Campos Locales no hay a quién incluir
-   * por club: no coincide nada.
+   * predicado: se usa la zona del Campo Local de menor id del territorio que
+   * tenga una zona válida (todos comparten país en la práctica). Un Campo Local
+   * sin zona no puede ser el representante: dejaría fuera a todo el territorio.
+   * Sin Campos Locales con zona no hay a quién incluir por club: no coincide
+   * nada.
    */
   async effectiveAssignmentForScope(
     scope: ActorTerritoryScope,
@@ -66,14 +68,24 @@ export class MemberTerritoryScopeService {
       return this.effectiveAssignmentForLocalField(scope.localFieldId);
     }
     if (scope.level === 'union' || scope.level === 'division') {
-      const representative = await this.prisma.local_fields.findFirst({
-        where: localFieldsWhereForActor(scope),
+      const candidates = await this.prisma.local_fields.findMany({
+        where: {
+          AND: [localFieldsWhereForActor(scope), { timezone: { not: null } }],
+        },
         orderBy: { local_field_id: 'asc' },
-        select: { local_field_id: true },
+        select: { local_field_id: true, timezone: true },
       });
-      return representative
-        ? this.effectiveAssignmentForLocalField(representative.local_field_id)
-        : MATCH_NO_ASSIGNMENT;
+      for (const localField of candidates) {
+        const timezone = classifyLocalFieldTimezone(localField.timezone);
+        if (!timezone.ok) continue;
+        return this.policy.toPrismaWhere(
+          this.contexts.forLocalField({
+            local_field_id: localField.local_field_id,
+            timezone: timezone.value,
+          }),
+        );
+      }
+      return MATCH_NO_ASSIGNMENT;
     }
     return {};
   }

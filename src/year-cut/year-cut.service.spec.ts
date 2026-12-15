@@ -319,6 +319,30 @@ describe('YearCutService', () => {
       expect(yearIdNotFilter).toBe(false);
     });
 
+    it('does not carry again a person the year-end closing left not enrolled', async () => {
+      await service.applyCut();
+
+      expect(prisma.club_role_assignments.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            status: 'ended',
+            AND: [
+              {
+                OR: [
+                  { rejection_reason: null },
+                  {
+                    rejection_reason: {
+                      not: 'Cerrado por cierre de año: no inscrito',
+                    },
+                  },
+                ],
+              },
+            ],
+          }),
+        }),
+      );
+    });
+
     it('ends the 2025 board assignment', async () => {
       const summary = await service.applyCut();
 

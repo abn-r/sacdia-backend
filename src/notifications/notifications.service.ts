@@ -23,12 +23,11 @@ import {
   Logger,
   Optional,
 } from '@nestjs/common';
-import { clubSectionDisplayLabel } from '../clubs/section-display';
 import {
   AppBadRequestException,
   AppNotFoundException,
   AppForbiddenException,
-  AppInternalServerErrorException,
+  AppServiceUnavailableException,
 } from '../common/errors/app.exception';
 import { ErrorCode } from '../common/errors/error-codes';
 import { InjectQueue } from '@nestjs/bullmq';
@@ -39,6 +38,12 @@ import { FcmTokensService } from './fcm-tokens.service';
 import { NotificationPreferencesService } from './notification-preferences.service';
 import { DependentPushRouterService } from './dependent-push-router.service';
 import { ClubDataRecipientsService } from './club-data-recipients.service';
+import { NotificationChunkDeliveryService } from './notification-chunk-delivery.service';
+import {
+  clubSectionPath,
+  type NotificationDestinationColumns,
+  isManualSource,
+} from './history/destination-path';
 import { AuthorizationContextService } from '../common/services/authorization-context.service';
 import {
   NOTIFICATIONS_QUEUE,
@@ -60,7 +65,6 @@ import {
   sendToTargets,
   type FcmTargetRow,
 } from './fcm-targets';
-import { GlobalRole } from '../common/authorization/roles';
 
 export interface SendNotificationDto {
   userId: string;
@@ -75,18 +79,30 @@ export interface BroadcastNotificationDto {
   data?: Record<string, string>;
 }
 
+/** A manual send whose recipients were already resolved. */
+export interface AdminDispatchInput {
+  title: string;
+  body: string;
+  type: string;
+  targetType: string;
+  targetId: string | null;
+  sentBy: string;
+  source: string;
+  destination: NotificationDestinationColumns;
+  userIds: readonly string[];
+  idempotencyKey?: string;
+}
+
+export interface AdminDispatchResult {
+  log_id: number;
+  people: number;
+  queued: boolean;
+  /** True when `idempotencyKey` matched an existing log. */
+  repeated: boolean;
+}
+
 export type NotificationClubInstanceType =
   'adventurers' | 'pathfinders' | 'master_guilds';
-
-export interface NotificationClubTarget {
-  clubId: number;
-  clubName: string;
-  sectionId: number;
-  sectionName: string;
-  instanceType: NotificationClubInstanceType;
-  instanceId: number;
-  label: string;
-}
 
 /**
  * Default BullMQ job options for notification jobs.
@@ -104,7 +120,6 @@ const DEFAULT_JOB_OPTIONS = {
   removeOnFail: { count: 50 },
 };
 
-const BROADCAST_USERS_PAGE_SIZE = 500;
 const BROADCAST_CHUNK_SIZE = 500;
 
 @Injectable()
@@ -126,6 +141,7 @@ export class NotificationsService {
     private readonly authorizationContext: AuthorizationContextService,
     private readonly dependentPushRouter: DependentPushRouterService,
     private readonly clubDataRecipients: ClubDataRecipientsService,
+    private readonly chunkDelivery: NotificationChunkDeliveryService,
     @Optional()
     @InjectQueue(NOTIFICATIONS_QUEUE)
     private readonly queue: Queue | undefined,
@@ -234,132 +250,8 @@ export class NotificationsService {
     }
   }
 
-  // ---------------------------------------------------------------------------
-  // broadcast
-  // ---------------------------------------------------------------------------
-
-  /**
-   * Enviar notificación a todos los usuarios activos.
-   */
-  async broadcast(
-    dto: BroadcastNotificationDto,
-    sentBy: string,
-    source?: string,
-  ) {
-    if (!this.isQueueReady()) {
-      if (this.isProductionEnvironment()) {
-        throw new AppInternalServerErrorException(
-          ErrorCode.NOTIF_BROADCAST_QUEUE_UNAVAILABLE,
-          {
-            environment: process.env.NODE_ENV,
-          },
-        );
-      }
-
-      return this.broadcastSync(dto, sentBy, source);
-    }
-
-    return this.broadcastAsync(dto, sentBy, source);
-  }
-
   private isProductionEnvironment(): boolean {
     return process.env.NODE_ENV === 'production';
-  }
-
-  private async broadcastAsync(
-    dto: BroadcastNotificationDto,
-    sentBy: string,
-    source?: string,
-  ) {
-    let logId: number | undefined;
-    let hasActiveUsers = false;
-    let hasAllowedUsers = false;
-    let queuedUsers = 0;
-    let skip = 0;
-
-    while (true) {
-      const users = await this.prisma.users.findMany({
-        where: { active: true },
-        select: { user_id: true },
-        orderBy: { user_id: 'asc' },
-        skip,
-        take: BROADCAST_USERS_PAGE_SIZE,
-      });
-
-      if (users.length === 0) {
-        break;
-      }
-
-      hasActiveUsers = true;
-      skip += users.length;
-
-      const userIds = users.map((u) => u.user_id);
-      const allowedSet = await this.preferencesService.filterAllowedUsers(
-        userIds,
-        source,
-      );
-      const allowedUserIds = [...allowedSet];
-
-      if (allowedUserIds.length === 0) {
-        continue;
-      }
-
-      hasAllowedUsers = true;
-
-      if (typeof logId !== 'number') {
-        const log = await this.prisma.notification_logs.create({
-          data: {
-            title: dto.title,
-            body: dto.body,
-            type: 'BROADCAST',
-            target_type: 'all',
-            target_id: null,
-            sent_by: isUuid(sentBy) ? sentBy : null,
-            source: source ?? null,
-            tokens_sent: 0,
-            tokens_failed: 0,
-          },
-        });
-        logId = log.log_id;
-      }
-
-      for (const userIdChunk of chunkArray(
-        allowedUserIds,
-        BROADCAST_CHUNK_SIZE,
-      )) {
-        const jobData: BroadcastChunkJobData = {
-          logId,
-          userIds: userIdChunk,
-          title: dto.title,
-          body: dto.body,
-          data: dto.data,
-          sentBy,
-          source,
-        };
-
-        await this.queue!.add(
-          BROADCAST_CHUNK_JOB,
-          jobData,
-          DEFAULT_JOB_OPTIONS,
-        );
-        queuedUsers += userIdChunk.length;
-      }
-    }
-
-    if (!hasActiveUsers) {
-      return { success: false, message: 'No active users' };
-    }
-
-    if (!hasAllowedUsers || typeof logId !== 'number') {
-      return { success: false, message: 'All users opted out' };
-    }
-
-    return {
-      success: true,
-      queued: true,
-      logId,
-      deliveriesCreated: queuedUsers,
-    };
   }
 
   // ---------------------------------------------------------------------------
@@ -387,6 +279,10 @@ export class NotificationsService {
       );
     }
 
+    const destination = isManualSource(source)
+      ? await this.clubSectionDestination(clubSectionId)
+      : undefined;
+
     if (this.isQueueReady() && this.isFcmConfigured()) {
       const jobData: SendToClubMembersJobData = {
         clubSectionId,
@@ -395,6 +291,7 @@ export class NotificationsService {
         data: dto.data,
         sentBy,
         source,
+        ...(destination ? { destination } : {}),
       };
       await this.queue!.add(
         'send-to-club-members',
@@ -405,7 +302,133 @@ export class NotificationsService {
     }
 
     // Synchronous fallback
-    return this.sendToClubMembersSync(clubSectionId, dto, sentBy, source);
+    return this.sendToClubMembersSync(
+      clubSectionId,
+      dto,
+      sentBy,
+      source,
+      destination,
+    );
+  }
+
+  /** Destination columns of a club section send; the path is best effort. */
+  private async clubSectionDestination(
+    clubSectionId: number,
+  ): Promise<NotificationDestinationColumns> {
+    const resolved = await clubSectionPath(this.prisma, clubSectionId).catch(
+      (err: Error) => {
+        this.logger.warn(
+          `clubSectionDestination: path lookup failed for section ${clubSectionId}: ${err?.message}`,
+        );
+        return null;
+      },
+    );
+    return { dest_level: 'club_section', dest_path: resolved?.path ?? null };
+  }
+
+  // ---------------------------------------------------------------------------
+  // dispatchAdminSend — manual sends of the panel (Notifications V2)
+  // ---------------------------------------------------------------------------
+
+  /**
+   * Creates the log SYNCHRONOUSLY (the panel opens its sheet right away), then
+   * fans the already-resolved recipients out in `broadcast-chunk` jobs of 500.
+   * Without a queue the chunks run inline outside production; production
+   * without a queue is 503 before anything is written. `admin:*` sources are
+   * mandatory, so preferences never filter them.
+   */
+  async dispatchAdminSend(
+    input: AdminDispatchInput,
+  ): Promise<AdminDispatchResult> {
+    const queueReady = this.isQueueReady();
+    if (!queueReady && this.isProductionEnvironment()) {
+      throw new AppServiceUnavailableException(
+        ErrorCode.NOTIF_BROADCAST_QUEUE_UNAVAILABLE,
+        { environment: process.env.NODE_ENV },
+      );
+    }
+
+    const userIds = [...new Set(input.userIds)];
+    let logId: number;
+    try {
+      const log = await this.prisma.notification_logs.create({
+        data: {
+          title: input.title,
+          body: input.body,
+          type: input.type,
+          target_type: input.targetType,
+          target_id: input.targetId,
+          sent_by: isUuid(input.sentBy) ? input.sentBy : null,
+          source: input.source,
+          tokens_sent: 0,
+          tokens_failed: 0,
+          idempotency_key: input.idempotencyKey ?? null,
+          ...input.destination,
+          recipient_count: userIds.length,
+        },
+        select: { log_id: true },
+      });
+      logId = log.log_id;
+    } catch (error: unknown) {
+      if (input.idempotencyKey && isUniqueViolation(error)) {
+        const existing = await this.findAdminSendByIdempotencyKey(
+          input.idempotencyKey,
+        );
+        if (existing) return existing;
+      }
+      throw error;
+    }
+
+    for (const chunk of chunkArray(userIds, BROADCAST_CHUNK_SIZE)) {
+      const jobData: BroadcastChunkJobData = {
+        logId,
+        userIds: chunk,
+        title: input.title,
+        body: input.body,
+        sentBy: input.sentBy,
+        source: input.source,
+      };
+      if (queueReady) {
+        await this.queue!.add(
+          BROADCAST_CHUNK_JOB,
+          jobData,
+          DEFAULT_JOB_OPTIONS,
+        );
+      } else {
+        await this.chunkDelivery.deliverChunk(jobData, `inline log ${logId}`);
+      }
+    }
+
+    return {
+      log_id: logId,
+      people: userIds.length,
+      queued: queueReady,
+      repeated: false,
+    };
+  }
+
+  /** The log a repeated `client_request_id` already created, if any. */
+  async findAdminSendByIdempotencyKey(
+    idempotencyKey: string,
+  ): Promise<(AdminDispatchResult & { sent_by: string | null }) | null> {
+    const log = await this.prisma.notification_logs.findUnique({
+      where: { idempotency_key: idempotencyKey },
+      select: {
+        log_id: true,
+        sent_by: true,
+        recipient_count: true,
+        _count: { select: { deliveries: true } },
+      },
+    });
+    if (!log) return null;
+    const people = log.recipient_count ?? log._count.deliveries;
+    return {
+      log_id: log.log_id,
+      people,
+      queued: log._count.deliveries < people,
+      repeated: true,
+      sent_by: log.sent_by,
+    };
   }
 
   // ---------------------------------------------------------------------------
@@ -614,16 +637,9 @@ export class NotificationsService {
   // ---------------------------------------------------------------------------
 
   /**
-   * Obtener historial paginado de notificaciones.
-   *
-   * - Admins (admin | super-admin | assistant-admin): devuelve audit log
-   *   territorialmente filtrado según el scope del caller. Only super-admin
-   *   receives the unfiltered audit trail.
-   *
-   * - Usuarios regulares: consulta notification_deliveries (mailbox-per-user).
-   *   Esto resuelve el bug donde sendToSectionRole / broadcast / sendToClubMembers
-   *   jamás generaban un log con target_type='user', por lo que la bandeja de
-   *   entrada siempre aparecía vacía para usuarios no-admin.
+   * Paginated inbox of the caller, read from notification_deliveries. Every
+   * role gets only its own deliveries, admins included (H6): the send audit
+   * of the panel lives in /admin/notifications/sends.
    */
   async getNotificationHistory(
     callerUserId: string,
@@ -634,49 +650,8 @@ export class NotificationsService {
     // but this protects any future internal caller too).
     const safeLimit = Math.min(limit, 100);
 
-    const isAdmin = await this.authorizationContext.hasAnyGlobalRole(
-      callerUserId,
-      [GlobalRole.ADMIN, GlobalRole.SUPER_ADMIN, GlobalRole.ASSISTANT_ADMIN],
-    );
-
     const skip = (page - 1) * safeLimit;
 
-    if (isAdmin) {
-      const resolved =
-        await this.authorizationContext.resolveUserAuthorization(callerUserId);
-      const where = this.buildAdminHistoryWhere(callerUserId, resolved);
-
-      // Admin path: read directly from notification_logs (full audit log)
-      const [data, total] = await Promise.all([
-        this.prisma.notification_logs.findMany({
-          where,
-          skip,
-          take: safeLimit,
-          orderBy: { created_at: 'desc' },
-          include: {
-            users: {
-              select: {
-                user_id: true,
-                name: true,
-                paternal_last_name: true,
-                email: true,
-              },
-            },
-          },
-        }),
-        this.prisma.notification_logs.count({ where }),
-      ]);
-
-      return {
-        data,
-        total,
-        page,
-        limit: safeLimit,
-        totalPages: Math.ceil(total / safeLimit),
-      };
-    }
-
-    // Regular user path: read from notification_deliveries (per-recipient mailbox)
     const [deliveries, total] = await Promise.all([
       this.prisma.notification_deliveries.findMany({
         where: { user_id: callerUserId },
@@ -732,92 +707,6 @@ export class NotificationsService {
       default:
         return null;
     }
-  }
-
-  async getAuthorizedClubTargets(
-    callerUserId: string,
-  ): Promise<{ data: NotificationClubTarget[] }> {
-    const resolved =
-      await this.authorizationContext.resolveUserAuthorization(callerUserId);
-
-    const activeAssignmentId =
-      resolved.authorization.active_assignment.assignment_id;
-    if (!activeAssignmentId) {
-      return { data: [] };
-    }
-
-    const activeGrant = resolved.authorization.grants.club_assignments.find(
-      (assignment) => assignment.assignment_id === activeAssignmentId,
-    );
-    const activeSectionId =
-      activeGrant?.section.club_section_id ??
-      resolved.authorization.effective.scope.club?.section.club_section_id;
-
-    if (!activeSectionId) {
-      return { data: [] };
-    }
-
-    const sections = await this.prisma.club_sections.findMany({
-      where: {
-        club_section_id: { in: [activeSectionId] },
-        active: true,
-      },
-      select: {
-        club_section_id: true,
-        club_type_id: true,
-        clubs: {
-          select: {
-            club_id: true,
-            name: true,
-          },
-        },
-        club_types: {
-          select: {
-            name: true,
-          },
-        },
-      },
-    });
-
-    const data = sections
-      .filter((section) => Boolean(section.clubs?.club_id))
-      .flatMap((section) => {
-        const instanceType = this.mapClubSectionToInstanceType(section);
-        if (!instanceType) {
-          return [];
-        }
-
-        const clubName =
-          section.clubs?.name ??
-          activeGrant?.club.club_name ??
-          resolved.authorization.effective.scope.club?.club.club_name ??
-          `Club ${section.clubs?.club_id ?? section.club_section_id}`;
-
-        const sectionName =
-          section.club_types?.name ??
-          activeGrant?.section.club_type_name ??
-          `Sección ${section.club_section_id}`;
-
-        return {
-          clubId:
-            section.clubs?.club_id ??
-            activeGrant?.club.club_id ??
-            resolved.authorization.effective.scope.club?.club.club_id ??
-            0,
-          clubName,
-          sectionId: section.club_section_id,
-          sectionName,
-          instanceType,
-          instanceId: section.club_section_id,
-          label: clubSectionDisplayLabel(clubName, sectionName),
-        } satisfies NotificationClubTarget;
-      })
-      .filter((target) => target.clubId > 0)
-      .sort((a, b) =>
-        a.label.localeCompare(b.label, 'es', { sensitivity: 'base' }),
-      );
-
-    return { data };
   }
 
   private async assertClubSectionMatchesInstanceType(
@@ -899,65 +788,6 @@ export class NotificationsService {
     }
 
     return null;
-  }
-
-  private buildAdminHistoryWhere(
-    callerUserId: string,
-    resolved: Awaited<
-      ReturnType<AuthorizationContextService['resolveUserAuthorization']>
-    >,
-  ) {
-    const globalRoleNames = new Set(
-      resolved.authorization.grants.global_roles.map((grant) =>
-        grant.role_name.toLowerCase(),
-      ),
-    );
-
-    if (globalRoleNames.has(GlobalRole.SUPER_ADMIN)) {
-      return {};
-    }
-
-    const globalScope = resolved.authorization.effective.scope.global;
-    const unionId = globalScope.union?.id;
-    if (typeof unionId === 'number') {
-      return {
-        deliveries: {
-          some: {
-            user: {
-              union_id: unionId,
-            },
-          },
-        },
-      };
-    }
-
-    const localFieldId = globalScope.local_field?.id;
-    if (typeof localFieldId === 'number') {
-      return {
-        deliveries: {
-          some: {
-            user: {
-              local_field_id: localFieldId,
-            },
-          },
-        },
-      };
-    }
-
-    const countryId = globalScope.country?.id;
-    if (typeof countryId === 'number') {
-      return {
-        deliveries: {
-          some: {
-            user: {
-              country_id: countryId,
-            },
-          },
-        },
-      };
-    }
-
-    return { sent_by: callerUserId };
   }
 
   private mapClubTypeIdToInstanceType(
@@ -1120,129 +950,12 @@ export class NotificationsService {
     };
   }
 
-  private async broadcastSync(
-    dto: BroadcastNotificationDto,
-    sentBy: string,
-    source?: string,
-  ) {
-    // Step 1: Resolve all active users — the inbox recipients.
-    // We query users directly, NOT tokens, so users without tokens still get
-    // a delivery row. Opt-out suppresses both push and inbox.
-    const activeUsers = await this.prisma.users.findMany({
-      where: { active: true },
-      select: { user_id: true },
-    });
-
-    if (activeUsers.length === 0) {
-      return { success: false, message: 'No active users' };
-    }
-
-    const allUserIds = activeUsers.map((u) => u.user_id);
-    const allowedSet = await this.preferencesService.filterAllowedUsers(
-      allUserIds,
-      source,
-    );
-    const allowedUserIds = [...allowedSet];
-
-    if (allowedUserIds.length === 0) {
-      return { success: false, message: 'All users opted out' };
-    }
-
-    // Step 2: Create log + deliveries for ALL allowed users atomically.
-    // Token count is unknown at this point; we'll update after FCM.
-    let totalSuccess = 0;
-    let totalFailure = 0;
-    let logId: number | undefined;
-
-    await this.prisma
-      .$transaction(async (tx) => {
-        const log = await tx.notification_logs.create({
-          data: {
-            title: dto.title,
-            body: dto.body,
-            type: 'BROADCAST',
-            target_type: 'all',
-            target_id: null,
-            sent_by: isUuid(sentBy) ? sentBy : null,
-            source: source ?? null,
-            tokens_sent: 0,
-            tokens_failed: 0,
-          },
-        });
-        logId = log.log_id;
-        await tx.notification_deliveries.createMany({
-          data: allowedUserIds.map((uid) => ({
-            log_id: log.log_id,
-            user_id: uid,
-          })),
-          skipDuplicates: true,
-        });
-      })
-      .catch((err: Error) => {
-        this.logger.warn(
-          `broadcastSync: failed to persist log/deliveries: ${err.message}`,
-        );
-      });
-
-    // Step 3: FCM push — best effort, only to users with active tokens.
-    if (this.isFcmConfigured()) {
-      await this.pushToGuardians(
-        allowedUserIds,
-        dto.title,
-        dto.body,
-        dto.data,
-        source,
-        'broadcastSync',
-      );
-    }
-    const tokenRows = await this.prisma.user_fcm_tokens.findMany({
-      where: { user_id: { in: allowedUserIds }, active: true },
-      select: { token: true, kind: true },
-    });
-
-    if (tokenRows.length > 0 && this.isFcmConfigured()) {
-      const batches = chunkArray(tokenRows, FCM_MAX_BATCH_SIZE);
-
-      for (const batch of batches) {
-        const result = await this.sendMulticastDirect(
-          batch,
-          dto.title,
-          dto.body,
-          dto.data,
-        );
-        totalSuccess += result.successCount;
-        totalFailure += result.failureCount;
-      }
-      await this.updateNotificationLogTokenCounts(
-        logId,
-        totalSuccess,
-        totalFailure,
-        'broadcastSync',
-      );
-    } else if (tokenRows.length > 0) {
-      this.logger.debug(
-        `broadcastSync: FCM not configured — deliveries created, push skipped`,
-      );
-    } else {
-      this.logger.debug(
-        `broadcastSync: no active FCM tokens for any allowed user — deliveries created, push skipped`,
-      );
-    }
-
-    return {
-      success: true,
-      successCount: totalSuccess,
-      failureCount: totalFailure,
-      deliveriesCreated: allowedUserIds.length,
-      skippedPush: tokenRows.length === 0 || !this.isFcmConfigured(),
-    };
-  }
-
   private async sendToClubMembersSync(
     clubSectionId: number,
     dto: Omit<BroadcastNotificationDto, 'userId'>,
     sentBy: string,
     source?: string,
+    destination?: NotificationDestinationColumns,
   ) {
     // Step 1: Resolve members — genuine empty set is a hard stop.
     const members = await this.prisma.club_role_assignments.findMany({
@@ -1289,6 +1002,9 @@ export class NotificationsService {
             source: source ?? null,
             tokens_sent: 0,
             tokens_failed: 0,
+            ...(destination
+              ? { ...destination, recipient_count: userIds.length }
+              : {}),
           },
         });
         logId = log.log_id;
@@ -1697,4 +1413,13 @@ export class NotificationsService {
       failureCount: response.failureCount,
     };
   }
+}
+
+function isUniqueViolation(error: unknown): boolean {
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    'code' in error &&
+    (error as { code?: unknown }).code === 'P2002'
+  );
 }

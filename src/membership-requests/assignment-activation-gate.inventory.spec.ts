@@ -901,6 +901,10 @@ const EXPECTED_WRITE_SITES = [
   'year-cut/year-cut.service.ts | YearCutService.activateScheduledPlans | create | ACTIVATES | gated',
   // year end: status 'ended'
   'year-cut/year-cut.service.ts | YearCutService.closeAssignmentsAtOutgoingEnd | updateMany | no-activation | ungated',
+  // year-end closing: pending -> expired, inactive -> ended, designated -> cancelled
+  'year-end/year-end-commit.ts | commitYearClosing | updateMany | no-activation | ungated',
+  'year-end/year-end-commit.ts | commitYearClosing | updateMany | no-activation | ungated',
+  'year-end/year-end-commit.ts | commitYearClosing | updateMany | no-activation | ungated',
 ].sort();
 
 /** Moves an already active membership to another section: gated too. */

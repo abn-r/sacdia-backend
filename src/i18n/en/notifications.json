@@ -15,6 +15,40 @@
       "director_plan_activated_body": "You are the director of section {sectionId} of club {club} for the new ecclesiastical year.",
       "director_plan_activated_outgoing_title": "Director succession completed",
       "director_plan_activated_outgoing_body": "Your term as director of section {sectionId} of club {club} ended with the start of the new ecclesiastical year."
+    },
+    "monthly_reports_reminder": {
+      "capture_reminder_title": "Update the {month} report",
+      "capture_reminder_body": "You have manual data to review before the monthly report closes.",
+      "five_days_left_title": "5 days left for the {month} report",
+      "five_days_left_body": "There is still time to complete or review the report data.",
+      "one_day_left_title": "Last day for the {month} report",
+      "one_day_left_body": "Check that everything is complete before it closes.",
+      "closed_title": "The {month} report is closed",
+      "closed_body": "The capture period closed. The system will prepare the generated report.",
+      "generated_title": "The {month} report is ready",
+      "generated_body": "You can now review the monthly report in Reports.",
+      "closing_five_days_left_title": "5 days left for the {month} report",
+      "closing_five_days_left_body": "It closes with the year on {date}.",
+      "closing_last_day_title": "Today is the last day for the {month} report",
+      "closing_last_day_body": "At 23:59 the {year} year closes and it can no longer be changed.",
+      "closing_delivered_title": "The {year} year is closed",
+      "closing_delivered_body": "The {month} report has been delivered."
+    },
+    "year_end": {
+      "advance_title": "The year {year} closes in {days} days",
+      "advance_body": "It closes on its own on {date} at 23:59. Pending in your field: {items}. Whatever is not resolved is archived at the closing.",
+      "item_enrollments": "{count} enrollments not validated",
+      "item_folders": "{count} folders not evaluated",
+      "item_insurance_proofs": "{count} insurance proofs not reviewed",
+      "item_investitures": "{count} investiture requests not resolved",
+      "missing_next_year_title": "The next ecclesiastical year is missing",
+      "missing_next_year_body": "The year {year} closes on {date} and no year starts on {next}. The closing happens anyway; the next year is activated when you create it in Catalogs.",
+      "insurance_proofs_cancelled_title": "Insurance proofs cancelled by the year closing",
+      "insurance_proofs_cancelled_body": "{count} insurance orders with a proof not reviewed were cancelled when the year {year} closed. The proof is kept: reconcile or refund the payment outside the system.",
+      "succession_cancelled_title": "Director succession cancelled",
+      "succession_cancelled_body": "The director succession planned for the year {year} was cancelled by the year closing: requirements not met.",
+      "closed_title": "The year {year} closed",
+      "closed_body": "The automatic closing finished. See the closing record in Year closing."
     }
   }
 }

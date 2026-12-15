@@ -147,6 +147,10 @@ const makePrismaMock = () => ({
   club_role_assignments: { count: jest.fn() },
   activities: { count: jest.fn() },
   honors: { count: jest.fn() },
+  year_end_closures: {
+    findUnique: jest.fn(),
+    update: jest.fn(),
+  },
   $transaction: jest.fn(),
 });
 
@@ -188,6 +192,7 @@ describe('AdminReferenceService', () => {
       club_types: prismaMock.club_types,
       club_ideals: prismaMock.club_ideals,
       ecclesiastical_years: prismaMock.ecclesiastical_years,
+      year_end_closures: prismaMock.year_end_closures,
       $executeRaw: jest.fn().mockResolvedValue(0),
       honors_categories: prismaMock.honors_categories,
       allergies_translations: { upsert: jest.fn(), deleteMany: jest.fn() },
@@ -1119,8 +1124,8 @@ describe('AdminReferenceService', () => {
     it('rejects an edit that would overlap another period', async () => {
       prismaMock.ecclesiastical_years.findUnique.mockResolvedValue({
         year_id: 9,
-        start_date: new Date('2004-01-01T00:00:00.000Z'),
-        end_date: new Date('2004-12-31T00:00:00.000Z'),
+        start_date: new Date('2090-01-01T00:00:00.000Z'),
+        end_date: new Date('2090-12-31T00:00:00.000Z'),
         active: false,
       });
       prismaMock.ecclesiastical_years.findFirst.mockResolvedValue({
@@ -1130,13 +1135,238 @@ describe('AdminReferenceService', () => {
       await expect(
         service.updateEcclesiasticalYear(
           9,
-          { end_date: '2005-06-01' },
+          { start_date: '2090-07-01', end_date: '2091-06-30' },
           ACTOR_ID,
         ),
-      ).rejects.toBeInstanceOf(AppConflictException);
+      ).rejects.toMatchObject({
+        code: ErrorCode.ADMIN_ECCLESIASTICAL_YEAR_OVERLAP,
+      });
 
       expect(prismaMock.ecclesiastical_years.update).not.toHaveBeenCalled();
       expect(prismaMock.ecclesiastical_years.updateMany).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['starts mid-month', '2090-01-15', '2091-01-14'],
+      ['ends before the last day of a month', '2090-01-01', '2090-12-30'],
+    ])(
+      'rejects a year that %s (ADMIN_ECCLESIASTICAL_YEAR_MONTH_BOUNDS)',
+      async (_label, start, end) => {
+        prismaMock.ecclesiastical_years.findFirst.mockResolvedValue(null);
+
+        await expect(
+          service.createEcclesiasticalYear(
+            { start_date: start, end_date: end },
+            ACTOR_ID,
+          ),
+        ).rejects.toMatchObject({
+          code: ErrorCode.ADMIN_ECCLESIASTICAL_YEAR_MONTH_BOUNDS,
+        });
+        expect(prismaMock.ecclesiastical_years.create).not.toHaveBeenCalled();
+      },
+    );
+
+    it('rejects a year that does not last 12 months (ADMIN_ECCLESIASTICAL_YEAR_LENGTH)', async () => {
+      prismaMock.ecclesiastical_years.findFirst.mockResolvedValue(null);
+
+      await expect(
+        service.createEcclesiasticalYear(
+          { start_date: '2090-10-01', end_date: '2091-06-30' },
+          ACTOR_ID,
+        ),
+      ).rejects.toMatchObject({
+        code: ErrorCode.ADMIN_ECCLESIASTICAL_YEAR_LENGTH,
+      });
+      expect(prismaMock.ecclesiastical_years.create).not.toHaveBeenCalled();
+    });
+
+    it('accepts an October-September year', async () => {
+      prismaMock.ecclesiastical_years.findFirst.mockResolvedValue(null);
+      prismaMock.ecclesiastical_years.create.mockResolvedValue({
+        year_id: 11,
+        active: false,
+      });
+
+      await service.createEcclesiasticalYear(
+        { start_date: '2090-10-01', end_date: '2091-09-30' },
+        ACTOR_ID,
+      );
+
+      expect(prismaMock.ecclesiastical_years.create).toHaveBeenCalled();
+    });
+
+    it('rejects a gap after the previous year (ADMIN_ECCLESIASTICAL_YEAR_GAP)', async () => {
+      prismaMock.ecclesiastical_years.findFirst
+        .mockResolvedValueOnce(null) // overlap
+        .mockResolvedValueOnce({
+          year_id: 8,
+          end_date: new Date('2089-11-30T00:00:00.000Z'),
+        }) // previous
+        .mockResolvedValueOnce(null); // next
+
+      await expect(
+        service.createEcclesiasticalYear(
+          { start_date: '2090-01-01', end_date: '2090-12-31' },
+          ACTOR_ID,
+        ),
+      ).rejects.toMatchObject({
+        code: ErrorCode.ADMIN_ECCLESIASTICAL_YEAR_GAP,
+      });
+      expect(prismaMock.ecclesiastical_years.create).not.toHaveBeenCalled();
+    });
+
+    it('rejects a gap before the next year (ADMIN_ECCLESIASTICAL_YEAR_GAP)', async () => {
+      prismaMock.ecclesiastical_years.findFirst
+        .mockResolvedValueOnce(null) // overlap
+        .mockResolvedValueOnce({
+          year_id: 8,
+          end_date: new Date('2089-12-31T00:00:00.000Z'),
+        }) // previous: contiguous
+        .mockResolvedValueOnce({
+          year_id: 12,
+          start_date: new Date('2091-02-01T00:00:00.000Z'),
+        }); // next
+
+      await expect(
+        service.createEcclesiasticalYear(
+          { start_date: '2090-01-01', end_date: '2090-12-31' },
+          ACTOR_ID,
+        ),
+      ).rejects.toMatchObject({
+        code: ErrorCode.ADMIN_ECCLESIASTICAL_YEAR_GAP,
+      });
+    });
+
+    it('accepts a year contiguous with both neighbours', async () => {
+      prismaMock.ecclesiastical_years.findFirst
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce({
+          year_id: 8,
+          end_date: new Date('2089-12-31T00:00:00.000Z'),
+        })
+        .mockResolvedValueOnce({
+          year_id: 12,
+          start_date: new Date('2091-01-01T00:00:00.000Z'),
+        });
+      prismaMock.ecclesiastical_years.create.mockResolvedValue({
+        year_id: 13,
+        active: false,
+      });
+
+      await service.createEcclesiasticalYear(
+        { start_date: '2090-01-01', end_date: '2090-12-31' },
+        ACTOR_ID,
+      );
+
+      expect(prismaMock.ecclesiastical_years.create).toHaveBeenCalled();
+    });
+
+    it.each(['running', 'completed'])(
+      'locks the dates of a year whose closing is %s (ADMIN_ECCLESIASTICAL_YEAR_CLOSED_LOCKED)',
+      async (status) => {
+        prismaMock.ecclesiastical_years.findUnique.mockResolvedValue({
+          year_id: 9,
+          start_date: new Date('2004-01-01T00:00:00.000Z'),
+          end_date: new Date('2004-12-31T00:00:00.000Z'),
+          active: false,
+        });
+        prismaMock.year_end_closures.findUnique.mockResolvedValue({ status });
+
+        await expect(
+          service.updateEcclesiasticalYear(
+            9,
+            { start_date: '2004-02-01', end_date: '2005-01-31' },
+            ACTOR_ID,
+          ),
+        ).rejects.toMatchObject({
+          code: ErrorCode.ADMIN_ECCLESIASTICAL_YEAR_CLOSED_LOCKED,
+        });
+        expect(prismaMock.year_end_closures.findUnique).toHaveBeenCalledWith({
+          where: { year_id: 9 },
+          select: { status: true },
+        });
+        expect(prismaMock.ecclesiastical_years.update).not.toHaveBeenCalled();
+      },
+    );
+
+    it('keeps the dates editable while the year has no closing, even past its end', async () => {
+      prismaMock.ecclesiastical_years.findUnique.mockResolvedValue({
+        year_id: 9,
+        start_date: new Date('2004-01-01T00:00:00.000Z'),
+        end_date: new Date('2004-12-31T00:00:00.000Z'),
+        active: false,
+      });
+      prismaMock.year_end_closures.findUnique.mockResolvedValue(null);
+      prismaMock.ecclesiastical_years.findFirst.mockResolvedValue(null);
+      prismaMock.ecclesiastical_years.update.mockResolvedValue({ year_id: 9 });
+
+      await service.updateEcclesiasticalYear(
+        9,
+        { start_date: '2004-02-01', end_date: '2005-01-31' },
+        ACTOR_ID,
+      );
+
+      expect(prismaMock.ecclesiastical_years.update).toHaveBeenCalled();
+    });
+
+    it('activates a new year at once when it covers today and the previous year already closed without a successor', async () => {
+      const today = new Date();
+      const start = new Date(
+        Date.UTC(today.getUTCFullYear(), today.getUTCMonth() - 1, 1),
+      );
+      const end = new Date(
+        Date.UTC(start.getUTCFullYear() + 1, start.getUTCMonth(), 0),
+      );
+      const iso = (date: Date) => date.toISOString().slice(0, 10);
+      prismaMock.ecclesiastical_years.findFirst
+        .mockResolvedValueOnce(null) // overlap
+        .mockResolvedValueOnce({
+          year_id: 8,
+          end_date: new Date(start.getTime() - 86_400_000),
+        }) // previous: contiguous
+        .mockResolvedValueOnce(null) // next
+        .mockResolvedValueOnce({ year_id: 8 }); // predecessor of the new year
+      prismaMock.ecclesiastical_years.create.mockResolvedValue({
+        year_id: 14,
+        active: false,
+      });
+      prismaMock.year_end_closures.findUnique.mockResolvedValue({
+        status: 'completed',
+        next_year_id: null,
+      });
+
+      const year = await service.createEcclesiasticalYear(
+        { start_date: iso(start), end_date: iso(end) },
+        ACTOR_ID,
+      );
+
+      expect(year.active).toBe(true);
+      expect(prismaMock.ecclesiastical_years.update).toHaveBeenCalledWith({
+        where: { year_id: 14 },
+        data: expect.objectContaining({ active: true }),
+      });
+      expect(prismaMock.year_end_closures.update).toHaveBeenCalledWith({
+        where: { year_id: 8 },
+        data: expect.objectContaining({ next_year_id: 14 }),
+      });
+    });
+
+    it('a year that already ended can still change only its active flag', async () => {
+      prismaMock.ecclesiastical_years.findUnique.mockResolvedValue({
+        year_id: 9,
+        start_date: new Date('2004-01-01T00:00:00.000Z'),
+        end_date: new Date('2004-12-31T00:00:00.000Z'),
+        active: true,
+      });
+      prismaMock.ecclesiastical_years.findFirst.mockResolvedValue(null);
+      prismaMock.ecclesiastical_years.update.mockResolvedValue({
+        year_id: 9,
+        active: false,
+      });
+
+      await service.updateEcclesiasticalYear(9, { active: false }, ACTOR_ID);
+
+      expect(prismaMock.ecclesiastical_years.update).toHaveBeenCalled();
     });
   });
 });

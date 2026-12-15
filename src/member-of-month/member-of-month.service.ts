@@ -1,5 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import {
+  AppConflictException,
   AppNotFoundException,
   AppForbiddenException,
 } from '../common/errors/app.exception';
@@ -18,6 +19,18 @@ import {
   clubsWhereForActor,
   resolveActorTerritoryScope,
 } from '../common/authorization/actor-territory-scope';
+import { ECCLESIASTICAL_YEAR_TIMEZONE } from '../common/services/ecclesiastical-year.service';
+import { currentMonthInTimeZone } from '../common/clock/previous-month';
+import { loadOperatingSections } from '../reports/operating-sections';
+
+/**
+ * Section leadership for Member of the month: the only club roles that may
+ * trigger the manual evaluation and the ones told about the winners.
+ */
+const SECTION_DIRECTOR_ROLES: string[] = [
+  ClubRole.DIRECTOR,
+  ClubRole.DEPUTY_DIRECTOR,
+];
 
 const COORDINATOR_ROLES = new Set([
   GlobalRole.COORDINATOR,
@@ -28,6 +41,14 @@ const COORDINATOR_ROLES = new Set([
 export interface MemberResult {
   user_id: string;
   total_points: number;
+}
+
+export type MemberOfMonthEvaluationSource = 'auto' | 'manual' | 'year_end';
+
+export interface RunEvaluationOptions {
+  source: MemberOfMonthEvaluationSource;
+  /** The person who asked for it (manual evaluations); null for the system. */
+  evaluatedBy?: string | null;
 }
 
 @Injectable()
@@ -50,9 +71,10 @@ export class MemberOfMonthService {
   async getCurrentMemberOfMonth(clubId: number, sectionId: number) {
     await this.validateClubSection(clubId, sectionId);
 
-    const now = new Date();
-    const month = now.getMonth() + 1;
-    const year = now.getFullYear();
+    const { month, year } = currentMonthInTimeZone(
+      new Date(),
+      ECCLESIASTICAL_YEAR_TIMEZONE,
+    );
 
     const entries = await this.prisma.member_of_month.findMany({
       where: { club_section_id: sectionId, month, year },
@@ -367,7 +389,65 @@ export class MemberOfMonthService {
     await this.validateClubSection(clubId, sectionId);
     // C6: Only directors of the section may trigger evaluation
     await this.assertIsDirector(requestingUserId, sectionId);
-    return this.runEvaluation(sectionId, month, year);
+    // Same universe as the automatic evaluation (`findSectionsToEvaluate`):
+    // a section that does not operate the month gets no evaluation row.
+    const operating = await loadOperatingSections(
+      this.prisma,
+      [sectionId],
+      [{ year, month }],
+    );
+    if (!operating.get(`${year}-${month}`)?.has(sectionId)) {
+      throw new AppConflictException(ErrorCode.MOM_SECTION_NOT_OPERATING);
+    }
+    return this.runEvaluation(sectionId, month, year, {
+      source: 'manual',
+      evaluatedBy: requestingUserId,
+    });
+  }
+
+  /**
+   * Sections the automatic evaluation (monthly cron, year-end closing) still
+   * owes a month: they operate it, the universe of the monthly delivery
+   * (`loadOperatingSections`), and have no evaluation row for it yet. A
+   * section that does not operate the month gets neither an evaluation nor a
+   * row.
+   */
+  async findSectionsToEvaluate(
+    year: number,
+    month: number,
+  ): Promise<{ club_section_id: number; club_type_name: string | null }[]> {
+    const [sections, evaluated] = await Promise.all([
+      this.prisma.club_sections.findMany({
+        where: { main_club_id: { not: null }, clubs: { active: true } },
+        select: {
+          club_section_id: true,
+          club_types: { select: { name: true } },
+        },
+        orderBy: { club_section_id: 'asc' },
+      }),
+      this.prisma.member_of_month_evaluations.findMany({
+        where: { year, month },
+        select: { club_section_id: true },
+      }),
+    ]);
+    const done = new Set(evaluated.map((row) => row.club_section_id));
+    const pending = sections.filter(
+      (section) => !done.has(section.club_section_id),
+    );
+    if (pending.length === 0) return [];
+
+    const operating = await loadOperatingSections(
+      this.prisma,
+      pending.map((section) => section.club_section_id),
+      [{ year, month }],
+    );
+    const operatingIds = operating.get(`${year}-${month}`) ?? new Set<number>();
+    return pending
+      .filter((section) => operatingIds.has(section.club_section_id))
+      .map((section) => ({
+        club_section_id: section.club_section_id,
+        club_type_name: section.club_types?.name ?? null,
+      }));
   }
 
   /**
@@ -375,11 +455,14 @@ export class MemberOfMonthService {
    * Idempotent: deletes existing rows for the section/month/year before inserting new ones.
    * A re-run (manual run, retry) keeps `notified` for winners who were already
    * congratulated for that month and only notifies the new ones.
+   * Every run, with or without winners, upserts the section's row in
+   * `member_of_month_evaluations` in the same transaction.
    */
   async runEvaluation(
     sectionId: number,
     month: number,
     year: number,
+    options: RunEvaluationOptions = { source: 'auto' },
   ): Promise<{
     winners: MemberResult[];
     section_id: number;
@@ -437,8 +520,19 @@ export class MemberOfMonthService {
       this.logger.log(
         `No scores found for section ${sectionId}, month ${month}/${year}`,
       );
-      await this.prisma.member_of_month.deleteMany({
-        where: { club_section_id: sectionId, month, year },
+      await this.prisma.$transaction(async (tx) => {
+        await tx.member_of_month.deleteMany({
+          where: { club_section_id: sectionId, month, year },
+        });
+        await this.recordEvaluation(
+          tx,
+          sectionId,
+          year,
+          month,
+          options,
+          0,
+          null,
+        );
       });
       return { winners: [], section_id: sectionId, month, year };
     }
@@ -471,6 +565,16 @@ export class MemberOfMonthService {
           notified: notifiedBefore.has(w.user_id),
         })),
       });
+
+      await this.recordEvaluation(
+        tx,
+        sectionId,
+        year,
+        month,
+        options,
+        winners.length,
+        maxPoints,
+      );
 
       return notifiedBefore;
     });
@@ -518,6 +622,35 @@ export class MemberOfMonthService {
     }
 
     return { winners, section_id: sectionId, month, year };
+  }
+
+  private async recordEvaluation(
+    tx: Prisma.TransactionClient,
+    sectionId: number,
+    year: number,
+    month: number,
+    options: RunEvaluationOptions,
+    winnersCount: number,
+    topPoints: number | null,
+  ): Promise<void> {
+    const data = {
+      evaluated_at: new Date(),
+      source: options.source,
+      evaluated_by: options.evaluatedBy ?? null,
+      winners_count: winnersCount,
+      top_points: topPoints,
+    };
+    await tx.member_of_month_evaluations.upsert({
+      where: {
+        club_section_id_year_month: {
+          club_section_id: sectionId,
+          year,
+          month,
+        },
+      },
+      create: { club_section_id: sectionId, year, month, ...data },
+      update: data,
+    });
   }
 
   // ============================================================
@@ -613,7 +746,7 @@ export class MemberOfMonthService {
             status: 'active',
             roles: {
               role_name: {
-                in: [ClubRole.DIRECTOR, 'sub-director', 'directora'],
+                in: SECTION_DIRECTOR_ROLES,
               },
             },
           },
@@ -697,7 +830,7 @@ export class MemberOfMonthService {
           active: true,
           status: 'active',
           roles: {
-            role_name: { in: [ClubRole.DIRECTOR, 'sub-director', 'directora'] },
+            role_name: { in: SECTION_DIRECTOR_ROLES },
           },
         },
         select: { assignment_id: true },

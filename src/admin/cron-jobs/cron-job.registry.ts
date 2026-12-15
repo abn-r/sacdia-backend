@@ -8,6 +8,7 @@ import { CronAlertService } from '../../common/services/cron-alert.service';
 import { DataExportService } from '../../data-export/data-export.service';
 import { FinancePeriodService } from '../../finances/finance-period.service';
 import { FinanceReminderService } from '../../finances/finance-reminder.service';
+import { InsuranceDeadlineReminderService } from '../../insurance/insurance-deadline-reminder.service';
 import { DependentProfilesPurgeCronService } from '../../guardianships/dependent-profiles-purge-cron.service';
 import { FamilyMajorityReleaseCronService } from '../../guardianships/family-majority-release-cron.service';
 import { FamilyAgeTransitionsCronService } from '../../guardianships/family-age-transitions-cron.service';
@@ -21,6 +22,7 @@ import { MonthlyReportsReminderCronService } from '../../monthly-reports/monthly
 import { FcmTokensService } from '../../notifications/fcm-tokens.service';
 import { QuarterlyReportsCronService } from '../../quarterly-reports/quarterly-reports-cron.service';
 import { YearCutCronService } from '../../year-cut/year-cut-cron.service';
+import { YearEndCronService } from '../../year-end/year-end-cron.service';
 
 /**
  * Allowlist of the scheduled jobs a super-admin may run on demand.
@@ -114,7 +116,8 @@ export const CRON_JOB_DEFINITIONS: readonly CronJobDefinition[] = [
     target: FinancePeriodService,
     method: 'handleMonthlyClosing',
     source: 'finances/finance-period.service.ts#handleMonthlyClosing',
-    description: 'Cierra el periodo financiero del mes anterior en cada club.',
+    description:
+      'Cierra el periodo financiero del mes anterior en cada club (hora del año eclesiástico). El mes de cierre del año lo cierra el cierre de año.',
     queueBacked: true,
   },
   {
@@ -160,6 +163,16 @@ export const CRON_JOB_DEFINITIONS: readonly CronJobDefinition[] = [
       'Inicia el reloj de tutor de adolescentes pendientes, envía recordatorios y pone en pausa los vencidos (nunca los borra).',
   },
   {
+    jobName: 'insurance-deadline-reminder',
+    target: InsuranceDeadlineReminderService,
+    method: 'handleDeadlineReminders',
+    source:
+      'insurance/insurance-deadline-reminder.service.ts#handleDeadlineReminders',
+    description:
+      'Cada hora: a las 10:00 locales del ciclo avisa a la directiva de las secciones con miembros sin seguro (30 y 7 días antes del plazo de compra, el día del plazo y el día siguiente) y, a 7 días, al Campo Local.',
+    queueBacked: true,
+  },
+  {
     jobName: 'investiture-achievement-intent',
     target: InvestitureAchievementIntentReconciler,
     method: 'reconcile',
@@ -183,7 +196,7 @@ export const CRON_JOB_DEFINITIONS: readonly CronJobDefinition[] = [
     source:
       'member-of-month/member-of-month-cron.service.ts#handleAutoEvaluate',
     description:
-      'Evalúa el miembro del mes anterior en todas las secciones activas.',
+      'Evalúa el miembro del mes anterior (días 1 a 3, hora del año eclesiástico) en las secciones que operan ese mes (inscripción activa o cerrada del año, o informe mensual del mes) y aún no tienen evaluación. El mes de cierre del año lo evalúa el cierre de año.',
   },
   {
     jobName: 'membership-requests-expiry',
@@ -237,6 +250,14 @@ export const CRON_JOB_DEFINITIONS: readonly CronJobDefinition[] = [
     source: 'year-cut/year-cut-cron.service.ts#handleYearCut',
     description:
       'Corte del año eclesiástico: termina cargos vencidos y activa los planes de directiva programados.',
+  },
+  {
+    jobName: 'ecclesiastical-year-close',
+    target: YearEndCronService,
+    method: 'handleYearEnd',
+    source: 'year-end/year-end-cron.service.ts#handleYearEnd',
+    description:
+      'Cierre automático del año eclesiástico (00:00 del día siguiente a su fin, hora del año eclesiástico): avisos de 30 y 7 días, cierre por pasos con reintentos y activación del año siguiente.',
   },
 ];
 

@@ -72,6 +72,7 @@ describe('BackgroundJobsProcessor — rankings', () => {
       module.get(DataExportService),
       module.get(CronRunLogger),
       mockProgressSnapshot as never,
+      { runDeadlineReminders: jest.fn() } as never,
     );
 
     Object.defineProperty(processor, 'worker', {

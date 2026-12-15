@@ -45,6 +45,21 @@ export function ecclesiasticalYearName(year: {
   return startYear !== endYear ? `${startYear}-${endYear}` : `${startYear}`;
 }
 
+/**
+ * The month that contains `end_date`: its monthly report is delivered by the
+ * year-end closing (not by the monthly cut), and its Member of the month and
+ * finance period are closed by it too.
+ */
+export function closingMonthOf(year: { end_date: Date }): {
+  year: number;
+  month: number;
+} {
+  return {
+    year: year.end_date.getUTCFullYear(),
+    month: year.end_date.getUTCMonth() + 1,
+  };
+}
+
 export function ecclesiasticalCalendarRevision(
   year: Pick<
     EcclesiasticalYear,
@@ -153,6 +168,32 @@ export class EcclesiasticalYearService {
       );
     }
     return next;
+  }
+
+  /**
+   * The year whose `end_date` falls in `year`/`month` (its closing month), or
+   * null when that month closes no year.
+   */
+  async findYearClosingInMonth(
+    year: number,
+    month: number,
+  ): Promise<EcclesiasticalYear | null> {
+    return this.prisma.ecclesiastical_years.findFirst({
+      where: {
+        end_date: {
+          gte: new Date(Date.UTC(year, month - 1, 1)),
+          lt: new Date(Date.UTC(year, month, 1)),
+        },
+      },
+      orderBy: { end_date: 'asc' },
+      select: {
+        year_id: true,
+        start_date: true,
+        end_date: true,
+        active: true,
+        modified_at: true,
+      },
+    });
   }
 
   /** Drops the memoized current year (call after `ecclesiastical_years` writes). */

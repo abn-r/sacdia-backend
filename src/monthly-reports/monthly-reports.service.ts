@@ -39,8 +39,24 @@ import { ClubRole } from '../common/authorization/roles';
 import { FinanceAggregationService } from '../finances/finance-aggregation.service';
 import { isCoordinatorOnlyForPeriodicReports } from '../common/authorization/periodic-reports-access';
 import { AuditLogsService } from '../audit-logs/audit-logs.service';
+import { I18nService } from 'nestjs-i18n';
+import { calendarDateIn } from '../common/age/age.util';
+import { ecclesiasticalYearName } from '../common/services/ecclesiastical-year.service';
+import {
+  buildMonthlyDeliveryRow,
+  isYearClosed,
+  isClosingMonth,
+  loadMonthlyCutDay,
+  monthlyCutAt,
+  monthlyDueAt,
+  monthlyDueDate,
+  resolveMonthlyState,
+  type MonthlyDeliveredVia,
+} from '../reports/monthly-delivery-state';
+import { TERRITORY_SECTION_SELECT } from '../reports/report-territory-scope';
 import {
   MONTHLY_REPORT_AUDIT_ENTITY,
+  MONTHLY_REPORT_DELIVERED_LATE,
   MONTHLY_REPORT_MANUAL_DATA_CAPTURED,
 } from './monthly-report-audit';
 
@@ -52,18 +68,94 @@ const MONTHLY_REPORT_REMINDER_ROLES = [
   ClubRole.SECRETARY_TREASURER,
 ] as const;
 const MONTHLY_REPORT_REMINDER_TIME_ZONE = 'America/Mexico_City';
+const MONTHLY_REPORT_REMINDER_LANG = 'es';
 
 type MonthlyReportReminderAction =
   | 'capture_reminder'
   | 'five_days_left'
   | 'one_day_left'
   | 'closed'
-  | 'generated';
+  | 'generated'
+  | 'closing_five_days_left'
+  | 'closing_last_day'
+  | 'closing_delivered';
 
-interface MonthlyReportReminderSchedule {
+export interface MonthlyReportReminderSchedule {
   action: MonthlyReportReminderAction;
   month: number;
   year: number;
+  /** Closing-month notices: the year's end_date (E) and its label. */
+  closesOn?: Date;
+  yearLabel?: string;
+}
+
+type ReminderYear = { year_id: number; start_date: Date; end_date: Date };
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * Which monthly-report notice goes out on `date` (civil day in the reports
+ * time zone). Regular months: day 27 of the month, then days 1, 4, 5 and 6 of
+ * the next month. The closing month of an ecclesiastical year (the month that
+ * contains end_date = E) skips those days and gets E - 4 and E instead; the
+ * E + 1 notice is sent by the year-end closing (`sendClosingDeliveredNotice`).
+ */
+export function resolveReminderSchedule(
+  date: Date,
+  years: ReminderYear[],
+): MonthlyReportReminderSchedule | null {
+  const today = calendarDateIn(MONTHLY_REPORT_REMINDER_TIME_ZONE, date);
+  const day = today.getUTCDate();
+  const month = today.getUTCMonth() + 1;
+  const year = today.getUTCFullYear();
+
+  for (const ecclesiasticalYear of years) {
+    const end = ecclesiasticalYear.end_date;
+    const closing = {
+      month: end.getUTCMonth() + 1,
+      year: end.getUTCFullYear(),
+      closesOn: end,
+      yearLabel: ecclesiasticalYearName(ecclesiasticalYear),
+    };
+    if (today.getTime() === end.getTime() - 4 * DAY_MS) {
+      return { action: 'closing_five_days_left', ...closing };
+    }
+    if (today.getTime() === end.getTime()) {
+      return { action: 'closing_last_day', ...closing };
+    }
+  }
+
+  const isClosingMonth = (m: number, y: number) =>
+    years.some(
+      (ecclesiasticalYear) =>
+        ecclesiasticalYear.end_date.getUTCMonth() + 1 === m &&
+        ecclesiasticalYear.end_date.getUTCFullYear() === y,
+    );
+
+  if (day === 27) {
+    return isClosingMonth(month, year)
+      ? null
+      : { action: 'capture_reminder', month, year };
+  }
+
+  if ([1, 4, 5, 6].includes(day)) {
+    const previousMonth = month === 1 ? 12 : month - 1;
+    const previousYear = month === 1 ? year - 1 : year;
+    if (isClosingMonth(previousMonth, previousYear)) return null;
+    const actionByDay: Record<number, MonthlyReportReminderAction> = {
+      1: 'five_days_left',
+      4: 'one_day_left',
+      5: 'closed',
+      6: 'generated',
+    };
+    return {
+      action: actionByDay[day],
+      month: previousMonth,
+      year: previousYear,
+    };
+  }
+
+  return null;
 }
 
 const NON_NULLABLE_MANUAL_DATA_FIELDS: readonly (keyof UpdateManualDataDto)[] =
@@ -151,6 +243,8 @@ export class MonthlyReportsService {
     financeAggregation?: FinanceAggregationService,
     @Optional()
     private readonly auditLogs?: AuditLogsService,
+    @Optional()
+    private readonly i18n?: I18nService,
   ) {
     this.financeAggregation =
       financeAggregation ?? new FinanceAggregationService(prisma);
@@ -655,6 +749,7 @@ export class MonthlyReportsService {
         status: 'submitted',
         submitted_at: new Date(),
         submitted_by: userId,
+        delivered_via: 'user',
       },
     });
     if (submitted.count === 0) {
@@ -677,9 +772,13 @@ export class MonthlyReportsService {
    * earlier and delivered on a later run keeps its real date.
    *
    * Returns false when the report is no longer `generated` (already delivered
-   * or rolled back), so concurrent runs stay idempotent.
+   * or rolled back), so concurrent runs stay idempotent. `via` records who
+   * delivered it: the monthly cut or the year-end closing.
    */
-  async deliverAutomatically(reportId: string): Promise<boolean> {
+  async deliverAutomatically(
+    reportId: string,
+    via: Extract<MonthlyDeliveredVia, 'cut' | 'year_end'> = 'cut',
+  ): Promise<boolean> {
     const report = await this.prisma.monthly_reports.findUnique({
       where: { monthly_report_id: reportId },
       select: { status: true, generated_at: true },
@@ -695,10 +794,299 @@ export class MonthlyReportsService {
         status: 'submitted',
         submitted_at: report.generated_at ?? new Date(),
         submitted_by: null,
+        delivered_via: via,
       },
     });
 
     return delivered.count === 1;
+  }
+
+  // ========================================
+  // SECTION MONTH (panel detail and late delivery)
+  // ========================================
+
+  /**
+   * A section's report for one month, whether it exists or not: its row (same
+   * shape as `GET /reports/delivery/sections`), the section, what the system
+   * registers (the frozen snapshot once generated; without it, a live preview:
+   * "this is what it would contain if generated now") and the club's data.
+   * Read-only. Never returns the enrollment address, coordinates or fees.
+   */
+  async getSectionMonth(
+    sectionId: number,
+    year: number,
+    month: number,
+    now: Date = new Date(),
+  ) {
+    const context = await this.loadSectionMonth(sectionId, year, month, now);
+    const { section, enrollment, report, cutAt, atYearClose } = context;
+
+    const snapshot =
+      report && report.status !== 'draft' && report.snapshot_data
+        ? (report.snapshot_data as unknown as MonthlyReportSnapshotData)
+        : null;
+    const live =
+      !snapshot && enrollment
+        ? ((await this.preview(enrollment.club_enrollment_id, month, year))
+            .auto_calculated as unknown as MonthlyReportSnapshotData)
+        : null;
+    const system = snapshot ?? live;
+
+    const siblings = section.clubs
+      ? await this.prisma.club_sections.findMany({
+          where: {
+            main_club_id: section.clubs.club_id,
+            club_section_id: { not: sectionId },
+            active: true,
+          },
+          select: {
+            club_section_id: true,
+            club_types: { select: { club_type_id: true, name: true } },
+          },
+          orderBy: { club_type_id: 'asc' },
+        })
+      : [];
+
+    const row = buildMonthlyDeliveryRow(
+      context.rowState,
+      cutAt,
+      atYearClose,
+      system
+        ? {
+            member_count: system.member_count ?? null,
+            activities_count: system.activities?.total ?? null,
+          }
+        : undefined,
+    );
+
+    const manual = report?.manual_data;
+    return {
+      row,
+      section: {
+        club: row.club,
+        club_type: row.club_type,
+        local_field: row.local_field,
+        union: row.union,
+        siblings: siblings.map((sibling) => ({
+          club_section_id: sibling.club_section_id,
+          club_type: sibling.club_types,
+        })),
+      },
+      system: system
+        ? {
+            source: snapshot ? ('snapshot' as const) : ('live' as const),
+            member_count: system.member_count ?? null,
+            meeting_days: system.meeting_days ?? null,
+            finances: system.finances ?? null,
+            activities: (system.activities?.list ?? []).map((activity) => ({
+              name: activity.name,
+              type: activity.type,
+              date: activity.date,
+            })),
+            honors: {
+              started: system.honors?.started ?? 0,
+              completed: system.honors?.completed ?? 0,
+              items: (system.honors?.details ?? []).map((honor) => ({
+                honor_name: honor.honor_name,
+                user_name: honor.user_name,
+                validated: honor.validated,
+              })),
+            },
+            directiva: (system.directiva ?? []).map((member) => ({
+              name: member.name,
+              role: member.role,
+            })),
+          }
+        : null,
+      club_data: manual
+        ? Object.fromEntries(
+            MANUAL_DATA_FIELDS.map((field) => [field, manual[field]]),
+          )
+        : null,
+    };
+  }
+
+  /**
+   * "Generate and deliver now" for a late month: creates the draft when it is
+   * missing, generates it and delivers it on the club's behalf with
+   * `submitted_by` = the actor and `delivered_via = 'manual'`. Only territorial
+   * roles inside their territory (never coordinators or club roles); only after
+   * the cut and while the year is open.
+   */
+  async deliverLate(
+    userId: string,
+    sectionId: number,
+    year: number,
+    month: number,
+    now: Date = new Date(),
+  ) {
+    const resolved =
+      await this.authorizationContext.resolveUserAuthorization(userId);
+    const scope = await resolveReportVisibilityScopeForActor(resolved, {}, () =>
+      this.loadCoordinatorSectionIds(userId),
+    );
+    if (scope.access === 'club_section' || scope.access === 'club_sections') {
+      throw new AppForbiddenException(ErrorCode.GUARD_PERMISSION_DENIED);
+    }
+    const inScope = await this.prisma.club_sections.count({
+      where: {
+        AND: [
+          buildReportClubSectionWhere(scope),
+          { club_section_id: sectionId },
+        ],
+      },
+    });
+    if (inScope === 0) {
+      throw new AppForbiddenException(ErrorCode.REPORTS_SCOPE_FORBIDDEN);
+    }
+
+    const context = await this.loadSectionMonth(sectionId, year, month, now);
+    if (context.report?.status === 'submitted') {
+      throw new AppConflictException(
+        ErrorCode.MONTHLY_REPORT_ALREADY_DELIVERED,
+      );
+    }
+    if (context.yearClosed) {
+      throw new AppConflictException(ErrorCode.MONTHLY_REPORT_YEAR_CLOSED);
+    }
+    if (now.getTime() < context.cutAt.getTime()) {
+      throw new AppBadRequestException(ErrorCode.MONTHLY_REPORT_PERIOD_OPEN);
+    }
+    if (!context.enrollment) {
+      throw new AppNotFoundException(
+        ErrorCode.MONTHLY_REPORT_ENROLLMENT_NOT_FOUND,
+      );
+    }
+
+    const draft = await this.getOrCreateDraft(
+      context.enrollment.club_enrollment_id,
+      month,
+      year,
+    );
+    if (draft.status === 'draft') {
+      await this.generate(draft.monthly_report_id, userId);
+    }
+    const delivered = await this.prisma.monthly_reports.updateMany({
+      where: {
+        monthly_report_id: draft.monthly_report_id,
+        status: 'generated',
+      },
+      data: {
+        status: 'submitted',
+        submitted_at: now,
+        submitted_by: userId,
+        delivered_via: 'manual',
+      },
+    });
+    if (delivered.count === 0) {
+      throw new AppConflictException(
+        ErrorCode.MONTHLY_REPORT_ALREADY_DELIVERED,
+      );
+    }
+
+    await this.auditLogs?.recordEvent({
+      entity_type: MONTHLY_REPORT_AUDIT_ENTITY,
+      entity_id: draft.monthly_report_id,
+      action: MONTHLY_REPORT_DELIVERED_LATE,
+      actor_user_id: userId,
+      summary: `Monthly report ${year}-${String(month).padStart(2, '0')} delivered late`,
+    });
+
+    return (await this.getSectionMonth(sectionId, year, month, now)).row;
+  }
+
+  private async loadSectionMonth(
+    sectionId: number,
+    year: number,
+    month: number,
+    now: Date,
+  ) {
+    this.validateMonthYear(month, year);
+    const section = await this.prisma.club_sections.findFirst({
+      where: { club_section_id: sectionId, main_club_id: { not: null } },
+      select: TERRITORY_SECTION_SELECT,
+    });
+    if (!section) {
+      throw new AppNotFoundException(ErrorCode.CLUB_SECTION_NOT_FOUND);
+    }
+
+    const firstDay = new Date(Date.UTC(year, month - 1, 1));
+    const ecclesiasticalYear = await this.prisma.ecclesiastical_years.findFirst(
+      {
+        where: { start_date: { lte: firstDay }, end_date: { gte: firstDay } },
+        orderBy: { start_date: 'desc' },
+        select: {
+          year_id: true,
+          start_date: true,
+          end_date: true,
+          active: true,
+        },
+      },
+    );
+    if (!ecclesiasticalYear) {
+      throw new AppNotFoundException(ErrorCode.ANNUAL_REPORT_YEAR_NOT_FOUND);
+    }
+
+    const enrollments = await this.prisma.club_enrollments.findMany({
+      where: {
+        club_section_id: sectionId,
+        ecclesiastical_year_id: ecclesiasticalYear.year_id,
+      },
+      select: {
+        club_enrollment_id: true,
+        status: true,
+        monthly_reports: {
+          where: { year, month },
+          include: { manual_data: true },
+        },
+      },
+    });
+    // The enrollment with this month's report wins; then an active or closed one.
+    const enrollment =
+      enrollments.find((e) => e.monthly_reports.length > 0) ??
+      enrollments.find((e) => e.status === 'active' || e.status === 'closed') ??
+      enrollments[0] ??
+      null;
+    const report = enrollment?.monthly_reports[0] ?? null;
+
+    const atYearClose = isClosingMonth(year, month, ecclesiasticalYear);
+    const cutAt = monthlyCutAt(
+      year,
+      month,
+      await loadMonthlyCutDay(this.prisma),
+      atYearClose ? ecclesiasticalYear : null,
+    );
+    const yearClosed = isYearClosed(ecclesiasticalYear, now);
+    const reportState = report
+      ? {
+          monthly_report_id: report.monthly_report_id,
+          status: report.status,
+          has_club_data: report.manual_data !== null,
+          submitted_at: report.submitted_at,
+          delivered_via: report.delivered_via,
+        }
+      : null;
+
+    return {
+      section,
+      enrollment,
+      report,
+      cutAt,
+      atYearClose,
+      yearClosed,
+      rowState: {
+        section,
+        enrollment_status: enrollment?.status ?? null,
+        report: reportState,
+        ...resolveMonthlyState({
+          report: reportState,
+          enrollmentStatus: enrollment?.status ?? null,
+          yearClosed,
+          cutAt,
+          now,
+        }),
+      },
+    };
   }
 
   // ========================================
@@ -737,7 +1125,33 @@ export class MonthlyReportsService {
       throw new AppNotFoundException(ErrorCode.MONTHLY_REPORT_NOT_FOUND);
     }
 
-    return serializeMonthlyReport(report);
+    const [cutDay, ecclesiasticalYear] = await Promise.all([
+      loadMonthlyCutDay(this.prisma),
+      this.loadEnrollmentYear(report.club_enrollment.ecclesiastical_year_id),
+    ]);
+    return {
+      ...serializeMonthlyReport(report),
+      due_at: monthlyDueAt(
+        report.year,
+        report.month,
+        cutDay,
+        ecclesiasticalYear,
+      ).toISOString(),
+      due_date: monthlyDueDate(
+        report.year,
+        report.month,
+        cutDay,
+        ecclesiasticalYear,
+      ),
+    };
+  }
+
+  private async loadEnrollmentYear(yearId: number | null | undefined) {
+    if (yearId == null) return null;
+    return this.prisma.ecclesiastical_years.findUnique({
+      where: { year_id: yearId },
+      select: { end_date: true },
+    });
   }
 
   // ========================================
@@ -834,7 +1248,11 @@ export class MonthlyReportsService {
    * Lists all reports for a given enrollment, with optional status filter.
    */
   async listReports(enrollmentId: string, status?: string) {
-    await this.validateEnrollmentExists(enrollmentId);
+    const enrollment = await this.validateEnrollmentExists(enrollmentId);
+    const [cutDay, ecclesiasticalYear] = await Promise.all([
+      loadMonthlyCutDay(this.prisma),
+      this.loadEnrollmentYear(enrollment.ecclesiastical_year_id),
+    ]);
 
     const rows = await this.prisma.monthly_reports.findMany({
       where: {
@@ -854,7 +1272,16 @@ export class MonthlyReportsService {
       orderBy: [{ year: 'desc' }, { month: 'desc' }],
     });
 
-    return rows.map(serializeMonthlyReport);
+    return rows.map((row) => ({
+      ...serializeMonthlyReport(row),
+      due_at: monthlyDueAt(
+        row.year,
+        row.month,
+        cutDay,
+        ecclesiasticalYear,
+      ).toISOString(),
+      due_date: monthlyDueDate(row.year, row.month, cutDay, ecclesiasticalYear),
+    }));
   }
 
   // ========================================
@@ -951,6 +1378,7 @@ export class MonthlyReportsService {
               paternal_last_name: true,
             },
           },
+          manual_data: { select: { manual_data_id: true } },
         },
       }),
     ]);
@@ -967,6 +1395,8 @@ export class MonthlyReportsService {
       return {
         monthly_report_id: r.monthly_report_id,
         club_enrollment_id: r.club_enrollment_id,
+        club_section_id: section.club_section_id,
+        ecclesiastical_year_id: r.club_enrollment.ecclesiastical_year_id,
         month: r.month,
         year: r.year,
         status: r.status,
@@ -981,6 +1411,9 @@ export class MonthlyReportsService {
         local_field_id: section.clubs?.local_field_id ?? null,
         submitter_name: submitterName,
         member_count: memberCount,
+        // Without the manual-data row the club captured nothing (H11).
+        has_club_data: r.manual_data !== null,
+        delivered_via: r.delivered_via,
       };
     });
 
@@ -1128,9 +1561,18 @@ export class MonthlyReportsService {
           1,
         ),
       );
+      // The closing month of the year is generated and delivered by the
+      // year-end closing at E + 1, never by the monthly cut.
+      const lastCutMonth = new Date(
+        Date.UTC(
+          enrollmentEndMonth.getUTCFullYear(),
+          enrollmentEndMonth.getUTCMonth() - 1,
+          1,
+        ),
+      );
       const lastReportableMonth =
-        enrollmentEndMonth.getTime() < previousMonth.getTime()
-          ? enrollmentEndMonth
+        lastCutMonth.getTime() < previousMonth.getTime()
+          ? lastCutMonth
           : previousMonth;
 
       for (
@@ -1323,7 +1765,11 @@ export class MonthlyReportsService {
       return { itemsProcessed: 0 };
     }
 
-    const schedule = this.resolveReminderSchedule(forceDate ?? new Date());
+    const now = forceDate ?? new Date();
+    const schedule = resolveReminderSchedule(
+      now,
+      await this.loadReminderYears(now),
+    );
     if (!schedule) {
       return { itemsProcessed: 0 };
     }
@@ -1354,27 +1800,7 @@ export class MonthlyReportsService {
         continue;
       }
 
-      const message = this.buildReminderMessage(schedule);
-      const clubName = enrollment.club_section?.clubs?.name ?? '';
-      const clubType = enrollment.club_section?.club_types?.name ?? '';
-
-      await this.notificationsService.sendToSectionRole(
-        clubSectionId,
-        [...MONTHLY_REPORT_REMINDER_ROLES],
-        message.title,
-        message.body,
-        {
-          type: 'monthly_report_reminder',
-          action: schedule.action,
-          reportMonth: String(schedule.month),
-          reportYear: String(schedule.year),
-          route: '/home/reports',
-          enrollmentId: enrollment.club_enrollment_id,
-          clubName,
-          clubType,
-        },
-        MONTHLY_REPORT_REMINDER_SOURCE,
-      );
+      await this.sendReminder(enrollment, schedule);
 
       itemsProcessed++;
     }
@@ -1462,111 +1888,156 @@ export class MonthlyReportsService {
     return report?.status === 'generated' || report?.status === 'submitted';
   }
 
-  private resolveReminderSchedule(
-    date: Date,
-  ): MonthlyReportReminderSchedule | null {
-    const { day, month, year } = this.getDatePartsInReportsTimeZone(date);
-
-    if (day === 27) {
-      return { action: 'capture_reminder', month, year };
-    }
-
-    if ([1, 4, 5, 6].includes(day)) {
-      const previousMonth = month === 1 ? 12 : month - 1;
-      const previousYear = month === 1 ? year - 1 : year;
-      const actionByDay: Record<number, MonthlyReportReminderAction> = {
-        1: 'five_days_left',
-        4: 'one_day_left',
-        5: 'closed',
-        6: 'generated',
-      };
-
-      return {
-        action: actionByDay[day],
-        month: previousMonth,
-        year: previousYear,
-      };
-    }
-
-    return null;
+  /** Years whose end_date is close enough to `now` to change today's notice. */
+  private async loadReminderYears(now: Date): Promise<ReminderYear[]> {
+    const today = calendarDateIn(MONTHLY_REPORT_REMINDER_TIME_ZONE, now);
+    return this.prisma.ecclesiastical_years.findMany({
+      where: {
+        end_date: {
+          gte: new Date(today.getTime() - 40 * DAY_MS),
+          lte: new Date(today.getTime() + 40 * DAY_MS),
+        },
+      },
+      select: { year_id: true, start_date: true, end_date: true },
+    });
   }
 
-  private getDatePartsInReportsTimeZone(date: Date): {
-    day: number;
-    month: number;
-    year: number;
-  } {
-    const parts = new Intl.DateTimeFormat('en-US', {
-      timeZone: MONTHLY_REPORT_REMINDER_TIME_ZONE,
-      day: 'numeric',
-      month: 'numeric',
-      year: 'numeric',
-    }).formatToParts(date);
-
-    const getPart = (type: 'day' | 'month' | 'year') => {
-      const value = parts.find((part) => part.type === type)?.value;
-      return value ? parseInt(value, 10) : NaN;
+  /**
+   * E + 1 notice of the closing month: "The year {year} closed. The {month}
+   * report was delivered." Sent to the board of every section whose
+   * closing-month report was delivered (an enrollment never validated is not
+   * told so). Called by the year-end closing once the year is closed; no cron
+   * calls it.
+   */
+  async sendClosingDeliveredNotice(
+    yearId: number,
+  ): Promise<{ itemsProcessed: number }> {
+    if (!this.notificationsService) {
+      return { itemsProcessed: 0 };
+    }
+    const year = await this.prisma.ecclesiastical_years.findUnique({
+      where: { year_id: yearId },
+      select: { year_id: true, start_date: true, end_date: true },
+    });
+    if (!year) {
+      throw new AppNotFoundException(
+        ErrorCode.YEAR_END_ECCLESIASTICAL_YEAR_NOT_FOUND,
+      );
+    }
+    const schedule: MonthlyReportReminderSchedule = {
+      action: 'closing_delivered',
+      month: year.end_date.getUTCMonth() + 1,
+      year: year.end_date.getUTCFullYear(),
+      closesOn: year.end_date,
+      yearLabel: ecclesiasticalYearName(year),
     };
+    const enrollments = await this.prisma.club_enrollments.findMany({
+      where: {
+        ecclesiastical_year_id: yearId,
+        status: { in: ['active', 'closed'] },
+        monthly_reports: {
+          some: {
+            month: schedule.month,
+            year: schedule.year,
+            status: 'submitted',
+          },
+        },
+      },
+      select: {
+        club_enrollment_id: true,
+        club_section: {
+          select: {
+            club_section_id: true,
+            clubs: { select: { name: true } },
+            club_types: { select: { name: true } },
+          },
+        },
+      },
+    });
 
-    return {
-      day: getPart('day'),
-      month: getPart('month'),
-      year: getPart('year'),
-    };
+    let itemsProcessed = 0;
+    for (const enrollment of enrollments) {
+      if (!enrollment.club_section?.club_section_id) continue;
+      await this.sendReminder(enrollment, schedule);
+      itemsProcessed++;
+    }
+    return { itemsProcessed };
   }
 
+  private async sendReminder(
+    enrollment: {
+      club_enrollment_id: string;
+      club_section: {
+        club_section_id: number;
+        clubs: { name: string } | null;
+        club_types: { name: string } | null;
+      } | null;
+    },
+    schedule: MonthlyReportReminderSchedule,
+  ): Promise<void> {
+    const section = enrollment.club_section;
+    if (!section || !this.notificationsService) return;
+    const message = this.buildReminderMessage(schedule);
+    await this.notificationsService.sendToSectionRole(
+      section.club_section_id,
+      [...MONTHLY_REPORT_REMINDER_ROLES],
+      message.title,
+      message.body,
+      {
+        type: 'monthly_report_reminder',
+        action: schedule.action,
+        reportMonth: String(schedule.month),
+        reportYear: String(schedule.year),
+        route: '/home/reports',
+        enrollmentId: enrollment.club_enrollment_id,
+        clubName: section.clubs?.name ?? '',
+        clubType: section.club_types?.name ?? '',
+      },
+      MONTHLY_REPORT_REMINDER_SOURCE,
+    );
+  }
+
+  /**
+   * Texts from `notifications.monthly_reports_reminder.*`, always in Spanish:
+   * the server does not know each recipient's language.
+   */
   private buildReminderMessage(schedule: MonthlyReportReminderSchedule): {
     title: string;
     body: string;
   } {
-    const monthName = this.getSpanishMonthName(schedule.month);
-
-    switch (schedule.action) {
-      case 'capture_reminder':
-        return {
-          title: `Actualiza el informe de ${monthName}`,
-          body: 'Tienen datos manuales por revisar antes del cierre del informe mensual.',
-        };
-      case 'five_days_left':
-        return {
-          title: `Quedan 5 días para el informe de ${monthName}`,
-          body: 'Todavía hay tiempo para completar o revisar los datos del informe.',
-        };
-      case 'one_day_left':
-        return {
-          title: `Último día para el informe de ${monthName}`,
-          body: 'Revisen que todo esté completo antes del cierre.',
-        };
-      case 'closed':
-        return {
-          title: `El informe de ${monthName} ya cerró`,
-          body: 'El periodo de captura cerró. El sistema preparará el reporte generado.',
-        };
-      case 'generated':
-        return {
-          title: `El informe de ${monthName} ya está listo`,
-          body: 'Ya pueden revisar el informe mensual en Reportes.',
-        };
-    }
+    const lang = MONTHLY_REPORT_REMINDER_LANG;
+    const args = {
+      month: this.translate(
+        `monthly_reports.month_names.${schedule.month}`,
+        lang,
+      ).toLowerCase(),
+      year: schedule.yearLabel ?? String(schedule.year),
+      date: schedule.closesOn
+        ? new Intl.DateTimeFormat(lang, {
+            day: 'numeric',
+            month: 'long',
+            timeZone: 'UTC',
+          }).format(schedule.closesOn)
+        : '',
+    };
+    const key = `notifications.notifications.monthly_reports_reminder.${schedule.action}`;
+    return {
+      title: this.translate(`${key}_title`, lang, args),
+      body: this.translate(`${key}_body`, lang, args),
+    };
   }
 
-  private getSpanishMonthName(month: number): string {
-    const months = [
-      'enero',
-      'febrero',
-      'marzo',
-      'abril',
-      'mayo',
-      'junio',
-      'julio',
-      'agosto',
-      'septiembre',
-      'octubre',
-      'noviembre',
-      'diciembre',
-    ];
-
-    return months[month - 1] ?? String(month);
+  private translate(
+    key: string,
+    lang: string,
+    args?: Record<string, string>,
+  ): string {
+    if (!this.i18n) {
+      throw new AppInternalServerErrorException(
+        ErrorCode.INTERNAL_SERVER_ERROR,
+      );
+    }
+    return String(this.i18n.translate(key, { lang, args }));
   }
 
   /**

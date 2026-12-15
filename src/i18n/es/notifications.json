@@ -15,6 +15,40 @@
       "director_plan_activated_body": "Eres el director de la sección {sectionId} del club {club} para el nuevo año eclesiástico.",
       "director_plan_activated_outgoing_title": "Sucesión de director completada",
       "director_plan_activated_outgoing_body": "Tu periodo como director de la sección {sectionId} del club {club} terminó con el inicio del nuevo año eclesiástico."
+    },
+    "monthly_reports_reminder": {
+      "capture_reminder_title": "Actualiza el informe de {month}",
+      "capture_reminder_body": "Tienen datos manuales por revisar antes del cierre del informe mensual.",
+      "five_days_left_title": "Quedan 5 días para el informe de {month}",
+      "five_days_left_body": "Todavía hay tiempo para completar o revisar los datos del informe.",
+      "one_day_left_title": "Último día para el informe de {month}",
+      "one_day_left_body": "Revisen que todo esté completo antes del cierre.",
+      "closed_title": "El informe de {month} ya cerró",
+      "closed_body": "El periodo de captura cerró. El sistema preparará el reporte generado.",
+      "generated_title": "El informe de {month} ya está listo",
+      "generated_body": "Ya pueden revisar el informe mensual en Reportes.",
+      "closing_five_days_left_title": "Quedan 5 días para el informe de {month}",
+      "closing_five_days_left_body": "Cierra con el año el {date}.",
+      "closing_last_day_title": "Hoy es el último día para el informe de {month}",
+      "closing_last_day_body": "A las 23:59 cierra el año {year} y ya no se podrá modificar.",
+      "closing_delivered_title": "El año {year} cerró",
+      "closing_delivered_body": "El informe de {month} ya se entregó."
+    },
+    "year_end": {
+      "advance_title": "El año {year} cierra en {days} días",
+      "advance_body": "Se cierra solo el {date} a las 23:59. Pendiente en tu campo: {items}. Lo que no se resuelva se archiva al cerrar.",
+      "item_enrollments": "{count} inscripciones sin validar",
+      "item_folders": "{count} carpetas sin evaluar",
+      "item_insurance_proofs": "{count} comprobantes de seguro sin revisar",
+      "item_investitures": "{count} solicitudes de investidura sin resolver",
+      "missing_next_year_title": "Falta el año eclesiástico siguiente",
+      "missing_next_year_body": "El año {year} cierra el {date} y no existe un año que empiece el {next}. El cierre ocurre igual; el año siguiente se activa cuando lo crees en Catálogos.",
+      "insurance_proofs_cancelled_title": "Comprobantes de seguro cancelados por cierre de año",
+      "insurance_proofs_cancelled_body": "{count} órdenes de seguro con comprobante sin revisar se cancelaron al cerrar el año {year}. El comprobante se conserva: concilia o devuelve el pago fuera del sistema.",
+      "succession_cancelled_title": "Sucesión de director cancelada",
+      "succession_cancelled_body": "La sucesión de director prevista para el año {year} se canceló por cierre de año: no cumplió requisitos.",
+      "closed_title": "El año {year} cerró",
+      "closed_body": "El cierre automático terminó. Consulta el registro del cierre en Cierre de año."
     }
   }
 }

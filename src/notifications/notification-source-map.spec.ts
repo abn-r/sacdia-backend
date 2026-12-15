@@ -73,6 +73,13 @@ describe('notification-source-map', () => {
         'camporees:late_payment',
         // reminders — monthly reports
         'monthly_reports:reminder',
+        // reminders — finances and insurance deadlines
+        'finances:reminder',
+        'insurance:deadline_reminder:d30',
+        'insurance:deadline_reminder:d7',
+        'insurance:deadline_reminder:d0',
+        'insurance:deadline_reminder:after',
+        'insurance:deadline_summary',
         // system alerts
         'system_alert:cron_failure',
       ];
@@ -116,6 +123,12 @@ describe('notification-source-map', () => {
       ['camporees:late_enrollment', 'reminders'],
       ['camporees:late_payment', 'reminders'],
       ['monthly_reports:reminder', 'reminders'],
+      ['finances:reminder', 'reminders'],
+      ['insurance:deadline_reminder:d30', 'reminders'],
+      ['insurance:deadline_reminder:d7', 'reminders'],
+      ['insurance:deadline_reminder:d0', 'reminders'],
+      ['insurance:deadline_reminder:after', 'reminders'],
+      ['insurance:deadline_summary', 'reminders'],
       ['system_alert:cron_failure', 'reminders'],
     ])('"%s" → "%s"', (source, expectedCategory) => {
       expect(getCategoryForSource(source)).toBe(expectedCategory);

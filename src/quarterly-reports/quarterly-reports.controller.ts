@@ -124,7 +124,7 @@ export class QuarterlyReportsController {
     );
     const data = await this.quarterlyReportsService.generateOnDemand(
       dto.club_section_id,
-      dto.year,
+      dto.ecclesiastical_year_id,
       dto.quarter,
     );
     return { status: 'success', data };
@@ -154,7 +154,10 @@ export class QuarterlyReportsController {
       req.user.sub,
       id,
     );
-    const data = await this.quarterlyReportsService.regenerate(id);
+    const data = await this.quarterlyReportsService.regenerate(
+      id,
+      req.user.sub,
+    );
     return { status: 'success', data };
   }
 
@@ -181,8 +184,10 @@ export class QuarterlyReportsController {
       req.user.sub,
       id,
     );
-    await this.quarterlyReportsService.refreshDraft(id);
-    const buffer = await this.quarterlyReportsPdfService.generatePdf(id);
+    const buffer = await this.quarterlyReportsPdfService.generatePdf(
+      id,
+      await this.quarterlyReportsService.computedDataForPdf(id),
+    );
     const filename =
       await this.quarterlyReportsPdfService.resolveDownloadFilename(id);
     res.set({
@@ -209,7 +214,12 @@ export class QuarterlyReportsController {
       'Listar informes trimestrales de un club (usuario): una fila por sección. Un rol de club ve solo las secciones donde tiene asignación vigente',
   })
   @ApiParam({ name: 'clubId', type: 'integer' })
-  @ApiQuery({ name: 'year', required: false, type: Number })
+  @ApiQuery({
+    name: 'ecclesiasticalYearId',
+    required: false,
+    type: Number,
+    description: 'Solo los trimestres de este año eclesiástico',
+  })
   @ApiQuery({ name: 'sectionId', required: false, type: Number })
   @ApiResponse({
     status: 200,
@@ -218,7 +228,8 @@ export class QuarterlyReportsController {
   async listForClub(
     @Param('clubId', ParseIntPipe) clubId: number,
     @Req() req: any,
-    @Query('year', new ParseIntPipe({ optional: true })) year?: number,
+    @Query('ecclesiasticalYearId', new ParseIntPipe({ optional: true }))
+    ecclesiasticalYearId?: number,
     @Query('sectionId', new ParseIntPipe({ optional: true }))
     sectionId?: number,
   ) {
@@ -228,7 +239,7 @@ export class QuarterlyReportsController {
         { pastorDistrictGrant: req.pastorDistrictGrant === true },
       );
     const data = await this.quarterlyReportsService.listForClub(clubId, {
-      year,
+      ecclesiasticalYearId,
       sectionId,
       sectionLimit,
     });
@@ -309,8 +320,10 @@ export class QuarterlyReportsController {
       id,
       sectionLimit,
     );
-    await this.quarterlyReportsService.refreshDraft(id);
-    const buffer = await this.quarterlyReportsPdfService.generatePdf(id);
+    const buffer = await this.quarterlyReportsPdfService.generatePdf(
+      id,
+      await this.quarterlyReportsService.computedDataForPdf(id),
+    );
     const filename =
       await this.quarterlyReportsPdfService.resolveDownloadFilename(id);
     res.set({

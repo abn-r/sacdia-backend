@@ -3,9 +3,10 @@ import 'dotenv/config';
 import type { AnnualReportsService } from '../src/annual-reports/annual-reports.service';
 import type { QuarterlyReportsService } from '../src/quarterly-reports/quarterly-reports.service';
 import {
+  ecclesiasticalQuarterOf,
+  ecclesiasticalQuarterPeriod,
   ecclesiasticalYearPeriod,
   isPastGrace,
-  quarterPeriod,
   reportsToday,
 } from '../src/reports/periodic-report-period';
 
@@ -174,7 +175,11 @@ export async function runRegeneration(
 
   const quarterTargets = new Map<
     string,
-    { sectionId: number; year: number; quarter: number }
+    {
+      sectionId: number;
+      year: (typeof years)[number];
+      quarter: number;
+    }
   >();
   const annualTargets = new Map<
     string,
@@ -190,14 +195,19 @@ export async function runRegeneration(
   for (const report of submitted) {
     const sectionId = report.club_enrollment?.club_section_id;
     if (sectionId == null) continue;
-    const quarter = Math.ceil(report.month / 3);
-    quarterTargets.set(`${sectionId}:${report.year}:${quarter}`, {
-      sectionId,
-      year: report.year,
-      quarter,
-    });
     const eccYear = yearsByMonth.get(`${report.year}-${report.month}`);
     if (eccYear) {
+      const quarter = ecclesiasticalQuarterOf(
+        new Date(Date.UTC(report.year, report.month - 1, 1)),
+        eccYear,
+      );
+      if (quarter) {
+        quarterTargets.set(`${sectionId}:${eccYear.year_id}:${quarter}`, {
+          sectionId,
+          year: eccYear,
+          quarter,
+        });
+      }
       annualTargets.set(`${sectionId}:${eccYear.year_id}`, {
         sectionId,
         yearId: eccYear.year_id,
@@ -210,11 +220,17 @@ export async function runRegeneration(
     a.sectionId - b.sectionId;
 
   for (const target of [...quarterTargets.values()].sort(
-    (a, b) => byOrder(a, b) || a.year - b.year || a.quarter - b.quarter,
+    (a, b) =>
+      byOrder(a, b) ||
+      a.year.start_date.getTime() - b.year.start_date.getTime() ||
+      a.quarter - b.quarter,
   )) {
     result.quarterly.targets += 1;
-    const label = `quarterly section=${target.sectionId} ${target.year} Q${target.quarter}`;
-    const { endDate } = quarterPeriod(target.year, target.quarter);
+    const label = `quarterly section=${target.sectionId} year=${target.year.year_id} Q${target.quarter}`;
+    const { endDate } = ecclesiasticalQuarterPeriod(
+      target.year,
+      target.quarter,
+    );
     const freeze = isPastGrace(endDate, today, dependencies.graceDays);
     if (options.dryRun) {
       logger.info(
@@ -225,7 +241,7 @@ export async function runRegeneration(
     try {
       const report = await dependencies.quarterly.getOrCreateDraft(
         target.sectionId,
-        target.year,
+        target.year.year_id,
         target.quarter,
       );
       result.quarterly.created += 1;

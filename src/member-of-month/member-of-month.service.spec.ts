@@ -1,5 +1,6 @@
 import { MemberOfMonthService } from './member-of-month.service';
 import { ErrorCode } from '../common/errors/error-codes';
+import { operatingTables } from '../reports/operating-sections.testing';
 
 describe('MemberOfMonthService listForAdmin authorization', () => {
   const mockPrisma = {
@@ -323,6 +324,7 @@ describe('MemberOfMonthService runEvaluation re-run', () => {
       deleteMany: jest.fn(),
       createMany: jest.fn(),
     },
+    member_of_month_evaluations: { upsert: jest.fn() },
   };
   const mockPrisma = {
     $queryRaw: jest.fn(),
@@ -405,6 +407,73 @@ describe('MemberOfMonthService runEvaluation re-run', () => {
     expect(sendSpy).toHaveBeenCalledTimes(1);
     expect(sendSpy.mock.calls[0][4]).toEqual(new Set(['u1']));
   });
+
+  it('records the evaluation (auto by default) with the winners count and top points', async () => {
+    tx.member_of_month.findMany.mockResolvedValue([]);
+
+    await build().runEvaluation(5, 3, 2026);
+
+    expect(tx.member_of_month_evaluations.upsert).toHaveBeenCalledWith({
+      where: {
+        club_section_id_year_month: {
+          club_section_id: 5,
+          year: 2026,
+          month: 3,
+        },
+      },
+      create: expect.objectContaining({
+        club_section_id: 5,
+        year: 2026,
+        month: 3,
+        source: 'auto',
+        evaluated_by: null,
+        winners_count: 2,
+        top_points: 10,
+      }),
+      update: expect.objectContaining({ source: 'auto', winners_count: 2 }),
+    });
+  });
+
+  it('records a manual evaluation with the person who asked for it', async () => {
+    tx.member_of_month.findMany.mockResolvedValue([]);
+
+    await build().runEvaluation(5, 3, 2026, {
+      source: 'manual',
+      evaluatedBy: 'director-1',
+    });
+
+    expect(tx.member_of_month_evaluations.upsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        update: expect.objectContaining({
+          source: 'manual',
+          evaluated_by: 'director-1',
+        }),
+      }),
+    );
+  });
+
+  it('records an evaluation with no winners (none) and clears old winners', async () => {
+    mockPrisma.$queryRaw.mockResolvedValue([]);
+
+    const result = await build().runEvaluation(5, 3, 2026, {
+      source: 'year_end',
+    });
+
+    expect(result.winners).toEqual([]);
+    expect(tx.member_of_month.deleteMany).toHaveBeenCalledWith({
+      where: { club_section_id: 5, month: 3, year: 2026 },
+    });
+    expect(tx.member_of_month_evaluations.upsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        create: expect.objectContaining({
+          source: 'year_end',
+          winners_count: 0,
+          top_points: null,
+        }),
+      }),
+    );
+    expect(sendSpy).not.toHaveBeenCalled();
+  });
 });
 
 describe('MemberOfMonthService runEvaluation achievement events', () => {
@@ -414,6 +483,7 @@ describe('MemberOfMonthService runEvaluation achievement events', () => {
       deleteMany: jest.fn(),
       createMany: jest.fn(),
     },
+    member_of_month_evaluations: { upsert: jest.fn() },
   };
   const mockPrisma = {
     $queryRaw: jest.fn(),
@@ -566,9 +636,13 @@ describe('MemberOfMonthService notifications skip already-notified winners', () 
 describe('MemberOfMonthService candidate query', () => {
   it('includes captain/secretary and excludes counselors', async () => {
     const $queryRaw = jest.fn().mockResolvedValue([]);
+    const tx = {
+      member_of_month: { deleteMany: jest.fn() },
+      member_of_month_evaluations: { upsert: jest.fn() },
+    };
     const prisma = {
       $queryRaw,
-      member_of_month: { deleteMany: jest.fn() },
+      $transaction: jest.fn((fn: (t: typeof tx) => unknown) => fn(tx)),
     };
     const service = new MemberOfMonthService(
       prisma as any,
@@ -586,5 +660,175 @@ describe('MemberOfMonthService candidate query', () => {
     expect(sql).toContain('secretary_id');
     expect(sql).toContain('IS DISTINCT FROM u.advisor_id');
     expect(sql).toContain('IS DISTINCT FROM u.substitute_advisor_id');
+  });
+});
+
+describe('MemberOfMonthService evaluateMemberOfMonth universe', () => {
+  const YEAR_2026 = {
+    year_id: 37,
+    start_date: new Date('2026-01-01T00:00:00Z'),
+    end_date: new Date('2026-12-31T00:00:00Z'),
+  };
+
+  const build = (
+    data: Parameters<typeof operatingTables>[0],
+  ): { service: MemberOfMonthService; runSpy: jest.Mock } => {
+    const tables = operatingTables(data);
+    const prisma = {
+      club_sections: {
+        findUnique: jest.fn().mockResolvedValue({ main_club_id: 9 }),
+      },
+      club_role_assignments: {
+        findFirst: jest.fn().mockResolvedValue({ assignment_id: 'a-1' }),
+      },
+      ecclesiastical_years: {
+        findMany: jest.fn().mockResolvedValue([YEAR_2026]),
+      },
+      club_enrollments: tables.club_enrollments,
+      monthly_reports: tables.monthly_reports,
+    };
+    const service = new MemberOfMonthService(
+      prisma as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+    );
+    const runSpy = jest.fn().mockResolvedValue({ winners: [] });
+    (service as any).runEvaluation = runSpy;
+    return { service, runSpy };
+  };
+
+  it('evaluates a section that operates the month (owing enrollment)', async () => {
+    const { service, runSpy } = build({
+      enrollments: [
+        { club_section_id: 5, ecclesiastical_year_id: 37, status: 'active' },
+      ],
+    });
+
+    await service.evaluateMemberOfMonth(9, 5, 3, 2026, 'director-1');
+
+    expect(runSpy).toHaveBeenCalledWith(5, 3, 2026, {
+      source: 'manual',
+      evaluatedBy: 'director-1',
+    });
+  });
+
+  it('evaluates a section with a monthly report of the month whatever its enrollment status', async () => {
+    const { service, runSpy } = build({
+      enrollments: [
+        { club_section_id: 5, ecclesiastical_year_id: 37, status: 'pending' },
+      ],
+      reports: [{ club_section_id: 5, year: 2026, month: 3 }],
+    });
+
+    await service.evaluateMemberOfMonth(9, 5, 3, 2026, 'director-1');
+
+    expect(runSpy).toHaveBeenCalled();
+  });
+
+  it('rejects a section that does not operate the month and writes nothing', async () => {
+    const { service, runSpy } = build({
+      enrollments: [
+        { club_section_id: 5, ecclesiastical_year_id: 37, status: 'pending' },
+      ],
+    });
+
+    await expect(
+      service.evaluateMemberOfMonth(9, 5, 3, 2026, 'director-1'),
+    ).rejects.toMatchObject({
+      response: expect.objectContaining({
+        code: 'MOM_SECTION_NOT_OPERATING',
+      }),
+    });
+    expect(runSpy).not.toHaveBeenCalled();
+  });
+});
+
+describe('MemberOfMonthService section directors', () => {
+  const ROLES = ['director', 'deputy-director'];
+
+  it('lets the director or deputy director trigger the manual evaluation', async () => {
+    const findFirst = jest.fn().mockResolvedValue({ assignment_id: 'a-1' });
+    const service = new MemberOfMonthService(
+      { club_role_assignments: { findFirst } } as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+    );
+
+    await (service as any).assertIsDirector('deputy-1', 5);
+
+    expect(findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          user_id: 'deputy-1',
+          club_section_id: 5,
+          roles: { role_name: { in: ROLES } },
+        }),
+      }),
+    );
+  });
+
+  it('rejects anyone without a director or deputy director assignment', async () => {
+    const service = new MemberOfMonthService(
+      {
+        club_role_assignments: { findFirst: jest.fn().mockResolvedValue(null) },
+      } as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+    );
+
+    await expect(
+      (service as any).assertIsDirector('secretary-1', 5),
+    ).rejects.toMatchObject({ code: ErrorCode.MOM_FORBIDDEN });
+  });
+
+  it('tells the director and the deputy director about the winners', async () => {
+    const findMany = jest.fn().mockResolvedValue([]);
+    const service = new MemberOfMonthService(
+      {
+        club_sections: {
+          findUnique: jest.fn().mockResolvedValue({
+            clubs: { club_id: 3, name: 'Club Sur' },
+            club_types: { name: 'Conquistadores' },
+          }),
+        },
+        club_role_assignments: { findMany },
+        users: { findMany: jest.fn().mockResolvedValue([]) },
+        member_of_month: { updateMany: jest.fn().mockResolvedValue({}) },
+      } as any,
+      { notifySafe: jest.fn().mockResolvedValue(undefined) } as any,
+      {
+        filterClubDataRecipients: jest.fn((ids: string[]) =>
+          Promise.resolve(ids),
+        ),
+      } as any,
+      {} as any,
+      {} as any,
+      {} as any,
+    );
+
+    await (service as any).sendMemberOfMonthNotifications(
+      5,
+      [{ user_id: 'u1', total_points: 10 }],
+      3,
+      2026,
+    );
+
+    expect(findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          club_section_id: 5,
+          roles: { role_name: { in: ROLES } },
+        }),
+      }),
+    );
   });
 });

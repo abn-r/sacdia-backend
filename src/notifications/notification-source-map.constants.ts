@@ -114,6 +114,13 @@ export const NOTIFICATION_SOURCE_MAP: Readonly<
   'monthly_reports:reminder': 'reminders',
   // Month-end nudge to register finance movements (treasury + director)
   'finances:reminder': 'reminders',
+  // Insurance purchase deadline: section leadership (4 moments) and the d7
+  // summary to the Local Field
+  'insurance:deadline_reminder:d30': 'reminders',
+  'insurance:deadline_reminder:d7': 'reminders',
+  'insurance:deadline_reminder:d0': 'reminders',
+  'insurance:deadline_reminder:after': 'reminders',
+  'insurance:deadline_summary': 'reminders',
   'system_alert:cron_failure': 'reminders',
 
   // ---------------------------------------------------------------------------

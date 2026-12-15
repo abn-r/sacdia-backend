@@ -3,6 +3,7 @@ import { ErrorCode } from '../common/errors/error-codes';
 import { createFakeReportStore } from '../reports/fake-report-store.testing';
 import type { PeriodicBaseData } from '../reports/periodic-report-data.service';
 import { aggregateMonthlyData } from '../reports/periodic-monthly-data';
+import { operatingTables } from '../reports/operating-sections.testing';
 
 const utc = (iso: string) => new Date(`${iso}T00:00:00Z`);
 
@@ -139,6 +140,16 @@ function build(opts: { grace?: number; base?: PeriodicBaseData } = {}) {
     keyFields: ['club_section_id', 'ecclesiastical_year_id'],
     compoundName: 'club_section_id_ecclesiastical_year_id',
   });
+  // Sections 7 and 8 are enrolled (active) in every year.
+  const operating = operatingTables({
+    enrollments: [7, 8].flatMap((id) =>
+      YEARS.map((y) => ({
+        club_section_id: id,
+        ecclesiastical_year_id: y.year_id,
+        status: 'active',
+      })),
+    ),
+  });
   const prisma: any = {
     annual_reports: store.delegate,
     clubs: {
@@ -181,11 +192,15 @@ function build(opts: { grace?: number; base?: PeriodicBaseData } = {}) {
       findMany: jest.fn(async ({ where }: any) =>
         YEARS.filter(
           (y) =>
-            y.start_date >= where.start_date.gte &&
-            y.end_date < where.end_date.lt,
+            (!where.start_date.gte || y.start_date >= where.start_date.gte) &&
+            (!where.start_date.lte || y.start_date <= where.start_date.lte) &&
+            (!where.end_date.lt || y.end_date < where.end_date.lt) &&
+            (!where.end_date.gte || y.end_date >= where.end_date.gte),
         ),
       ),
     },
+    club_enrollments: operating.club_enrollments,
+    monthly_reports: operating.monthly_reports,
   };
   const data: any = {
     compute: jest.fn().mockResolvedValue(opts.base ?? baseData()),
@@ -198,11 +213,10 @@ function build(opts: { grace?: number; base?: PeriodicBaseData } = {}) {
       active: true,
       created_at: null,
     })),
-    getReportedMonthKeysBySection: jest.fn().mockResolvedValue(new Map()),
     getFreezeGraceDays: jest.fn().mockResolvedValue(opts.grace ?? 15),
   };
   const service = new AnnualReportsService(prisma, {} as any, undefined, data);
-  return { service, store, prisma, data };
+  return { service, store, prisma, data, operating: operating.tables };
 }
 
 const at = (iso: string) => jest.useFakeTimers({ now: new Date(iso) });
@@ -338,11 +352,32 @@ describe('AnnualReportsService.computeData', () => {
 });
 
 describe('AnnualReportsService lifecycle', () => {
-  it('a draft is recomputed on read, conditionally on still being a draft', async () => {
-    const { service, store } = build();
+  it('getReport never writes, not even for a draft (H9)', async () => {
+    const { service, store, data } = build();
     await service.getOrCreateDraft(7, 3);
 
     await service.getReport(1);
+
+    expect(data.compute).not.toHaveBeenCalled();
+    expect(store.delegate.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('computedDataForPdf computes a never-computed draft in memory, without storing it', async () => {
+    const { service, store } = build();
+    await service.getOrCreateDraft(7, 3);
+
+    const live = await service.computedDataForPdf(1);
+
+    expect(live).toMatchObject({ ecclesiastical_year_id: 3 });
+    expect(store.rows[0].computed_data).toBeNull();
+    expect(store.delegate.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('refreshDraft recomputes a draft, conditionally on still being a draft', async () => {
+    const { service, store } = build();
+    await service.getOrCreateDraft(7, 3);
+
+    await service.refreshDraft(1);
 
     expect(store.delegate.updateMany).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -396,12 +431,14 @@ describe('AnnualReportsService lifecycle', () => {
       computed_data: { old: true },
     });
 
-    await service.regenerate(1);
+    await service.regenerate(1, 'admin-1');
 
     expect(store.rows[0].status).toBe('finalized');
     expect(store.rows[0].computed_data).toMatchObject({
       ecclesiastical_year_id: 2,
     });
+    expect(store.rows[0].recalculated_by).toBe('admin-1');
+    expect(store.rows[0].recalculated_at).toBeInstanceOf(Date);
   });
 
   describe('generateOnDemand', () => {
@@ -450,7 +487,12 @@ describe('AnnualReportsService.freezeDueReports (daily catch-up)', () => {
       .map((r) => `${r.club_section_id}:${r.ecclesiastical_year_id}`)
       .sort();
     expect(frozen).toEqual(['7:2', '8:2']);
-    expect(result).toEqual({ success: 2, skipped: 0, errors: 0 });
+    expect(result).toEqual({
+      success: 2,
+      skipped: 0,
+      errors: 0,
+      refreshed: 0,
+    });
   });
 
   it('does not freeze inside the grace window', async () => {
@@ -507,7 +549,38 @@ describe('AnnualReportsService.freezeDueReports (daily catch-up)', () => {
       new Date('2025-10-20T12:00:00Z'),
     );
 
-    expect(result).toEqual({ success: 1, skipped: 0, errors: 1 });
+    expect(result).toEqual({
+      success: 1,
+      skipped: 0,
+      errors: 1,
+      refreshed: 0,
+    });
+  });
+
+  it('recomputes the drafts of a year still in progress every night', async () => {
+    const { service, store, prisma } = build();
+    await service.getOrCreateDraft(7, 3);
+
+    const result = await service.freezeDueReports(
+      15,
+      new Date('2026-03-01T12:00:00Z'),
+    );
+
+    expect(result.refreshed).toBe(1);
+    expect(store.rows[0].status).toBe('draft');
+    expect(store.rows[0].computed_data).toMatchObject({
+      ecclesiastical_year_id: 3,
+    });
+    expect(prisma.annual_reports.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          status: 'draft',
+          ecclesiastical_year: {
+            end_date: { gte: new Date('2026-02-14T00:00:00Z') },
+          },
+        },
+      }),
+    );
   });
 });
 
@@ -583,9 +656,14 @@ describe('AnnualReportsService one report per section', () => {
   });
 
   describe('which sections owe the annual report (cron)', () => {
+    // Due on 2025-10-20: year 2 (2024-10 .. 2025-09).
     const run = async (
-      section: Record<string, unknown>,
-      reported: Map<number, Set<string>> = new Map(),
+      opts: {
+        section?: Record<string, unknown>;
+        /** Enrollment of year 2; null for none. */
+        status?: string | null;
+        reports?: { year: number; month: number }[];
+      } = {},
     ) => {
       const ctx = build();
       ctx.prisma.club_sections.findMany.mockResolvedValue([
@@ -595,43 +673,54 @@ describe('AnnualReportsService one report per section', () => {
           created_at: utc('2020-01-01'),
           club_types: { name: 'Guías Mayores' },
           clubs: { name: 'A' },
-          ...section,
+          ...opts.section,
         },
       ]);
-      // The real method answers for the period asked: keep only its months.
-      ctx.data.getReportedMonthKeysBySection.mockImplementation(
-        async (period: { months: { year: number; month: number }[] }) =>
-          new Map(
-            [...reported].map(([id, keys]) => [
-              id,
-              new Set(
-                [...keys].filter((key) =>
-                  period.months.some((m) => `${m.year}-${m.month}` === key),
-                ),
-              ),
-            ]),
-          ),
-      );
+      const status = opts.status === undefined ? 'active' : opts.status;
+      if (status !== null) {
+        ctx.operating.enrollments.push({
+          club_section_id: 9,
+          ecclesiastical_year_id: 2,
+          status,
+        });
+      }
+      for (const report of opts.reports ?? []) {
+        ctx.operating.reports.push({ club_section_id: 9, ...report });
+      }
       await ctx.service.freezeDueReports(15, new Date('2025-10-20T12:00:00Z'));
       return ctx.store.rows.map((r) => r.club_section_id);
     };
 
-    it('an active section with applicable months gets its report', async () => {
-      expect(await run({})).toEqual([9]);
+    it('an active enrollment of the year gets its report', async () => {
+      expect(await run()).toEqual([9]);
+    });
+
+    it('a closed enrollment gets it too', async () => {
+      expect(await run({ status: 'closed' })).toEqual([9]);
+    });
+
+    it('a section without an enrollment of the year owes nothing', async () => {
+      expect(await run({ status: null })).toEqual([]);
+    });
+
+    it('a pending enrollment owes the year only with a monthly report in it', async () => {
+      expect(await run({ status: 'pending_validation' })).toEqual([]);
+      expect(
+        await run({
+          status: 'pending_validation',
+          reports: [{ year: 2025, month: 3 }],
+        }),
+      ).toEqual([9]);
     });
 
     it('a section created after the year ended owes nothing', async () => {
-      expect(await run({ created_at: utc('2025-10-05') })).toEqual([]);
+      expect(await run({ section: { created_at: utc('2025-10-05') } })).toEqual(
+        [],
+      );
     });
 
-    it('an inactive section without monthly reports owes nothing', async () => {
-      expect(await run({ active: false })).toEqual([]);
-    });
-
-    it('an inactive section keeps the year where it has monthly reports', async () => {
-      expect(
-        await run({ active: false }, new Map([[9, new Set(['2025-3'])]])),
-      ).toEqual([9]);
+    it('a disabled section with an active enrollment owes like the delivery screen', async () => {
+      expect(await run({ section: { active: false } })).toEqual([9]);
     });
   });
 });

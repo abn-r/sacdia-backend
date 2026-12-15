@@ -6,6 +6,7 @@ import {
   ParseIntPipe,
   Patch,
   Post,
+  Put,
   Delete,
   Query,
   Req,
@@ -41,9 +42,13 @@ import {
 import {
   BackfillCoordinatorAssignmentsDto,
   CONSENT_QUEUE_DEFAULT_LIMIT,
+  CoordinatorCandidatesQueryDto,
   CoordinatorConsentPendingQueryDto,
   CreateCoordinationZoneDto,
   CreateCoordinatorAssignmentDto,
+  EndCoordinatorAssignmentDto,
+  PutZoneDistrictsDto,
+  ReplaceCoordinatorAssignmentDto,
   UpdateCoordinationZoneDto,
   UpdateCoordinatorAssignmentDto,
 } from './dto';
@@ -230,6 +235,118 @@ export class AdminCoordinationController {
     @Body() dto: UpdateCoordinatorAssignmentDto,
   ) {
     const data = await this.coordinationService.updateAssignment(
+      req.user.sub,
+      assignmentId,
+      dto,
+    );
+    return { status: 'success', data };
+  }
+
+  @Put('zones/:zoneId/districts')
+  @ExactGlobalRoles(...COORDINATION_WRITE_ROLES)
+  @ApiOperation({
+    summary: 'Dejar exactamente estos distritos activos en una zona',
+  })
+  @ApiParam({ name: 'zoneId', type: Number })
+  async putZoneDistricts(
+    @Req() req: AuthenticatedRequest,
+    @Param('zoneId', ParseIntPipe) zoneId: number,
+    @Body() dto: PutZoneDistrictsDto,
+  ) {
+    const data = await this.coordinationService.putZoneDistricts(
+      req.user.sub,
+      zoneId,
+      dto,
+    );
+    return { status: 'success', data };
+  }
+
+  @Get('local-fields/:localFieldId/coverage')
+  @AuthorizationResource({
+    type: 'global',
+    bind: [{ kind: 'local_field', source: 'param', field: 'localFieldId' }],
+  })
+  @ApiOperation({
+    summary: 'Cobertura de coordinación de un campo local (pantalla completa)',
+  })
+  @ApiParam({ name: 'localFieldId', type: Number })
+  async getLocalFieldCoverage(
+    @Req() req: AuthenticatedRequest,
+    @Param('localFieldId', ParseIntPipe) localFieldId: number,
+  ) {
+    const data = await this.coordinationService.getLocalFieldCoverage(
+      req.user.sub,
+      localFieldId,
+    );
+    return { status: 'success', data };
+  }
+
+  @Get('coverage')
+  @ApiOperation({
+    summary:
+      'Resumen de cobertura entre los campos locales que el actor alcanza',
+  })
+  async listCoverage(@Req() req: AuthenticatedRequest) {
+    const data = await this.coordinationService.listCoverage(req.user.sub);
+    return { status: 'success', data };
+  }
+
+  @Get('local-fields/:localFieldId/candidates')
+  @AuthorizationResource({
+    type: 'global',
+    bind: [{ kind: 'local_field', source: 'param', field: 'localFieldId' }],
+  })
+  @ApiOperation({
+    summary:
+      'Personas con rol de coordinador que pueden recibir una asignación',
+  })
+  @ApiParam({ name: 'localFieldId', type: Number })
+  @ApiQuery({ name: 'q', required: false, type: String })
+  @ApiQuery({ name: 'all_fields', required: false, type: Boolean })
+  async listCandidates(
+    @Req() req: AuthenticatedRequest,
+    @Param('localFieldId', ParseIntPipe) localFieldId: number,
+    @Query() query: CoordinatorCandidatesQueryDto,
+  ) {
+    const data = await this.coordinationService.listCandidates(
+      req.user.sub,
+      localFieldId,
+      query,
+    );
+    return { status: 'success', data };
+  }
+
+  @Post('assignments/:assignmentId/end')
+  @ExactGlobalRoles(...COORDINATION_WRITE_ROLES)
+  @ApiOperation({
+    summary: 'Terminar (o cancelar si es programada) una asignación',
+  })
+  @ApiParam({ name: 'assignmentId', type: String })
+  async endAssignment(
+    @Req() req: AuthenticatedRequest,
+    @Param('assignmentId', ParseUuidParamPipe) assignmentId: string,
+    @Body() dto: EndCoordinatorAssignmentDto,
+  ) {
+    const data = await this.coordinationService.endAssignment(
+      req.user.sub,
+      assignmentId,
+      dto,
+    );
+    return { status: 'success', data };
+  }
+
+  @Post('assignments/:assignmentId/replace')
+  @ExactGlobalRoles(...COORDINATION_WRITE_ROLES)
+  @ApiOperation({
+    summary: 'Reemplazar a la persona de una asignación (termina y crea)',
+  })
+  @ApiParam({ name: 'assignmentId', type: String })
+  async replaceAssignment(
+    @Req() req: AuthenticatedRequest,
+    @Param('assignmentId', ParseUuidParamPipe) assignmentId: string,
+    @Body() dto: ReplaceCoordinatorAssignmentDto,
+  ) {
+    const data = await this.coordinationService.replaceAssignment(
       req.user.sub,
       assignmentId,
       dto,

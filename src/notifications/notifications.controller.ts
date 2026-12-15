@@ -34,6 +34,7 @@ import {
   IsObject,
   IsBoolean,
   IsIn,
+  MaxLength,
 } from 'class-validator';
 import { FCM_TOKEN_KINDS, type FcmTokenKind } from './fcm-targets';
 import {
@@ -61,27 +62,11 @@ class UpdatePreferenceDto {
   declare enabled: boolean;
 }
 
-class SendNotificationDto {
+/** Club send from the app: only the title is capped (DB VarChar(255)). */
+class ClubNotificationDto {
   @IsString()
   @IsNotEmpty()
-  declare userId: string;
-
-  @IsString()
-  @IsNotEmpty()
-  declare title: string;
-
-  @IsString()
-  @IsNotEmpty()
-  declare body: string;
-
-  @IsObject()
-  @IsOptional()
-  data?: Record<string, string>;
-}
-
-class BroadcastNotificationDto {
-  @IsString()
-  @IsNotEmpty()
+  @MaxLength(255)
   declare title: string;
 
   @IsString()
@@ -123,42 +108,6 @@ export class NotificationsController {
     private preferencesService: NotificationPreferencesService,
   ) {}
 
-  @Post('send')
-  @RequirePermissions('notifications:send')
-  @AuthorizationResource({ type: 'global' })
-  @ApiOperation({ summary: 'Send notification to specific user' })
-  @ApiResponse({ status: 201, description: 'Notification queued' })
-  @ApiResponse({ status: 401, description: 'Missing or invalid JWT' })
-  @ApiResponse({
-    status: 403,
-    description: 'Insufficient permissions — requires notifications:send',
-  })
-  async sendToUser(@Body() dto: SendNotificationDto, @Request() req) {
-    return this.notificationsService.sendToUser(
-      dto,
-      req.user.sub,
-      'admin:manual_send',
-    );
-  }
-
-  @Post('broadcast')
-  @RequirePermissions('notifications:broadcast')
-  @AuthorizationResource({ type: 'global' })
-  @ApiOperation({ summary: 'Send notification to all users' })
-  @ApiResponse({ status: 201, description: 'Broadcast queued' })
-  @ApiResponse({ status: 401, description: 'Missing or invalid JWT' })
-  @ApiResponse({
-    status: 403,
-    description: 'Insufficient permissions — requires notifications:broadcast',
-  })
-  async broadcast(@Body() dto: BroadcastNotificationDto, @Request() req) {
-    return this.notificationsService.broadcast(
-      dto,
-      req.user.sub,
-      'admin:broadcast',
-    );
-  }
-
   @Post('club/:instanceType/:instanceId')
   @RequirePermissions('notifications:club')
   @AuthorizationResource({
@@ -176,7 +125,7 @@ export class NotificationsController {
     @Param('instanceType', new ParseEnumPipe(ClubInstanceType))
     instanceType: ClubInstanceType,
     @Param('instanceId', ParseIntPipe) instanceId: number,
-    @Body() dto: BroadcastNotificationDto,
+    @Body() dto: ClubNotificationDto,
     @Request() req,
   ) {
     return this.notificationsService.sendToClubMembers(
@@ -188,33 +137,13 @@ export class NotificationsController {
     );
   }
 
-  @Get('targets/club')
-  @RequirePermissions('notifications:club')
-  @AuthorizationResource({ type: 'active_assignment' })
-  @ApiOperation({
-    summary: 'Get authorized club notification targets for current actor',
-  })
-  @ApiResponse({
-    status: 200,
-    description:
-      'Returns only club targets authorized by active assignment scope for notifications:club',
-  })
-  @ApiResponse({ status: 401, description: 'Missing or invalid JWT' })
-  @ApiResponse({
-    status: 403,
-    description: 'Insufficient permissions — requires notifications:club',
-  })
-  async getAuthorizedClubTargets(@Request() req) {
-    return this.notificationsService.getAuthorizedClubTargets(req.user.sub);
-  }
-
   @Get('history')
   @ActingScope('self:read')
   @SkipPermissions()
   @ApiResponse({
     status: 200,
     description:
-      "Paginated notification history. Regular users get inbox items { delivery_id, read_at, created_at, log_id, title, body, type, target_type, target_id, source }; `target_id` is the club section id for target_type club_section | section_role (the app uses it to open the right section), the recipient's own user id for target_type user, and null for any other target type.",
+      "Paginated inbox of the caller (every role, admins included). Items { delivery_id, read_at, created_at, log_id, title, body, type, target_type, target_id, source }; `target_id` is the club section id for target_type club_section | section_role (the app uses it to open the right section), the recipient's own user id for target_type user, and null for any other target type.",
     schema: {
       example: {
         data: [
@@ -242,7 +171,7 @@ export class NotificationsController {
   @ApiOperation({
     summary: 'Get paginated notification history',
     description:
-      'Authenticated users see their own inbox. Admins see notification audit logs scoped to their territory/scope; super-admin receives the unfiltered audit trail.',
+      'Every caller sees only their own inbox (notification_deliveries), admins included. The send audit lives under /admin/notifications/sends.',
   })
   async getHistory(
     @Query('page', new DefaultValuePipe(1), ParseIntPipe) page: number,

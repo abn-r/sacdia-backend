@@ -42,7 +42,7 @@ const REVIEW_ROLES = [
 ];
 
 /**
- * Same actor semantics as InsurancePurchasesController.resolveActor, plus the
+ * Resolves the acting user, their global roles and authorization profile, plus the
  * active club section (from authorization.active_assignment) so order creation
  * can derive club/section/LF without trusting client-provided ids.
  */

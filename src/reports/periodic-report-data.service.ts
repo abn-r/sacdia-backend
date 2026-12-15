@@ -92,29 +92,6 @@ export function resolveApplicableMonths(
   });
 }
 
-/**
- * Whether a section gets a quarterly / annual report for a period: it has at
- * least one applicable month in the period AND it is active or has monthly
- * reports (any status) in the period, so a section disabled today keeps the
- * reports of the periods it worked.
- */
-export function sectionOwesPeriodicReport(
-  section: { active: boolean; created_at: Date | null },
-  months: YearMonth[],
-  reportedMonths: ReadonlySet<string>,
-): boolean {
-  if (
-    resolveApplicableMonths(months, reportedMonths, section.created_at)
-      .length === 0
-  ) {
-    return false;
-  }
-  return (
-    section.active ||
-    months.some(({ year, month }) => reportedMonths.has(`${year}-${month}`))
-  );
-}
-
 /** One month of the period; figures are null when the section did not apply yet. */
 export interface PeriodicFinanceMonth {
   year: number;
@@ -304,33 +281,6 @@ export class PeriodicReportDataService {
       select: { year: true, month: true },
     });
     return new Set(reports.map((r) => `${r.year}-${r.month}`));
-  }
-
-  /**
-   * `year-month` keys of the period's months with a monthly report (any
-   * status), per section, for every section at once (crons, compliance and the
-   * regeneration script).
-   */
-  async getReportedMonthKeysBySection(
-    period: ReportPeriod,
-  ): Promise<Map<number, Set<string>>> {
-    const reports = await this.prisma.monthly_reports.findMany({
-      where: { OR: period.months.map(({ year, month }) => ({ year, month })) },
-      select: {
-        year: true,
-        month: true,
-        club_enrollment: { select: { club_section_id: true } },
-      },
-    });
-    const bySection = new Map<number, Set<string>>();
-    for (const report of reports) {
-      const sectionId = report.club_enrollment?.club_section_id;
-      if (sectionId == null) continue;
-      const keys = bySection.get(sectionId) ?? new Set<string>();
-      keys.add(`${report.year}-${report.month}`);
-      bySection.set(sectionId, keys);
-    }
-    return bySection;
   }
 
   private async getHonors(

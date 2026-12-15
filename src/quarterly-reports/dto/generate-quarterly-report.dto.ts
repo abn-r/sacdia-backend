@@ -14,18 +14,18 @@ export class GenerateQuarterlyReportDto {
   club_section_id!: number;
 
   @ApiProperty({
-    description: 'Año calendario del trimestre',
-    example: 2026,
-    minimum: 2020,
-    maximum: 2100,
+    description: 'ID del año eclesiástico del trimestre',
+    example: 1,
+    minimum: 1,
   })
   @IsInt()
-  @Min(2020)
-  @Max(2100)
-  year!: number;
+  @Min(1)
+  @Max(INT4_MAX)
+  ecclesiastical_year_id!: number;
 
   @ApiProperty({
-    description: 'Trimestre (1 a 4)',
+    description:
+      'Trimestre del año eclesiástico (1 a 4): T1 son los 3 meses desde su fecha de inicio',
     example: 3,
     minimum: 1,
     maximum: 4,

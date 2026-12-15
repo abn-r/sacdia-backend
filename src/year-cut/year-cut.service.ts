@@ -25,6 +25,7 @@ import { TemporalContextFactory } from '../common/clock/temporal-context.factory
 import { classifyLocalFieldTimezone } from '../common/validators/iana-timezone.validator';
 import { ECCLESIASTICAL_YEAR_TIMEZONE } from '../common/services/ecclesiastical-year.service';
 import { ClubRole, GlobalRole } from '../common/authorization/roles';
+import { YEAR_END_REASONS } from '../year-end/year-end-closure.types';
 
 const BOARD_ROLE_NAMES = [
   ClubRole.DIRECTOR,
@@ -1108,6 +1109,16 @@ export class YearCutService {
             ecclesiastical_year: {
               end_date: { lt: currentYear.start_date },
             },
+          },
+        ],
+        // A person left not enrolled all year is not carried again: the
+        // year-end closing ended that row.
+        AND: [
+          {
+            OR: [
+              { rejection_reason: null },
+              { rejection_reason: { not: YEAR_END_REASONS.notEnrolled } },
+            ],
           },
         ],
       },

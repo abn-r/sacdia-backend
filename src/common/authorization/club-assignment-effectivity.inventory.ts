@@ -48,8 +48,6 @@ const baseline = {
     'effectiveWhere|T08|3|93f3d967bce4',
   'classes/class-requirement-eligibility.service.ts':
     'effectiveWhere|T08|2|a3be28c9e1b2',
-  'certifications/certifications.service.ts':
-    'effectiveWhere|T09|1|31f8e0c40510',
   'certifications/eligibility/eligibility-rule-handlers.ts':
     'effectiveWhere|T08|2|9841f0b29dc2',
   'clubs/club-role-candidates.queries.ts':
@@ -61,6 +59,8 @@ const baseline = {
     'effectiveWhere|T09|1|38b239a32e23',
   'common/authorization/periodic-report-people.ts':
     'historicalWhere|allowlist|3|9a554caf4e7b',
+  'common/authorization/resource-reach-scope.ts':
+    'effectiveWhere|T09|1|1e32bc26c5d6',
   'common/authorization/reviewer-scope.service.ts':
     'effectiveWhere|T08|1|abb390052cb4',
   'common/authorization/section-board-snapshot.service.ts':
@@ -70,7 +70,9 @@ const baseline = {
   'common/authorization/target-user-scope.ts':
     'effectiveWhere|T08|2|d9bddbedb9d2',
   'common/authorization/member-territory-scope.service.ts':
-    'effectiveWhere|T09|2|977d674fbe2d',
+    'effectiveWhere|T09|2|de3d964e55c0',
+  'common/authorization/notification-audience-scope.ts':
+    'effectiveWhere|T09|6|d2439c28f630',
   'common/guards/club-roles.guard.ts': 'effectiveWhere|T08|1|1c6ca3b5c753',
   'common/authorization/policies/club/investiture-enrollment.policy.ts':
     'effectiveWhere|T08|1|a6d7f2a02d66',
@@ -82,7 +84,7 @@ const baseline = {
     'effectiveWhere|T08|1|756a9b39f554',
   'coordination/actor-section-scope.service.ts':
     'effectiveWhere|T09|1|fcb522b8aa1c',
-  'coordination/coordination.service.ts': 'effectiveWhere|T08|1|9a134e551821',
+  'coordination/coordination.service.ts': 'effectiveWhere|T08|2|4019a2c273a3',
   'dashboard/dashboard.service.ts': 'effectiveWhere|T08|1|51b3665e8f7d',
   'evidence-review/evidence-review.service.ts':
     'effectiveWhere|T09|3|bd0ef8dee119',
@@ -113,7 +115,7 @@ const baseline = {
   'investiture-requests/investiture-presentation-context.ts':
     'historicalWhere|allowlist|2|aaf0b4f4e058',
   'member-of-month/member-of-month.service.ts':
-    'effectiveWhere|T09|2|618beda01bbe',
+    'effectiveWhere|T09|2|1364bd99a9db',
   'membership-requests/membership-request-cancellation.ts':
     'workflowWhere|allowlist|2|fa70b81836f8',
   'membership-requests/membership-requests.service.ts':
@@ -136,7 +138,10 @@ const baseline = {
   'support/support.service.ts': 'effectiveWhere|T09|1|1048e37fdce1',
   'units/units.service.ts': 'effectiveWhere|T08|1|46d392950956',
   'validation/validation.service.ts': 'effectiveWhere|T09|1|0e83c7546cf5',
-  'year-cut/year-cut.service.ts': 'workflowWhere|allowlist|5|6bd1f33a51dc',
+  'year-cut/year-cut.service.ts': 'workflowWhere|allowlist|5|960b40bffab1',
+  'year-end/year-end-commit.ts': 'workflowWhere|allowlist|6|fb3204201c7f',
+  'year-end/year-end-overview.service.ts':
+    'workflowWhere|allowlist|1|4374bfbf89dd',
 } as const;
 
 export const ASSIGNMENT_QUERY_INVENTORY: readonly AssignmentQueryInventoryEntry[] =

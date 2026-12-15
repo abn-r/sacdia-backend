@@ -2,6 +2,7 @@ import 'reflect-metadata';
 import { AnnualReportsController } from '../annual-reports/annual-reports.controller';
 import { QuarterlyReportsController } from '../quarterly-reports/quarterly-reports.controller';
 import { ClubMonthlyReportsController } from '../monthly-reports/club-monthly-reports.controller';
+import { ReportsDeliveryController } from './reports-delivery.controller';
 import { AUTHORIZATION_RESOURCE_KEY } from '../common/decorators/authorization-resource.decorator';
 
 /**
@@ -22,6 +23,7 @@ describe('periodic report routes for the district pastor', () => {
     ['quarterly pdf', QuarterlyReportsController.prototype.downloadPdfUser],
     ['monthly club list', ClubMonthlyReportsController.prototype.listForClub],
     ['monthly club pdf', ClubMonthlyReportsController.prototype.downloadPdf],
+    ['club delivery', ReportsDeliveryController.prototype.getClubDelivery],
   ])('%s admits the pastor of the club district', (_name, handler) => {
     expect(metadata(handler)).toEqual({
       type: 'club',

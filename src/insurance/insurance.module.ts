@@ -6,25 +6,26 @@ import { InsuranceAnnualConfigController } from './insurance-annual-config.contr
 import { InsuranceAnnualConfigService } from './insurance-annual-config.service';
 import { InsuranceConfigService } from './insurance-config.service';
 import { InsuranceConfigScopeResolver } from './insurance-config-scope';
-import { InsuranceEvidenceService } from './insurance-evidence.service';
-import { InsurancePurchasesService } from './insurance-purchases.service';
-import { InsurancePurchasesController } from './insurance-purchases.controller';
+import { InsuranceDeadlineReminderService } from './insurance-deadline-reminder.service';
 import { CoordinationModule } from '../coordination/coordination.module';
+import { NotificationsModule } from '../notifications/notifications.module';
+import { BackgroundJobsQueueModule } from '../background-jobs/background-jobs-queue.module';
 
 @Module({
-  imports: [CoordinationModule, FieldPaymentOrdersModule],
-  controllers: [
-    InsuranceController,
-    InsurancePurchasesController,
-    InsuranceAnnualConfigController,
+  imports: [
+    CoordinationModule,
+    FieldPaymentOrdersModule,
+    NotificationsModule,
+    BackgroundJobsQueueModule,
   ],
+  controllers: [InsuranceController, InsuranceAnnualConfigController],
   providers: [
     InsuranceService,
     InsuranceConfigService,
     InsuranceAnnualConfigService,
     InsuranceConfigScopeResolver,
-    InsuranceEvidenceService,
-    InsurancePurchasesService,
+    InsuranceDeadlineReminderService,
   ],
+  exports: [InsuranceDeadlineReminderService],
 })
 export class InsuranceModule {}

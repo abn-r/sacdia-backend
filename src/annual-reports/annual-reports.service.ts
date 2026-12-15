@@ -22,7 +22,6 @@ import {
 } from '../reports/report-visibility-scope';
 import {
   PeriodicReportDataService,
-  sectionOwesPeriodicReport,
   type PeriodicActivityItem,
   type PeriodicFinanceMonth,
   type PeriodicSectionInfo,
@@ -32,6 +31,7 @@ import {
   withSectionShape,
 } from '../reports/periodic-report-section';
 import { resolveHistoryLowerBound } from '../reports/periodic-report-history';
+import { loadOwedMonths, owesPeriod } from '../reports/operating-sections';
 import type { MonthlyTextEntry } from '../reports/periodic-monthly-data';
 import {
   addDaysUtc,
@@ -385,9 +385,9 @@ export class AnnualReportsService {
    * Support escape hatch (global admins only, enforced by the controller):
    * recomputes the report and keeps its status, finalized included. The write
    * is conditional on the status read, with one retry when it changed
-   * concurrently.
+   * concurrently. Stamps who recalculated it and when.
    */
-  async regenerate(reportId: number) {
+  async regenerate(reportId: number, actorUserId: string) {
     for (let attempt = 0; attempt < 2; attempt += 1) {
       const report = await this.prisma.annual_reports.findUnique({
         where: { annual_report_id: reportId },
@@ -400,11 +400,14 @@ export class AnnualReportsService {
         report.club_section_id,
         report.ecclesiastical_year_id,
       );
+      const now = new Date();
       const result = await this.prisma.annual_reports.updateMany({
         where: { annual_report_id: reportId, status: report.status },
         data: {
           computed_data: computed as unknown as Prisma.InputJsonValue,
-          auto_generated_at: new Date(),
+          auto_generated_at: now,
+          recalculated_at: now,
+          recalculated_by: actorUserId,
         },
       });
       if (result.count > 0) break;
@@ -417,22 +420,29 @@ export class AnnualReportsService {
   // ========================================
 
   /**
-   * Freezes the annual report of every section that owes one (it has an
-   * applicable month in the year and is active or has monthly reports in it)
-   * for every ecclesiastical year whose `end_date` is more than `graceDays`
+   * Freezes the annual report of every section that owes one (it owes one of
+   * the year's months, `loadOwedMonths`) for every ecclesiastical year whose `end_date` is more than `graceDays`
    * days ago and that has no finalized report yet. Years are the ecclesiastical ones (they need not
    * match calendar years); history older than the previous ecclesiastical
-   * year is not regenerated. Idempotent.
+   * year is not regenerated. Every draft of a year still in progress (or
+   * within grace) is recomputed, so reads never have to write. Idempotent.
    */
   async freezeDueReports(
     graceDays: number,
     now: Date = new Date(),
-  ): Promise<{ success: number; skipped: number; errors: number }> {
-    const result = { success: 0, skipped: 0, errors: 0 };
+  ): Promise<{
+    success: number;
+    skipped: number;
+    errors: number;
+    refreshed: number;
+  }> {
+    const result = { success: 0, skipped: 0, errors: 0, refreshed: 0 };
     const today = reportsToday(now);
 
     const lowerBound = await resolveHistoryLowerBound(this.prisma, today);
     if (!lowerBound) return result;
+
+    await this.refreshOpenDrafts(addDaysUtc(today, -graceDays), result);
 
     const years = await this.prisma.ecclesiastical_years.findMany({
       where: {
@@ -444,6 +454,71 @@ export class AnnualReportsService {
     });
     if (years.length === 0) return result;
 
+    await this.freezeYears(years, result);
+    return result;
+  }
+
+  /**
+   * Year-end closing: freezes the year's annual report for every section that
+   * owes it, without waiting for the grace period, and then any other draft
+   * of the year. Idempotent: finalized reports are skipped. Failures carry a
+   * ref (`annual:{sectionId}`) for `freezeSectionYear`.
+   */
+  async freezeYearReports(year: {
+    year_id: number;
+    start_date: Date;
+    end_date: Date;
+  }): Promise<{
+    success: number;
+    skipped: number;
+    errors: number;
+    failures: { ref: string; reason: string }[];
+  }> {
+    const result = {
+      success: 0,
+      skipped: 0,
+      errors: 0,
+      failures: [] as { ref: string; reason: string }[],
+    };
+    await this.freezeYears([year], result);
+    const drafts = await this.prisma.annual_reports.findMany({
+      where: { ecclesiastical_year_id: year.year_id, status: 'draft' },
+      select: { annual_report_id: true, club_section_id: true },
+    });
+    for (const draft of drafts) {
+      try {
+        if (await this.freezeReport(draft.annual_report_id)) {
+          result.success += 1;
+        }
+      } catch (err) {
+        result.errors += 1;
+        result.failures.push({
+          ref: `annual:${draft.club_section_id}`,
+          reason: err instanceof Error ? err.message : String(err),
+        });
+      }
+    }
+    return result;
+  }
+
+  /** Freezes one section's annual report (the year-end closing retries by ref). */
+  async freezeSectionYear(
+    sectionId: number,
+    ecclesiasticalYearId: number,
+  ): Promise<boolean> {
+    const report = await this.getOrCreateDraft(sectionId, ecclesiasticalYearId);
+    return this.freezeReport(report.annual_report_id);
+  }
+
+  private async freezeYears(
+    years: { year_id: number; start_date: Date; end_date: Date }[],
+    result: {
+      success: number;
+      skipped: number;
+      errors: number;
+      failures?: { ref: string; reason: string }[];
+    },
+  ): Promise<void> {
     const sections = await this.prisma.club_sections.findMany({
       where: { main_club_id: { not: null }, clubs: { active: true } },
       select: {
@@ -465,25 +540,26 @@ export class AnnualReportsService {
       finalized.map((r) => `${r.club_section_id}:${r.ecclesiastical_year_id}`),
     );
 
-    for (const year of years) {
-      const period = ecclesiasticalYearPeriod(year);
-      const reportedBySection =
-        await this.data.getReportedMonthKeysBySection(period);
+    const periods = years.map((year) => ({
+      year,
+      period: ecclesiasticalYearPeriod(year),
+    }));
+    const owed = await loadOwedMonths(
+      this.prisma,
+      sections,
+      periods.flatMap(({ period }) => period.months),
+    );
+
+    for (const { year, period } of periods) {
       for (const section of sections) {
         const sectionId = section.club_section_id;
         if (done.has(`${sectionId}:${year.year_id}`)) {
           result.skipped += 1;
           continue;
         }
-        // Nothing to report: no applicable month, or an inactive section
-        // that did not work in the year.
-        if (
-          !sectionOwesPeriodicReport(
-            section,
-            period.months,
-            reportedBySection.get(sectionId) ?? new Set<string>(),
-          )
-        ) {
+        // Same universe as the monthly delivery: the year is owed when the
+        // section owes at least one of its months.
+        if (!owesPeriod(owed.get(sectionId), period.months)) {
           result.skipped += 1;
           continue;
         }
@@ -500,24 +576,78 @@ export class AnnualReportsService {
           }
         } catch (err) {
           result.errors += 1;
+          result.failures?.push({
+            ref: `annual:${sectionId}`,
+            reason: err instanceof Error ? err.message : String(err),
+          });
           this.logger.error(
             `Failed to freeze annual report for section ${sectionId} (year ${year.year_id}): ${err instanceof Error ? err.message : String(err)}`,
           );
         }
       }
     }
-
-    return result;
   }
 
   // ========================================
   // GET SINGLE
   // ========================================
 
-  /** A draft is recomputed first, so the answer is live; a finalized one is the snapshot. */
+  /** Recomputes the drafts of the years that are not due to freeze yet. */
+  private async refreshOpenDrafts(
+    freezeCutoff: Date,
+    result: { errors: number; refreshed: number },
+  ): Promise<void> {
+    const drafts = await this.prisma.annual_reports.findMany({
+      where: {
+        status: 'draft',
+        ecclesiastical_year: { end_date: { gte: freezeCutoff } },
+      },
+      select: { annual_report_id: true },
+    });
+    for (const draft of drafts) {
+      try {
+        await this.refreshDraft(draft.annual_report_id);
+        result.refreshed += 1;
+      } catch (err) {
+        result.errors += 1;
+        this.logger.error(
+          `Failed to refresh annual draft ${draft.annual_report_id}: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    }
+  }
+
+  /**
+   * Read only: a draft answers its last stored computation (the nightly cron
+   * and "generate" recompute it); a finalized one is the snapshot.
+   */
   async getReport(reportId: number) {
-    await this.refreshDraft(reportId);
     return this.loadReport(reportId);
+  }
+
+  /**
+   * Live figures for the PDF of a draft that was never computed, without
+   * storing them. Null when the stored computation can be used.
+   */
+  async computedDataForPdf(
+    reportId: number,
+  ): Promise<AnnualComputedData | null> {
+    const report = await this.prisma.annual_reports.findUnique({
+      where: { annual_report_id: reportId },
+      select: {
+        club_section_id: true,
+        ecclesiastical_year_id: true,
+        status: true,
+        computed_data: true,
+      },
+    });
+    if (!report || report.status !== 'draft' || report.computed_data) {
+      return null;
+    }
+    return this.computeData(
+      report.club_section_id,
+      report.ecclesiastical_year_id,
+    );
   }
 
   private async loadReport(reportId: number) {
@@ -533,6 +663,9 @@ export class AnnualReportsService {
         club_section: { select: REPORT_SECTION_SELECT },
         ecclesiastical_year: true,
         finalized_by_user: {
+          select: { user_id: true, name: true, paternal_last_name: true },
+        },
+        recalculated_by_user: {
           select: { user_id: true, name: true, paternal_last_name: true },
         },
       },
