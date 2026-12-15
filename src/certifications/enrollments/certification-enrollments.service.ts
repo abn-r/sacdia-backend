@@ -787,13 +787,12 @@ export class CertificationEnrollmentsService {
     scope: EnrollmentScope,
   ) {
     const inScope = new Set(scope.local_fields.map((f) => f.local_field_id));
-    const assignments = user.club_role_assignments;
     const picked =
-      assignments.find(
+      user.club_role_assignments.find(
         (a) =>
           a.club_sections?.clubs &&
           inScope.has(a.club_sections.clubs.local_field_id),
-      ) ?? assignments[0];
+      ) ?? user.club_role_assignments[0];
     const club = picked?.club_sections?.clubs ?? null;
     const localField = club?.local_fields ?? user.local_fields ?? null;
     return {
