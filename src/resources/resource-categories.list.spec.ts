@@ -77,7 +77,9 @@ describe('GET /resource-categories includeInactive', () => {
       'resource_categories:update',
     ]);
 
-    await expect(controller.findAll(USER, 'true')).resolves.toEqual({
+    await expect(
+      controller.findAll(USER, { includeInactive: true }),
+    ).resolves.toEqual({
       status: 'success',
       data: [ACTIVE, INACTIVE],
     });
@@ -86,7 +88,9 @@ describe('GET /resource-categories includeInactive', () => {
   it('ignores includeInactive for a reader without update', async () => {
     const { controller } = buildController(['resource_categories:read']);
 
-    await expect(controller.findAll(USER, 'true')).resolves.toEqual({
+    await expect(
+      controller.findAll(USER, { includeInactive: true }),
+    ).resolves.toEqual({
       status: 'success',
       data: [ACTIVE],
     });
@@ -97,12 +101,81 @@ describe('GET /resource-categories includeInactive', () => {
       'resource_categories:update',
     ]);
 
-    await expect(controller.findAll(USER)).resolves.toEqual({
+    await expect(controller.findAll(USER, {})).resolves.toEqual({
       status: 'success',
       data: [ACTIVE],
     });
     expect(
       authorizationContext.resolveUserAuthorization,
     ).not.toHaveBeenCalled();
+  });
+});
+
+describe('GET /resource-categories with_counts', () => {
+  it('adds resource_count (active resources) and skips the cache', async () => {
+    const { controller, prisma, catalogCache } = buildController([
+      'resource_categories:read',
+    ]);
+    prisma.resource_categories.findMany.mockResolvedValueOnce([
+      { ...ACTIVE, _count: { resources: 3 } },
+    ] as never);
+
+    await expect(
+      controller.findAll(USER, { with_counts: true }),
+    ).resolves.toEqual({
+      status: 'success',
+      data: [{ ...ACTIVE, resource_count: 3 }],
+    });
+    expect(catalogCache.getOrSet).not.toHaveBeenCalled();
+    expect(prisma.resource_categories.findMany).toHaveBeenCalledWith({
+      where: { active: true },
+      orderBy: { name: 'asc' },
+      include: {
+        _count: { select: { resources: { where: { active: true } } } },
+      },
+    });
+  });
+});
+
+describe('DELETE /resource-categories/:id', () => {
+  function buildRemove(activeResources: number) {
+    const prisma = {
+      resource_categories: {
+        findUnique: jest.fn().mockResolvedValue(ACTIVE),
+        delete: jest.fn().mockResolvedValue(ACTIVE),
+        update: jest.fn(),
+      },
+      resources: { count: jest.fn().mockResolvedValue(activeResources) },
+    };
+    const catalogCache = { getOrSet: jest.fn(), invalidate: jest.fn() };
+    const service = new ResourceCategoriesService(
+      prisma as never,
+      catalogCache as never,
+    );
+    return { service, prisma, catalogCache };
+  }
+
+  it('refuses a category with active resources (400 RESOURCE_CATEGORY_IN_USE)', async () => {
+    const { service, prisma } = buildRemove(2);
+
+    await expect(service.remove(1)).rejects.toMatchObject({
+      code: 'RESOURCE_CATEGORY_IN_USE',
+    });
+    expect(prisma.resource_categories.delete).not.toHaveBeenCalled();
+  });
+
+  it('hard-deletes a category without active resources', async () => {
+    const { service, prisma, catalogCache } = buildRemove(0);
+
+    await service.remove(1);
+
+    expect(prisma.resources.count).toHaveBeenCalledWith({
+      where: { resource_category_id: 1, active: true },
+    });
+    expect(prisma.resource_categories.delete).toHaveBeenCalledWith({
+      where: { resource_category_id: 1 },
+    });
+    expect(prisma.resource_categories.update).not.toHaveBeenCalled();
+    expect(catalogCache.invalidate).toHaveBeenCalled();
   });
 });

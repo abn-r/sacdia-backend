@@ -2734,7 +2734,8 @@ model users {
   section_progress_submitted           class_section_progress[]              @relation("section_progress_submitted_by")
   section_progress_validated           class_section_progress[]              @relation("section_progress_validated_by")
   honors_validated                     users_honors[]                        @relation("honor_validator")
-  resources                            resources[]
+  resources_uploaded                   resources[]                           @relation("resource_uploader")
+  resources_deleted                    resources[]                           @relation("resource_deleter")
   user_achievements                    user_achievements[]
   achievement_event_log                achievement_event_log[]
   data_export_requests                 data_export_requests[]
@@ -2880,6 +2881,13 @@ model notification_logs {
   tokens_failed   Int      @default(0)
   idempotency_key String?  @unique @db.VarChar(160)
   created_at      DateTime @default(now()) @db.Timestamptz()
+  /// Where a manual (`admin:*`) send went. CHECK constraints
+  /// notification_logs_dest_level_check / _audience_check are not expressible here.
+  dest_level        String? @db.VarChar(20)
+  dest_path         String? @db.VarChar(120)
+  audience          String? @db.VarChar(20)
+  dest_club_type_id Int?
+  recipient_count   Int?
 
   users      users?                    @relation("notification_logs_sender", fields: [sent_by], references: [user_id])
   deliveries notification_deliveries[]
@@ -2888,6 +2896,10 @@ model notification_logs {
   @@index([created_at], map: "idx_notification_logs_created")
   @@index([source], map: "idx_notification_logs_source")
   @@index([target_type, target_id], map: "idx_notification_logs_target")
+  // NOTE: partial indexes idx_notification_logs_manual_created (created_at DESC)
+  // and idx_notification_logs_manual_dest_path (dest_path varchar_pattern_ops),
+  // both WHERE source LIKE 'admin:%', exist in the database (migration
+  // 20261215104000_notifications_v2_history_indexes). Prisma cannot express them.
 }
 
 model notification_deliveries {
@@ -4851,10 +4863,13 @@ model resources {
   active               Boolean  @default(true)
   created_at           DateTime @default(now()) @db.Timestamptz(6)
   modified_at          DateTime @default(now()) @updatedAt @db.Timestamptz(6)
+  deleted_at           DateTime? @db.Timestamptz(6)
+  deleted_by           String?   @db.Uuid
 
   resource_categories resource_categories? @relation(fields: [resource_category_id], references: [resource_category_id], onDelete: SetNull, onUpdate: NoAction)
   club_types          club_types?          @relation(fields: [club_type_id], references: [club_type_id], onDelete: SetNull, onUpdate: NoAction)
-  users               users                @relation(fields: [uploaded_by], references: [user_id], onDelete: Cascade, onUpdate: NoAction)
+  users               users                @relation("resource_uploader", fields: [uploaded_by], references: [user_id], onDelete: Cascade, onUpdate: NoAction)
+  deleted_by_user     users?               @relation("resource_deleter", fields: [deleted_by], references: [user_id], onDelete: SetNull, onUpdate: NoAction)
 
   @@index([active], map: "idx_resources_active")
   @@index([scope_level, scope_id], map: "idx_resources_scope")

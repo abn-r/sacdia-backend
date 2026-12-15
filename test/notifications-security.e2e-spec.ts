@@ -5,6 +5,7 @@ import request from 'supertest';
 import { AppModule } from '../src/app.module';
 import { NotificationsService } from '../src/notifications/notifications.service';
 import { FcmTokensService } from '../src/notifications/fcm-tokens.service';
+import { NotificationAudienceService } from '../src/notifications/audience/notification-audience.service';
 import { PermissionsGuard } from '../src/common/guards';
 import {
   createBearerToken,
@@ -37,6 +38,18 @@ describe('Notifications Security E2E', () => {
     getUserTokens: jest.fn().mockResolvedValue([]),
   };
 
+  // The sender's territory comes from its authorization profile, which this
+  // suite does not build: model a system-wide sender (super-admin) so the
+  // route reaches the service. The territory cut is covered by unit tests.
+  const mockAudienceService = {
+    resolveViewer: jest.fn().mockResolvedValue({ scope: { level: 'all' } }),
+    viewerUsersWhere: jest.fn().mockResolvedValue({}),
+    allDestination: jest.fn().mockReturnValue({
+      dest_level: 'system',
+      dest_path: '/',
+    }),
+  };
+
   const makeToken = (sub: string, email: string) =>
     createBearerToken(jwtService, sub, email);
   const mockPermissionsGuard = {
@@ -61,6 +74,8 @@ describe('Notifications Security E2E', () => {
       .useValue(mockNotificationsService)
       .overrideProvider(FcmTokensService)
       .useValue(mockFcmTokensService)
+      .overrideProvider(NotificationAudienceService)
+      .useValue(mockAudienceService)
       .overrideGuard(PermissionsGuard)
       .useValue(mockPermissionsGuard)
       .compile();

@@ -36,7 +36,23 @@ export class ResourceCategoriesService {
    * them). `includeInactive` returns every category, uncached, so the admin
    * can find a deactivated one and reactivate it.
    */
-  async findAll(options: { includeInactive?: boolean } = {}) {
+  async findAll(
+    options: { includeInactive?: boolean; withCounts?: boolean } = {},
+  ) {
+    if (options.withCounts) {
+      // Uncached: the counts change with every resource write.
+      const rows = await this.prisma.resource_categories.findMany({
+        where: options.includeInactive ? undefined : { active: true },
+        orderBy: { name: 'asc' },
+        include: {
+          _count: { select: { resources: { where: { active: true } } } },
+        },
+      });
+      return rows.map(({ _count, ...category }) => ({
+        ...category,
+        resource_count: _count.resources,
+      }));
+    }
     if (options.includeInactive) {
       return this.prisma.resource_categories.findMany({
         orderBy: { name: 'asc' },
@@ -80,9 +96,11 @@ export class ResourceCategoriesService {
     if (resourceCount > 0) {
       throw new AppBadRequestException(ErrorCode.RESOURCE_CATEGORY_IN_USE);
     }
-    const removed = await this.prisma.resource_categories.update({
+    // Hard delete (decision 2026-12-15): no active resource uses it, so it
+    // leaves the list for every territory and frees its name. Deleted
+    // resources fall to «Sin categoría» (FK onDelete: SetNull).
+    const removed = await this.prisma.resource_categories.delete({
       where: { resource_category_id: id },
-      data: { active: false },
     });
     await this.catalogCache.invalidate(CATALOG_CACHE_KEYS.RESOURCE_CATEGORIES);
     return removed;

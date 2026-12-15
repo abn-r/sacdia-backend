@@ -59,6 +59,8 @@ const baseline = {
     'effectiveWhere|T09|1|38b239a32e23',
   'common/authorization/periodic-report-people.ts':
     'historicalWhere|allowlist|3|9a554caf4e7b',
+  'common/authorization/resource-reach-scope.ts':
+    'effectiveWhere|T09|1|1e32bc26c5d6',
   'common/authorization/reviewer-scope.service.ts':
     'effectiveWhere|T08|1|abb390052cb4',
   'common/authorization/section-board-snapshot.service.ts':
@@ -69,6 +71,8 @@ const baseline = {
     'effectiveWhere|T08|2|d9bddbedb9d2',
   'common/authorization/member-territory-scope.service.ts':
     'effectiveWhere|T09|2|977d674fbe2d',
+  'common/authorization/notification-audience-scope.ts':
+    'effectiveWhere|T09|6|d2439c28f630',
   'common/guards/club-roles.guard.ts': 'effectiveWhere|T08|1|1c6ca3b5c753',
   'common/authorization/policies/club/investiture-enrollment.policy.ts':
     'effectiveWhere|T08|1|a6d7f2a02d66',
