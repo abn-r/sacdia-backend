@@ -49,8 +49,18 @@ export class CreateCoordinatorAssignmentDto {
   end_date?: string;
 }
 
+/**
+ * Create fields minus `end_date`, which PATCH redeclares as nullable. Kept as
+ * its own exported class (not nested mapped types) so the tenant-binding
+ * inventory scanner can follow the inheritance.
+ */
+export class CoordinatorAssignmentPatchFieldsDto extends OmitType(
+  CreateCoordinatorAssignmentDto,
+  ['end_date'] as const,
+) {}
+
 export class UpdateCoordinatorAssignmentDto extends PartialType(
-  OmitType(CreateCoordinatorAssignmentDto, ['end_date'] as const),
+  CoordinatorAssignmentPatchFieldsDto,
 ) {
   /** `null` clears the end date; omitted keeps it. */
   @IsOptional()

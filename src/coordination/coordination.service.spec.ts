@@ -765,10 +765,10 @@ describe('CoordinationService coverage, zones and assignment lifecycle', () => {
       ]);
       prisma.users.findMany.mockResolvedValue([person(7, 'Gus')]);
 
-      const result = await service.listCoverage('actor', {});
+      const result = await service.listCoverage('actor');
 
       expect(prisma.local_fields.findMany).toHaveBeenCalledWith(
-        expect.objectContaining({ where: { AND: [{ union_id: 7 }] } }),
+        expect.objectContaining({ where: { union_id: 7 } }),
       );
       expect(prisma.club_sections.findMany).toHaveBeenCalledTimes(1);
       expect(result.fields).toHaveLength(2);
@@ -790,29 +790,21 @@ describe('CoordinationService coverage, zones and assignment lifecycle', () => {
       });
     });
 
-    it('adds the union_id and division_id filters and returns nothing without a territory', async () => {
+    it('scopes the fields to the actor territory and returns nothing without one', async () => {
       authorizationContext.resolveUserAuthorization.mockResolvedValue(
         actor(['admin'], { union: { id: 7 } }),
       );
       prisma.local_fields.findMany.mockResolvedValue([]);
-      await service.listCoverage('actor', { union_id: 7, division_id: 1 });
+      await service.listCoverage('actor');
       expect(prisma.local_fields.findMany).toHaveBeenCalledWith(
-        expect.objectContaining({
-          where: {
-            AND: [
-              { union_id: 7 },
-              { union_id: 7 },
-              { unions: { division_id: 1 } },
-            ],
-          },
-        }),
+        expect.objectContaining({ where: { union_id: 7 } }),
       );
 
       prisma.local_fields.findMany.mockClear();
       authorizationContext.resolveUserAuthorization.mockResolvedValue(
         actor(['director-lf']),
       );
-      await expect(service.listCoverage('actor', {})).resolves.toEqual({
+      await expect(service.listCoverage('actor')).resolves.toEqual({
         fields: [],
       });
       expect(prisma.local_fields.findMany).not.toHaveBeenCalled();

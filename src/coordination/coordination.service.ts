@@ -32,7 +32,6 @@ import { AuthorizationContextService } from '../common/services/authorization-co
 import { InstitutionalHierarchyService } from '../common/services/institutional-hierarchy.service';
 import { PrismaService } from '../prisma/prisma.service';
 import {
-  CoordinationCoverageQueryDto,
   CoordinatorCandidatesQueryDto,
   CreateCoordinationZoneDto,
   CreateCoordinatorAssignmentDto,
@@ -882,25 +881,15 @@ export class CoordinationService {
   }
 
   /** Cross-field summary for the local fields the actor reaches. */
-  async listCoverage(actorUserId: string, query: CoordinationCoverageQueryDto) {
+  async listCoverage(actorUserId: string) {
     const actor = await this.resolveActor(actorUserId);
     const territory = resolveActorTerritoryScope(actor.resolved);
     if (territory.level === 'open' || territory.level === 'unconfigured') {
       return { fields: [] };
     }
 
-    const filters: Prisma.local_fieldsWhereInput[] = [
-      localFieldsWhereForActor(territory),
-    ];
-    if (query.union_id !== undefined) {
-      filters.push({ union_id: query.union_id });
-    }
-    if (query.division_id !== undefined) {
-      filters.push({ unions: { division_id: query.division_id } });
-    }
-
     const fields = await this.prisma.local_fields.findMany({
-      where: { AND: filters },
+      where: localFieldsWhereForActor(territory),
       orderBy: [{ name: 'asc' }],
       select: this.coverageFieldSelect(),
     });

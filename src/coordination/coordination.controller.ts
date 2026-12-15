@@ -42,7 +42,6 @@ import {
 import {
   BackfillCoordinatorAssignmentsDto,
   CONSENT_QUEUE_DEFAULT_LIMIT,
-  CoordinationCoverageQueryDto,
   CoordinatorCandidatesQueryDto,
   CoordinatorConsentPendingQueryDto,
   CreateCoordinationZoneDto,
@@ -287,14 +286,8 @@ export class AdminCoordinationController {
     summary:
       'Resumen de cobertura entre los campos locales que el actor alcanza',
   })
-  async listCoverage(
-    @Req() req: AuthenticatedRequest,
-    @Query() query: CoordinationCoverageQueryDto,
-  ) {
-    const data = await this.coordinationService.listCoverage(
-      req.user.sub,
-      query,
-    );
+  async listCoverage(@Req() req: AuthenticatedRequest) {
+    const data = await this.coordinationService.listCoverage(req.user.sub);
     return { status: 'success', data };
   }
 

@@ -13,7 +13,6 @@ import {
 } from './coordination.controller';
 import { runGlobalRolesGuard } from '../common/guards/global-roles-guard.testing';
 import {
-  CoordinationCoverageQueryDto,
   CoordinatorCandidatesQueryDto,
   CoordinatorConsentPendingQueryDto,
   CreateCoordinationZoneDto,
@@ -281,13 +280,11 @@ describe('AdminCoordinationController phase 2 routes', () => {
       status: 'success',
       data: { a: 1 },
     });
-    await expect(
-      controller.listCoverage(req, { union_id: 2 }),
-    ).resolves.toEqual({
+    await expect(controller.listCoverage(req)).resolves.toEqual({
       status: 'success',
       data: { fields: [] },
     });
-    expect(service.listCoverage).toHaveBeenCalledWith('actor', { union_id: 2 });
+    expect(service.listCoverage).toHaveBeenCalledWith('actor');
     await controller.listCandidates(req, 10, { q: 'a' });
     expect(service.listCandidates).toHaveBeenCalledWith('actor', 10, {
       q: 'a',
@@ -330,9 +327,5 @@ describe('AdminCoordinationController phase 2 routes', () => {
     });
     expect(candidates.all_fields).toBe(true);
     expect(validateSync(candidates)).toHaveLength(0);
-    const coverage = plainToInstance(CoordinationCoverageQueryDto, {
-      union_id: '7',
-    });
-    expect(coverage.union_id).toBe(7);
   });
 });
