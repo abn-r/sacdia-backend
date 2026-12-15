@@ -62,7 +62,6 @@ describe('AdminNotificationsController', () => {
     );
     controller = new AdminNotificationsController(
       new AdminNotificationsService(
-        prisma as unknown as PrismaService,
         categorySettings,
         auditLogs as unknown as AuditLogsService,
       ),
@@ -171,7 +170,6 @@ describe('AdminNotificationsController', () => {
       Reflect.getMetadata(PERMISSIONS_KEY, handler);
 
     it.each([
-      ['getStats', 'notifications:read_history'],
       ['listSends', 'notifications:read_history'],
       ['sendsSummary', 'notifications:read_history'],
       ['getSend', 'notifications:read_history'],

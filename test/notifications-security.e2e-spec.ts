@@ -5,7 +5,6 @@ import request from 'supertest';
 import { AppModule } from '../src/app.module';
 import { NotificationsService } from '../src/notifications/notifications.service';
 import { FcmTokensService } from '../src/notifications/fcm-tokens.service';
-import { NotificationAudienceService } from '../src/notifications/audience/notification-audience.service';
 import { PermissionsGuard } from '../src/common/guards';
 import {
   createBearerToken,
@@ -19,11 +18,12 @@ describe('Notifications Security E2E', () => {
   let jwtService: JwtService;
 
   const mockNotificationsService = {
-    sendToUser: jest.fn().mockResolvedValue({ success: true }),
-    broadcast: jest.fn().mockResolvedValue({
-      success: true,
-      successCount: 1,
-      failureCount: 0,
+    getNotificationHistory: jest.fn().mockResolvedValue({
+      data: [],
+      total: 0,
+      page: 1,
+      limit: 20,
+      totalPages: 0,
     }),
     sendToClubMembers: jest.fn().mockResolvedValue({
       success: true,
@@ -36,18 +36,6 @@ describe('Notifications Security E2E', () => {
     registerToken: jest.fn().mockResolvedValue({ success: true }),
     unregisterToken: jest.fn().mockResolvedValue({ success: true }),
     getUserTokens: jest.fn().mockResolvedValue([]),
-  };
-
-  // The sender's territory comes from its authorization profile, which this
-  // suite does not build: model a system-wide sender (super-admin) so the
-  // route reaches the service. The territory cut is covered by unit tests.
-  const mockAudienceService = {
-    resolveViewer: jest.fn().mockResolvedValue({ scope: { level: 'all' } }),
-    viewerUsersWhere: jest.fn().mockResolvedValue({}),
-    allDestination: jest.fn().mockReturnValue({
-      dest_level: 'system',
-      dest_path: '/',
-    }),
   };
 
   const makeToken = (sub: string, email: string) =>
@@ -74,8 +62,6 @@ describe('Notifications Security E2E', () => {
       .useValue(mockNotificationsService)
       .overrideProvider(FcmTokensService)
       .useValue(mockFcmTokensService)
-      .overrideProvider(NotificationAudienceService)
-      .useValue(mockAudienceService)
       .overrideGuard(PermissionsGuard)
       .useValue(mockPermissionsGuard)
       .compile();
@@ -95,10 +81,14 @@ describe('Notifications Security E2E', () => {
     mockPermissionsGuard.canActivate.mockReturnValue(true);
   });
 
-  it('should return 401 on protected notifications endpoint without token', async () => {
+  it('should return 401 on protected notifications endpoints without token', async () => {
     await request(app.getHttpServer())
-      .post('/api/v1/notifications/send')
-      .send({ userId: 'user-1', title: 'hello', body: 'world' })
+      .post('/api/v1/notifications/club/adventurers/1')
+      .send({ title: 'club', body: 'message' })
+      .expect(401);
+
+    await request(app.getHttpServer())
+      .get('/api/v1/notifications/history')
       .expect(401);
   });
 
@@ -131,30 +121,65 @@ describe('Notifications Security E2E', () => {
     expect(mockFcmTokensService.getUserTokens).toHaveBeenCalledWith('user-1');
   });
 
-  it('should return 403 for non-admin user on broadcast', async () => {
+  it('should return 403 on the club send when the permission guard denies it', async () => {
     const token = makeToken('user-2', 'user2@test.com');
     mockPermissionsGuard.canActivate.mockReturnValueOnce(false);
 
     await request(app.getHttpServer())
-      .post('/api/v1/notifications/broadcast')
+      .post('/api/v1/notifications/club/adventurers/1')
       .set('Authorization', `Bearer ${token}`)
-      .send({ title: 'hello', body: 'world' })
+      .send({ title: 'club', body: 'message' })
       .expect(403);
+
+    expect(mockNotificationsService.sendToClubMembers).not.toHaveBeenCalled();
   });
 
-  it('should allow admin user on broadcast and club notifications', async () => {
+  it('should allow an authorized user on the club send', async () => {
     const token = makeToken('admin-1', 'admin@test.com');
-
-    await request(app.getHttpServer())
-      .post('/api/v1/notifications/broadcast')
-      .set('Authorization', `Bearer ${token}`)
-      .send({ title: 'hello', body: 'world' })
-      .expect(201);
 
     await request(app.getHttpServer())
       .post('/api/v1/notifications/club/adventurers/1')
       .set('Authorization', `Bearer ${token}`)
       .send({ title: 'club', body: 'message' })
       .expect(201);
+
+    expect(mockNotificationsService.sendToClubMembers).toHaveBeenCalledWith(
+      1,
+      expect.objectContaining({ title: 'club', body: 'message' }),
+      'admin-1',
+      'admin:club_send',
+      'adventurers',
+    );
   });
+
+  it('should return the caller own inbox on history', async () => {
+    const token = makeToken('user-3', 'user3@test.com');
+
+    await request(app.getHttpServer())
+      .get('/api/v1/notifications/history')
+      .set('Authorization', `Bearer ${token}`)
+      .expect(200);
+
+    expect(
+      mockNotificationsService.getNotificationHistory,
+    ).toHaveBeenCalledWith('user-3', 1, 20);
+  });
+
+  it.each([
+    ['post', '/api/v1/notifications/send'],
+    ['post', '/api/v1/notifications/broadcast'],
+    ['get', '/api/v1/notifications/targets/club'],
+    ['get', '/api/v1/admin/notifications/stats'],
+  ] as const)(
+    'no longer serves the retired legacy route %s %s',
+    async (method, path) => {
+      const token = makeToken('admin-1', 'admin@test.com');
+
+      await request(app.getHttpServer())
+        [method](path)
+        .set('Authorization', `Bearer ${token}`)
+        .send({ userId: 'user-1', title: 'hello', body: 'world' })
+        .expect(404);
+    },
+  );
 });

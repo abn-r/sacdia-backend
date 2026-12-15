@@ -15,10 +15,7 @@ import {
 } from '../common/age/country-age-policy.service';
 import { AuthorizationContextService } from '../common/services/authorization-context.service';
 import { buildAuthorizationSnapshot } from '../../test/helpers/rbac-test-helpers';
-import {
-  BROADCAST_CHUNK_JOB,
-  NOTIFICATIONS_QUEUE,
-} from './notifications.processor';
+import { NOTIFICATIONS_QUEUE } from './notifications.processor';
 
 // ---------------------------------------------------------------------------
 // Mock firebase-admin module BEFORE importing the service under test.
@@ -211,153 +208,6 @@ describe('NotificationsService', () => {
 
   it('should be defined', () => {
     expect(service).toBeDefined();
-  });
-
-  describe('getAuthorizedClubTargets', () => {
-    it('returns only the active assignment target mapped to club instance shape', async () => {
-      mockAuthorizationContextService.resolveUserAuthorization.mockResolvedValue(
-        {
-          profile: { user_id: SENT_BY },
-          authorization: buildAuthorizationSnapshot({
-            assignmentId: 'assignment-1',
-            activePermissions: ['notifications:club'],
-            clubSectionId: 42,
-            clubId: 7,
-            clubName: 'Club Sur',
-            clubTypeName: 'Conquistadores',
-          }),
-        } as any,
-      );
-      mockPrismaService.club_sections.findMany.mockResolvedValue([
-        {
-          club_section_id: 42,
-          club_type_id: 2,
-          clubs: { club_id: 7, name: 'Club Sur' },
-          club_types: { name: 'Conquistadores' },
-        },
-      ]);
-
-      const result = await service.getAuthorizedClubTargets(SENT_BY);
-
-      expect(result).toEqual({
-        data: [
-          {
-            clubId: 7,
-            clubName: 'Club Sur',
-            sectionId: 42,
-            sectionName: 'Conquistadores',
-            instanceType: 'pathfinders',
-            instanceId: 42,
-            label: 'Club Sur · Conquistadores',
-          },
-        ],
-      });
-      expect(mockPrismaService.club_sections.findMany).toHaveBeenCalledWith({
-        where: {
-          club_section_id: {
-            in: [42],
-          },
-          active: true,
-        },
-        select: {
-          club_section_id: true,
-          club_type_id: true,
-          clubs: {
-            select: {
-              club_id: true,
-              name: true,
-            },
-          },
-          club_types: {
-            select: {
-              name: true,
-            },
-          },
-        },
-      });
-    });
-
-    it('returns empty data when actor has no active assignment scope', async () => {
-      mockAuthorizationContextService.resolveUserAuthorization.mockResolvedValue(
-        {
-          profile: { user_id: SENT_BY },
-          authorization: buildAuthorizationSnapshot({
-            assignmentId: null,
-            activePermissions: ['notifications:club'],
-          }),
-        } as any,
-      );
-
-      const result = await service.getAuthorizedClubTargets(SENT_BY);
-
-      expect(result).toEqual({ data: [] });
-      expect(mockPrismaService.club_sections.findMany).not.toHaveBeenCalled();
-    });
-
-    it('omits active assignment target when club type cannot be mapped safely', async () => {
-      mockAuthorizationContextService.resolveUserAuthorization.mockResolvedValue(
-        {
-          profile: { user_id: SENT_BY },
-          authorization: buildAuthorizationSnapshot({
-            assignmentId: 'assignment-unknown',
-            activePermissions: ['notifications:club'],
-            clubSectionId: 55,
-            clubId: 9,
-            clubName: 'Club Experimental',
-            clubTypeName: 'Experimental',
-          }),
-        } as any,
-      );
-      mockPrismaService.club_sections.findMany.mockResolvedValue([
-        {
-          club_section_id: 55,
-          club_type_id: 99,
-          name: 'Experimental',
-          clubs: { club_id: 9, name: 'Club Experimental' },
-          club_types: { name: 'Experimental' },
-        },
-      ]);
-
-      const result = await service.getAuthorizedClubTargets(SENT_BY);
-
-      expect(result).toEqual({ data: [] });
-    });
-
-    it('maps club target instance type from club type name before numeric id fallback', async () => {
-      mockAuthorizationContextService.resolveUserAuthorization.mockResolvedValue(
-        {
-          profile: { user_id: SENT_BY },
-          authorization: buildAuthorizationSnapshot({
-            assignmentId: 'assignment-master',
-            activePermissions: ['notifications:club'],
-            clubSectionId: 77,
-            clubId: 12,
-            clubName: 'Club Norte',
-            clubTypeName: 'Guías Mayores',
-          }),
-        } as any,
-      );
-      mockPrismaService.club_sections.findMany.mockResolvedValue([
-        {
-          club_section_id: 77,
-          club_type_id: 99,
-          name: null,
-          clubs: { club_id: 12, name: 'Club Norte' },
-          club_types: { name: 'Guías Mayores' },
-        },
-      ]);
-
-      const result = await service.getAuthorizedClubTargets(SENT_BY);
-
-      expect(result.data).toEqual([
-        expect.objectContaining({
-          sectionId: 77,
-          sectionName: 'Guías Mayores',
-          instanceType: 'master_guilds',
-          instanceId: 77,
-        }),
-      ]);
-    });
   });
 
   // ---------------------------------------------------------------------------
@@ -574,239 +424,6 @@ describe('NotificationsService', () => {
       expect(
         mockPrismaService.notification_deliveries.create,
       ).toHaveBeenCalled();
-    });
-  });
-
-  // ---------------------------------------------------------------------------
-  // broadcast
-  // ---------------------------------------------------------------------------
-  describe('broadcast', () => {
-    const dto = { title: 'Aviso', body: 'Mensaje global' };
-
-    it('should return failure when no active users exist', async () => {
-      mockPrismaService.users.findMany.mockResolvedValue([]);
-
-      const result = await service.broadcast(dto, SENT_BY);
-
-      expect(result).toEqual({ success: false, message: 'No active users' });
-      expect(mockPrismaService.user_fcm_tokens.findMany).not.toHaveBeenCalled();
-      expect(mockSendEachForMulticast).not.toHaveBeenCalled();
-    });
-
-    it('should create deliveries for all active users even when none have FCM tokens', async () => {
-      // Regression: broadcast to users with no registered devices must still
-      // create delivery rows so the inbox is populated.
-      mockPrismaService.users.findMany.mockResolvedValue([
-        { user_id: 'user-1' },
-        { user_id: 'user-2' },
-      ]);
-      mockPrismaService.user_fcm_tokens.findMany.mockResolvedValue([]);
-
-      const result = await service.broadcast(dto, SENT_BY);
-
-      expect(result).toMatchObject({
-        success: true,
-        skippedPush: true,
-        deliveriesCreated: 2,
-      });
-      expect(mockSendEachForMulticast).not.toHaveBeenCalled();
-      expect(mockPrismaService.$transaction).toHaveBeenCalled();
-      expect(
-        mockPrismaService.notification_deliveries.createMany,
-      ).toHaveBeenCalledWith(
-        expect.objectContaining({
-          data: expect.arrayContaining([
-            expect.objectContaining({ user_id: 'user-1' }),
-            expect.objectContaining({ user_id: 'user-2' }),
-          ]),
-        }),
-      );
-    });
-
-    it('should broadcast to all active users and push to those with tokens', async () => {
-      mockPrismaService.users.findMany.mockResolvedValue([
-        { user_id: 'user-1' },
-        { user_id: 'user-2' },
-      ]);
-      mockPrismaService.user_fcm_tokens.findMany.mockResolvedValue([
-        { token: 'tok-1' },
-        { token: 'tok-2' },
-      ]);
-      mockSendEachForMulticast.mockResolvedValue({
-        successCount: 2,
-        failureCount: 0,
-        responses: [],
-      });
-
-      const result = await service.broadcast(dto, SENT_BY);
-
-      expect(mockSendEachForMulticast).toHaveBeenCalledTimes(1);
-      expect(result).toMatchObject({
-        success: true,
-        successCount: 2,
-        failureCount: 0,
-      });
-      expect(mockPrismaService.notification_logs.create).toHaveBeenCalledWith(
-        expect.objectContaining({
-          data: expect.objectContaining({
-            type: 'BROADCAST',
-            sent_by: SENT_BY,
-          }),
-        }),
-      );
-    });
-
-    it('should send in multiple batches when tokens exceed 500', async () => {
-      // 510 users, 510 tokens → 2 batches (500 + 10)
-      const users = Array.from({ length: 510 }, (_, i) => ({
-        user_id: `user-${i}`,
-      }));
-      const tokens = Array.from({ length: 510 }, (_, i) => ({
-        token: `tok-${i}`,
-      }));
-      mockPrismaService.users.findMany.mockResolvedValue(users);
-      mockPrismaService.user_fcm_tokens.findMany.mockResolvedValue(tokens);
-      mockSendEachForMulticast
-        .mockResolvedValueOnce({
-          successCount: 500,
-          failureCount: 0,
-          responses: [],
-        })
-        .mockResolvedValueOnce({
-          successCount: 10,
-          failureCount: 0,
-          responses: [],
-        });
-
-      const result = await service.broadcast(dto, SENT_BY);
-
-      expect(mockSendEachForMulticast).toHaveBeenCalledTimes(2);
-      expect(result).toMatchObject({
-        success: true,
-        successCount: 510,
-        failureCount: 0,
-      });
-    });
-
-    it('should create broadcast deliveries when Firebase has no initialized apps', async () => {
-      (firebaseAdminMock.getApps as jest.Mock).mockReturnValue([]);
-      mockPrismaService.users.findMany.mockResolvedValue([
-        { user_id: 'user-1' },
-        { user_id: 'user-2' },
-      ]);
-      mockPrismaService.user_fcm_tokens.findMany.mockResolvedValue([
-        { token: 'tok-1' },
-      ]);
-
-      const result = await service.broadcast(dto, SENT_BY);
-
-      expect(result).toMatchObject({
-        success: true,
-        successCount: 0,
-        failureCount: 0,
-        deliveriesCreated: 2,
-        skippedPush: true,
-      });
-      expect(mockSendEachForMulticast).not.toHaveBeenCalled();
-      expect(mockPrismaService.notification_logs.create).toHaveBeenCalled();
-      expect(
-        mockPrismaService.notification_deliveries.createMany,
-      ).toHaveBeenCalled();
-    });
-
-    it('should create one notification log and enqueue broadcast chunk jobs in queue mode', async () => {
-      mockPrismaService.users.findMany
-        .mockResolvedValueOnce([
-          { user_id: 'user-1' },
-          { user_id: 'user-2' },
-          { user_id: 'user-3' },
-        ])
-        .mockResolvedValueOnce([]);
-
-      mockPrismaService.notification_logs.create.mockResolvedValue({
-        log_id: 321,
-      });
-
-      service = await buildService(true);
-
-      const result = await service.broadcast(dto, SENT_BY, 'admin:broadcast');
-
-      expect(mockPrismaService.notification_logs.create).toHaveBeenCalledTimes(
-        1,
-      );
-      expect(mockPrismaService.notification_logs.create).toHaveBeenCalledWith(
-        expect.objectContaining({
-          data: expect.objectContaining({
-            type: 'BROADCAST',
-            target_type: 'all',
-            sent_by: SENT_BY,
-          }),
-        }),
-      );
-
-      expect(mockNotificationsQueue.add).toHaveBeenCalledTimes(1);
-      expect(mockNotificationsQueue.add).toHaveBeenCalledWith(
-        BROADCAST_CHUNK_JOB,
-        expect.objectContaining({
-          logId: 321,
-          userIds: ['user-1', 'user-2', 'user-3'],
-        }),
-        expect.anything(),
-      );
-
-      expect(result).toMatchObject({
-        success: true,
-        queued: true,
-        logId: 321,
-        deliveriesCreated: 3,
-      });
-    });
-
-    it('should chunk large broadcast targets into multiple chunk jobs with the same logId', async () => {
-      const bigUsers = Array.from({ length: 1200 }, (_, i) => ({
-        user_id: `user-${i}`,
-      }));
-
-      mockPrismaService.users.findMany
-        .mockResolvedValueOnce(bigUsers)
-        .mockResolvedValueOnce([]);
-      mockPrismaService.notification_logs.create.mockResolvedValue({
-        log_id: 777,
-      });
-
-      service = await buildService(true);
-      const result = await service.broadcast(dto, SENT_BY, 'admin:broadcast');
-
-      expect(mockNotificationsQueue.add).toHaveBeenCalledTimes(3);
-      for (const call of mockNotificationsQueue.add.mock.calls) {
-        expect(call[0]).toBe(BROADCAST_CHUNK_JOB);
-        expect(call[1].logId).toBe(777);
-      }
-
-      const chunkSizes = mockNotificationsQueue.add.mock.calls.map(
-        (call) => call[1].userIds.length,
-      );
-      expect(chunkSizes).toEqual([500, 500, 200]);
-
-      expect(result.deliveriesCreated).toBe(1200);
-    });
-
-    it('should reject queue-backed broadcast in production when queue is not available', async () => {
-      const previousNodeEnv = process.env.NODE_ENV;
-      process.env.NODE_ENV = 'production';
-
-      mockPrismaService.users.findMany.mockResolvedValue([
-        { user_id: 'user-1' },
-        { user_id: 'user-2' },
-      ]);
-
-      await expect(
-        service.broadcast(dto, SENT_BY, 'admin:broadcast'),
-      ).rejects.toMatchObject({
-        code: ErrorCode.NOTIF_BROADCAST_QUEUE_UNAVAILABLE,
-      });
-
-      process.env.NODE_ENV = previousNodeEnv;
     });
   });
 
@@ -1130,8 +747,6 @@ describe('NotificationsService', () => {
     const DELIVERY_ID = '00000000-0000-0000-0000-000000000088';
 
     it('regular user: should query notification_deliveries (not notification_logs)', async () => {
-      mockAuthorizationContextService.hasAnyGlobalRole.mockResolvedValue(false);
-
       const mockDeliveries = [
         {
           delivery_id: DELIVERY_ID,
@@ -1157,14 +772,11 @@ describe('NotificationsService', () => {
 
       const result = await service.getNotificationHistory(CALLER_ID, 1, 20);
 
+      // No role lookup: the inbox never depends on the caller's roles.
       expect(
         mockAuthorizationContextService.hasAnyGlobalRole,
-      ).toHaveBeenCalledWith(CALLER_ID, [
-        'admin',
-        'super-admin',
-        'assistant-admin',
-      ]);
-      // Must NOT query notification_logs directly for regular users
+      ).not.toHaveBeenCalled();
+      // Must NOT query notification_logs directly
       expect(
         mockPrismaService.notification_logs.findMany,
       ).not.toHaveBeenCalled();
@@ -1210,9 +822,6 @@ describe('NotificationsService', () => {
       });
 
       const history = async (rows: ReturnType<typeof delivery>[]) => {
-        mockAuthorizationContextService.hasAnyGlobalRole.mockResolvedValue(
-          false,
-        );
         mockPrismaService.notification_deliveries.findMany.mockResolvedValue(
           rows,
         );
@@ -1273,281 +882,81 @@ describe('NotificationsService', () => {
       });
     });
 
-    it('admin user with local-field scope should include system logs delivered to that territory and exclude others', async () => {
-      mockAuthorizationContextService.hasAnyGlobalRole.mockResolvedValue(true);
-      mockAuthorizationContextService.resolveUserAuthorization.mockResolvedValue(
-        {
-          profile: { user_id: CALLER_ID, local_field_id: 10 },
-          authorization: buildAuthorizationSnapshot({
-            globalPermissions: ['notifications:club'],
-            globalRoleName: 'admin',
-            localFieldId: 10,
-            countryId: 30,
-          }),
-        } as any,
-      );
-
-      const logs = [
-        {
-          log_id: 7,
-          title: 'Local field alert',
-          body: 'Allowed',
-          type: 'BROADCAST',
-          target_type: 'club_section',
-          target_id: '42',
-          sent_by: null,
-          tokens_sent: 3,
-          tokens_failed: 0,
-          created_at: new Date(),
-          deliveries: [
-            {
-              user: {
-                user_id: CALLER_ID,
-                local_field_id: 10,
-                name: 'Admin',
-                paternal_last_name: null,
-                email: 'local@test.com',
-              },
-            },
-          ],
-        },
-        {
-          log_id: 8,
-          title: 'Other field alert',
-          body: 'Should stay hidden',
-          type: 'BROADCAST',
-          target_type: 'club_section',
-          target_id: '99',
-          sent_by: null,
-          tokens_sent: 2,
-          tokens_failed: 0,
-          created_at: new Date(),
-          deliveries: [
-            {
-              user: {
-                user_id: '00000000-0000-0000-0000-000000000777',
-                local_field_id: 99,
-                name: 'Other Admin',
-                paternal_last_name: null,
-                email: 'other@test.com',
-              },
-            },
-          ],
-        },
-      ];
-
-      mockPrismaService.notification_logs.findMany.mockImplementation(
-        async ({ where }) =>
-          logs.filter((log) =>
-            log.deliveries?.some(
-              (delivery) =>
-                delivery.user?.local_field_id ===
-                where?.deliveries?.some?.user?.local_field_id,
-            ),
-          ),
-      );
-      mockPrismaService.notification_logs.count.mockImplementation(
-        async ({ where }) =>
-          logs.filter((log) =>
-            log.deliveries?.some(
-              (delivery) =>
-                delivery.user?.local_field_id ===
-                where?.deliveries?.some?.user?.local_field_id,
-            ),
-          ).length,
-      );
-
-      const result = await service.getNotificationHistory(CALLER_ID, 1, 20);
-
-      expect(mockPrismaService.notification_logs.findMany).toHaveBeenCalledWith(
-        expect.objectContaining({
-          where: {
-            deliveries: {
-              some: {
-                user: {
-                  local_field_id: 10,
-                },
-              },
+    it.each(['admin', 'super-admin', 'assistant-admin'])(
+      '%s caller: gets only their own inbox deliveries, never the notification_logs audit trail (H6)',
+      async (globalRoleName) => {
+        mockAuthorizationContextService.hasAnyGlobalRole.mockResolvedValue(
+          true,
+        );
+        mockAuthorizationContextService.resolveUserAuthorization.mockResolvedValue(
+          {
+            profile: { user_id: CALLER_ID },
+            authorization: buildAuthorizationSnapshot({
+              globalPermissions: ['notifications:read_history'],
+              globalRoleName,
+              countryId: 30,
+            }),
+          } as any,
+        );
+        mockPrismaService.notification_deliveries.findMany.mockResolvedValue([
+          {
+            delivery_id: DELIVERY_ID,
+            log_id: 5,
+            user_id: CALLER_ID,
+            read_at: null,
+            created_at: new Date('2026-12-15T10:00:00.000Z'),
+            notification_log: {
+              log_id: 5,
+              title: 'Aviso',
+              body: 'Para ti',
+              type: 'USER',
+              target_type: 'user',
+              target_id: CALLER_ID,
+              source: 'admin:manual_send',
+              created_at: new Date(),
             },
           },
-        }),
-      );
-      expect(result.data).toHaveLength(1);
-      expect(result.data[0]).toMatchObject({
-        log_id: 7,
-        title: 'Local field alert',
-      });
-      expect(result.total).toBe(1);
-    });
+        ]);
+        mockPrismaService.notification_deliveries.count.mockResolvedValue(1);
 
-    it('admin user with broader union scope should not be narrowed to local-field and should include system logs from that union', async () => {
-      mockAuthorizationContextService.hasAnyGlobalRole.mockResolvedValue(true);
-      mockAuthorizationContextService.resolveUserAuthorization.mockResolvedValue(
-        {
-          profile: { user_id: CALLER_ID, local_field_id: 10, union_id: 20 },
-          authorization: buildAuthorizationSnapshot({
-            globalPermissions: ['notifications:club'],
-            globalRoleName: 'admin',
-            localFieldId: 10,
-            unionId: 20,
-            countryId: 30,
-          }),
-        } as any,
-      );
+        const result = await service.getNotificationHistory(CALLER_ID, 1, 20);
 
-      const logs = [
-        {
-          log_id: 11,
-          title: 'Union system alert',
-          body: 'Allowed for union',
-          type: 'CLUB',
-          target_type: 'club_section',
-          target_id: '88',
-          sent_by: null,
-          tokens_sent: 1,
-          tokens_failed: 0,
-          created_at: new Date(),
-          deliveries: [
+        expect(
+          mockPrismaService.notification_deliveries.findMany,
+        ).toHaveBeenCalledWith(
+          expect.objectContaining({ where: { user_id: CALLER_ID } }),
+        );
+        expect(
+          mockPrismaService.notification_deliveries.count,
+        ).toHaveBeenCalledWith({ where: { user_id: CALLER_ID } });
+        expect(
+          mockPrismaService.notification_logs.findMany,
+        ).not.toHaveBeenCalled();
+        expect(
+          mockPrismaService.notification_logs.count,
+        ).not.toHaveBeenCalled();
+        expect(result).toEqual({
+          data: [
             {
-              user: { user_id: 'user-union', union_id: 20, local_field_id: 11 },
+              delivery_id: DELIVERY_ID,
+              read_at: null,
+              created_at: new Date('2026-12-15T10:00:00.000Z'),
+              log_id: 5,
+              title: 'Aviso',
+              body: 'Para ti',
+              type: 'USER',
+              target_type: 'user',
+              target_id: CALLER_ID,
+              source: 'admin:manual_send',
             },
           ],
-        },
-        {
-          log_id: 12,
-          title: 'Local field only alert',
-          body: 'Should be hidden for union scope when it belongs to another field',
-          type: 'CLUB',
-          target_type: 'club_section',
-          target_id: '99',
-          sent_by: null,
-          tokens_sent: 1,
-          tokens_failed: 0,
-          created_at: new Date(),
-          deliveries: [
-            {
-              user: {
-                user_id: 'user-local',
-                union_id: 999,
-                local_field_id: 10,
-              },
-            },
-          ],
-        },
-      ];
-
-      mockPrismaService.notification_logs.findMany.mockImplementation(
-        async ({ where }) =>
-          logs.filter(
-            (log) =>
-              log.deliveries?.some(
-                (delivery) =>
-                  delivery.user?.union_id ===
-                  where?.deliveries?.some?.user?.union_id,
-              ) ||
-              log.deliveries?.some(
-                (delivery) =>
-                  delivery.user?.local_field_id ===
-                  where?.deliveries?.some?.user?.local_field_id,
-              ),
-          ),
-      );
-      mockPrismaService.notification_logs.count.mockImplementation(
-        async ({ where }) =>
-          logs.filter(
-            (log) =>
-              log.deliveries?.some(
-                (delivery) =>
-                  delivery.user?.union_id ===
-                  where?.deliveries?.some?.user?.union_id,
-              ) ||
-              log.deliveries?.some(
-                (delivery) =>
-                  delivery.user?.local_field_id ===
-                  where?.deliveries?.some?.user?.local_field_id,
-              ),
-          ).length,
-      );
-
-      const result = await service.getNotificationHistory(CALLER_ID, 1, 20);
-
-      expect(mockPrismaService.notification_logs.findMany).toHaveBeenCalledWith(
-        expect.objectContaining({
-          where: {
-            deliveries: {
-              some: {
-                user: {
-                  union_id: 20,
-                },
-              },
-            },
-          },
-        }),
-      );
-      expect(result.data).toHaveLength(1);
-      expect(result.data[0]).toMatchObject({
-        log_id: 11,
-        title: 'Union system alert',
-      });
-      expect(result.total).toBe(1);
-    });
-
-    it('admin user: should return all logs with user relation included', async () => {
-      mockAuthorizationContextService.hasAnyGlobalRole.mockResolvedValue(true);
-      mockAuthorizationContextService.resolveUserAuthorization.mockResolvedValue(
-        {
-          profile: { user_id: SENT_BY },
-          authorization: buildAuthorizationSnapshot({
-            globalPermissions: ['notifications:club'],
-            globalRoleName: 'super-admin',
-            countryId: 30,
-          }),
-        } as any,
-      );
-
-      const mockLogs = [
-        {
-          log_id: 2,
-          title: 'Broadcast',
-          body: 'Global',
-          type: 'BROADCAST',
-          target_type: 'all',
-          target_id: null,
-          sent_by: SENT_BY,
-          tokens_sent: 10,
-          tokens_failed: 0,
-          created_at: new Date(),
-          users: {
-            user_id: SENT_BY,
-            name: 'Admin',
-            paternal_last_name: null,
-            email: 'a@b.com',
-          },
-        },
-      ];
-      mockPrismaService.notification_logs.findMany.mockResolvedValue(mockLogs);
-      mockPrismaService.notification_logs.count.mockResolvedValue(1);
-
-      const result = await service.getNotificationHistory(SENT_BY, 1, 20);
-
-      expect(mockPrismaService.notification_logs.findMany).toHaveBeenCalledWith(
-        expect.objectContaining({
-          where: {},
-          include: expect.objectContaining({ users: expect.any(Object) }),
-        }),
-      );
-      // Admin path should NOT touch notification_deliveries
-      expect(
-        mockPrismaService.notification_deliveries.findMany,
-      ).not.toHaveBeenCalled();
-      expect(result).toEqual({
-        data: mockLogs,
-        total: 1,
-        page: 1,
-        limit: 20,
-        totalPages: 1,
-      });
-    });
+          total: 1,
+          page: 1,
+          limit: 20,
+          totalPages: 1,
+        });
+      },
+    );
   });
 
   // ---------------------------------------------------------------------------

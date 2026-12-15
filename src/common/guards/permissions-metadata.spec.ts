@@ -564,22 +564,7 @@ describe('Permissions metadata', () => {
     ).toEqual({ permissions: ['permissions:read'], mode: 'all' });
   });
 
-  it('marks direct notifications with explicit send permissions', () => {
-    expect(
-      Reflect.getMetadata(
-        PERMISSIONS_KEY,
-        NotificationsController.prototype.sendToUser,
-      ),
-    ).toEqual({ permissions: ['notifications:send'], mode: 'all' });
-  });
-
-  it('marks notification variants with explicit broadcast and club permissions', () => {
-    expect(
-      Reflect.getMetadata(
-        PERMISSIONS_KEY,
-        NotificationsController.prototype.broadcast,
-      ),
-    ).toEqual({ permissions: ['notifications:broadcast'], mode: 'all' });
+  it('marks the club notification send with an explicit club permission', () => {
     expect(
       Reflect.getMetadata(
         PERMISSIONS_KEY,
