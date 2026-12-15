@@ -282,7 +282,6 @@ WHERE r.role_name = 'counselor'
     'scoring_categories:manage',
     -- Member of the Month
     'mom:read',
-    'mom:evaluate',
     -- See member list of the club and their roles
     'club_roles:read',
     -- View insurance status of members they oversee
@@ -476,7 +475,6 @@ WHERE r.role_name = 'secretary'
     'scoring_categories:manage',
     -- Member of the Month
     'mom:read',
-    'mom:evaluate',
     -- Submit members as investiture candidates
     -- See member list and roles
     'club_roles:read',
@@ -619,7 +617,6 @@ WHERE r.role_name = 'treasurer'
     'scoring_categories:manage',
     -- Member of the Month
     'mom:read',
-    'mom:evaluate',
     -- Submit members as investiture candidates
     -- See member list and roles
     'club_roles:read',
@@ -745,7 +742,6 @@ WHERE r.role_name = 'secretary-treasurer'
     'scoring_categories:manage',
     -- Member of the Month
     'mom:read',
-    'mom:evaluate',
     'club_roles:read',
     'insurance:read',
 
@@ -892,6 +888,7 @@ WHERE r.role_name = 'deputy-director'
     'scoring_categories:manage',
     -- Member of the Month
     'mom:read',
+    -- Manual evaluation: section director and deputy director only
     'mom:evaluate',
     'club_roles:read',
     'insurance:read',
@@ -1026,6 +1023,7 @@ WHERE r.role_name = 'director'
     'scoring_categories:manage',
     -- Member of the Month
     'mom:read',
+    -- Manual evaluation: section director and deputy director only
     'mom:evaluate',
     'club_roles:read',
     'insurance:read',
@@ -1405,7 +1403,6 @@ WHERE r.role_name = 'assistant-lf'
 
     -- Member of the Month
     'mom:read',
-    'mom:evaluate',
     'mom:supervise',
 
     -- Post-registration

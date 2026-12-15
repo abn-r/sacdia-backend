@@ -229,7 +229,8 @@ export class MemberOfMonthController {
   @Throttle(namedThrottle({ limit: 5, ttl: 60000 }))
   @ApiOperation({
     summary: 'Disparar evaluación manual de miembro del mes',
-    description: 'Solo directores del club pueden ejecutar esta acción',
+    description:
+      'Solo el director o el subdirector de la sección, y solo si la sección opera ese mes',
   })
   @ApiParam({ name: 'clubId', type: Number })
   @ApiParam({ name: 'sectionId', type: Number })
@@ -240,7 +241,7 @@ export class MemberOfMonthController {
   @ApiResponse({ status: 401, description: 'Missing or invalid JWT' })
   @ApiResponse({
     status: 403,
-    description: 'Solo directores pueden ejecutar esta acción',
+    description: 'Solo el director o el subdirector de la sección',
   })
   @ApiResponse({ status: 404, description: 'Sección no encontrada' })
   async evaluateMemberOfMonth(
