@@ -109,78 +109,6 @@
         ]
       }
     },
-    "/api/v1/notifications/send": {
-      "post": {
-        "operationId": "NotificationsController_sendToUser_v1",
-        "parameters": [],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/SendNotificationDto"
-              }
-            }
-          }
-        },
-        "responses": {
-          "201": {
-            "description": "Notification queued"
-          },
-          "401": {
-            "description": "Missing or invalid JWT"
-          },
-          "403": {
-            "description": "Insufficient permissions — requires notifications:send"
-          }
-        },
-        "security": [
-          {
-            "bearer": []
-          }
-        ],
-        "summary": "Send notification to specific user",
-        "tags": [
-          "Notifications"
-        ]
-      }
-    },
-    "/api/v1/notifications/broadcast": {
-      "post": {
-        "operationId": "NotificationsController_broadcast_v1",
-        "parameters": [],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/BroadcastNotificationDto"
-              }
-            }
-          }
-        },
-        "responses": {
-          "201": {
-            "description": "Broadcast queued"
-          },
-          "401": {
-            "description": "Missing or invalid JWT"
-          },
-          "403": {
-            "description": "Insufficient permissions — requires notifications:broadcast"
-          }
-        },
-        "security": [
-          {
-            "bearer": []
-          }
-        ],
-        "summary": "Send notification to all users",
-        "tags": [
-          "Notifications"
-        ]
-      }
-    },
     "/api/v1/notifications/club/{instanceType}/{instanceId}": {
       "post": {
         "operationId": "NotificationsController_sendToClub_v1",
@@ -207,7 +135,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/BroadcastNotificationDto"
+                "$ref": "#/components/schemas/ClubNotificationDto"
               }
             }
           }
@@ -234,35 +162,9 @@
         ]
       }
     },
-    "/api/v1/notifications/targets/club": {
-      "get": {
-        "operationId": "NotificationsController_getAuthorizedClubTargets_v1",
-        "parameters": [],
-        "responses": {
-          "200": {
-            "description": "Returns only club targets authorized by active assignment scope for notifications:club"
-          },
-          "401": {
-            "description": "Missing or invalid JWT"
-          },
-          "403": {
-            "description": "Insufficient permissions — requires notifications:club"
-          }
-        },
-        "security": [
-          {
-            "bearer": []
-          }
-        ],
-        "summary": "Get authorized club notification targets for current actor",
-        "tags": [
-          "Notifications"
-        ]
-      }
-    },
     "/api/v1/notifications/history": {
       "get": {
-        "description": "Authenticated users see their own inbox. Admins see notification audit logs scoped to their territory/scope; super-admin receives the unfiltered audit trail.",
+        "description": "Every caller sees only their own inbox (notification_deliveries), admins included. The send audit lives under /admin/notifications/sends.",
         "operationId": "NotificationsController_getHistory_v1",
         "parameters": [
           {
@@ -284,7 +186,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Paginated notification history. Regular users get inbox items { delivery_id, read_at, created_at, log_id, title, body, type, target_type, target_id, source }; `target_id` is the club section id for target_type club_section | section_role (the app uses it to open the right section), the recipient's own user id for target_type user, and null for any other target type.",
+            "description": "Paginated inbox of the caller (every role, admins included). Items { delivery_id, read_at, created_at, log_id, title, body, type, target_type, target_id, source }; `target_id` is the club section id for target_type club_section | section_role (the app uses it to open the right section), the recipient's own user id for target_type user, and null for any other target type.",
             "content": {
               "application/json": {
                 "schema": {
@@ -8730,6 +8632,21 @@
         "operationId": "AdminAchievementsController_getAchievements_v1",
         "parameters": [
           {
+            "name": "type",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "enum": [
+                "THRESHOLD",
+                "STREAK",
+                "COMPOUND",
+                "MILESTONE",
+                "COLLECTION"
+              ],
+              "type": "string"
+            }
+          },
+          {
             "name": "categoryId",
             "required": false,
             "in": "query",
@@ -8760,21 +8677,6 @@
             "in": "query",
             "schema": {
               "type": "number"
-            }
-          },
-          {
-            "name": "type",
-            "required": false,
-            "in": "query",
-            "schema": {
-              "enum": [
-                "THRESHOLD",
-                "STREAK",
-                "COMPOUND",
-                "MILESTONE",
-                "COLLECTION"
-              ],
-              "type": "string"
             }
           }
         ],
@@ -16458,7 +16360,9 @@
             "name": "status",
             "required": false,
             "in": "query",
-            "schema": {}
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -19238,39 +19142,86 @@
         ]
       }
     },
-    "/api/v1/admin/notifications/stats": {
+    "/api/v1/admin/notifications/sends": {
       "get": {
-        "description": "Returns active/inactive FCM token counts and a per-day delivery success rate. Requires admin or super-admin global role.",
-        "operationId": "AdminNotificationsController_getStats_v1",
+        "operationId": "AdminNotificationsController_listSends_v1",
         "parameters": [
+          {
+            "name": "origin",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "default": "manual",
+              "type": "string",
+              "enum": [
+                "manual",
+                "auto",
+                "all"
+              ]
+            }
+          },
+          {
+            "name": "dest",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "user",
+                "territory_role",
+                "all",
+                "club_section"
+              ]
+            }
+          },
           {
             "name": "days",
             "required": false,
             "in": "query",
-            "description": "Number of days to include in the daily delivery rate window (1–365)",
             "schema": {
               "default": 30,
-              "example": 30,
+              "type": "number",
+              "enum": [
+                7,
+                30,
+                90,
+                0
+              ]
+            }
+          },
+          {
+            "name": "q",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "maxLength": 100,
+              "type": "string"
+            }
+          },
+          {
+            "name": "before",
+            "required": false,
+            "in": "query",
+            "description": "Exclusive upper day, YYYY-MM-DD",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "day_count",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "minimum": 1,
+              "maximum": 31,
+              "default": 12,
               "type": "number"
             }
           }
         ],
         "responses": {
           "200": {
-            "description": "Notification delivery stats",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/NotificationStatsResponseDto"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "Missing or invalid JWT"
-          },
-          "403": {
-            "description": "Caller does not have admin or super-admin global role"
+            "description": ""
           }
         },
         "security": [
@@ -19278,7 +19229,440 @@
             "bearer": []
           }
         ],
-        "summary": "FCM notification delivery metrics for administrators",
+        "summary": "Day-grouped sends (manual and automatic) in the viewer territory",
+        "tags": [
+          "admin-notifications"
+        ]
+      }
+    },
+    "/api/v1/admin/notifications/sends/summary": {
+      "get": {
+        "operationId": "AdminNotificationsController_sendsSummary_v1",
+        "parameters": [
+          {
+            "name": "days",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "default": 30,
+              "type": "number",
+              "enum": [
+                7,
+                30,
+                90
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Manual sends summary («Últimos 30 días»)",
+        "tags": [
+          "admin-notifications"
+        ]
+      }
+    },
+    "/api/v1/admin/notifications/sends/{logId}": {
+      "get": {
+        "operationId": "AdminNotificationsController_getSend_v1",
+        "parameters": [
+          {
+            "name": "logId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "number"
+            }
+          }
+        ],
+        "responses": {
+          "404": {
+            "description": "NOTIF_NOT_FOUND"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Manual send sheet",
+        "tags": [
+          "admin-notifications"
+        ]
+      }
+    },
+    "/api/v1/admin/notifications/sends/{logId}/recipients": {
+      "get": {
+        "operationId": "AdminNotificationsController_getSendRecipients_v1",
+        "parameters": [
+          {
+            "name": "logId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "number"
+            }
+          },
+          {
+            "name": "read",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "default": "all",
+              "type": "string",
+              "enum": [
+                "all",
+                "read",
+                "unread"
+              ]
+            }
+          },
+          {
+            "name": "q",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "maxLength": 100,
+              "type": "string"
+            }
+          },
+          {
+            "name": "page",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "minimum": 1,
+              "default": 1,
+              "type": "number"
+            }
+          },
+          {
+            "name": "limit",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "minimum": 1,
+              "maximum": 50,
+              "default": 10,
+              "type": "number"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Recipients of a manual send in the viewer scope",
+        "tags": [
+          "admin-notifications"
+        ]
+      }
+    },
+    "/api/v1/admin/notifications/auto/{day}/{source}": {
+      "get": {
+        "operationId": "AdminNotificationsController_getAutoGroup_v1",
+        "parameters": [
+          {
+            "name": "day",
+            "required": true,
+            "in": "path",
+            "description": "YYYY-MM-DD",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "source",
+            "required": true,
+            "in": "path",
+            "description": "Notification source, e.g. activities:created",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "400": {
+            "description": "NOTIF_SOURCE_INVALID"
+          },
+          "404": {
+            "description": "NOTIF_NOT_FOUND"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Automatic group sheet (one source on one day)",
+        "tags": [
+          "admin-notifications"
+        ]
+      }
+    },
+    "/api/v1/admin/notifications/audience": {
+      "get": {
+        "operationId": "AdminNotificationsController_audiencePreview_v1",
+        "parameters": [
+          {
+            "name": "kind",
+            "required": true,
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "territory_role",
+                "all"
+              ]
+            }
+          },
+          {
+            "name": "level",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "division",
+                "union",
+                "local_field",
+                "club",
+                "club_section"
+              ]
+            }
+          },
+          {
+            "name": "id",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "number"
+            }
+          },
+          {
+            "name": "club_type_id",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "number"
+            }
+          },
+          {
+            "name": "audience",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "membership",
+                "board",
+                "counselors",
+                "parents"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "People a territory or «Todos» send would reach",
+        "tags": [
+          "admin-notifications"
+        ]
+      }
+    },
+    "/api/v1/admin/notifications/destinations": {
+      "get": {
+        "operationId": "AdminNotificationsController_destinations_v1",
+        "parameters": [
+          {
+            "name": "level",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "system",
+                "division",
+                "union",
+                "local_field",
+                "club"
+              ]
+            }
+          },
+          {
+            "name": "id",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "number"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Node picker of «Por territorio y rol»",
+        "tags": [
+          "admin-notifications"
+        ]
+      }
+    },
+    "/api/v1/admin/notifications/people": {
+      "get": {
+        "operationId": "AdminNotificationsController_people_v1",
+        "parameters": [
+          {
+            "name": "q",
+            "required": true,
+            "in": "query",
+            "schema": {
+              "minLength": 2,
+              "maxLength": 100,
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "minimum": 1,
+              "maximum": 20,
+              "default": 10,
+              "type": "number"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "«Nombre, correo o club» search in the viewer scope",
+        "tags": [
+          "admin-notifications"
+        ]
+      }
+    },
+    "/api/v1/admin/notifications/sends/user": {
+      "post": {
+        "operationId": "AdminNotificationsController_sendToUser_v1",
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AdminSendToUserDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Send to one person in the sender territory",
+        "tags": [
+          "admin-notifications"
+        ]
+      }
+    },
+    "/api/v1/admin/notifications/sends/territory": {
+      "post": {
+        "operationId": "AdminNotificationsController_sendToTerritory_v1",
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AdminSendToTerritoryDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Send «Por territorio y rol»",
+        "tags": [
+          "admin-notifications"
+        ]
+      }
+    },
+    "/api/v1/admin/notifications/sends/all": {
+      "post": {
+        "operationId": "AdminNotificationsController_sendToAll_v1",
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AdminComposeNotificationDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Send «Todos» (the sender territory, S1)",
         "tags": [
           "admin-notifications"
         ]
@@ -19286,6 +19670,7 @@
     },
     "/api/v1/admin/notifications/categories": {
       "get": {
+        "description": "Additive fields: legacy, legacy_target, sources, reach, sent_30d, last_change.",
         "operationId": "AdminNotificationsController_listCategorySettings_v1",
         "parameters": [],
         "responses": {
@@ -19346,7 +19731,96 @@
             "bearer": []
           }
         ],
-        "summary": "Update a notification category delivery setting",
+        "summary": "Update a notification category delivery setting (audited)",
+        "tags": [
+          "admin-notifications"
+        ]
+      }
+    },
+    "/api/v1/admin/notifications/categories/{category}/impact": {
+      "get": {
+        "operationId": "AdminNotificationsController_categoryImpact_v1",
+        "parameters": [
+          {
+            "name": "category",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "field",
+            "required": true,
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "mobileEnabled",
+                "defaultEnabled"
+              ]
+            }
+          },
+          {
+            "name": "value",
+            "required": true,
+            "in": "query",
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "400": {
+            "description": "NOTIF_INVALID_CATEGORY"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "People affected by switching a category",
+        "tags": [
+          "admin-notifications"
+        ]
+      }
+    },
+    "/api/v1/admin/notifications/categories/{category}/history": {
+      "get": {
+        "operationId": "AdminNotificationsController_categoryHistory_v1",
+        "parameters": [
+          {
+            "name": "category",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "minimum": 1,
+              "maximum": 50,
+              "default": 20,
+              "type": "number"
+            }
+          }
+        ],
+        "responses": {
+          "400": {
+            "description": "NOTIF_INVALID_CATEGORY"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Audited changes of a category switch",
         "tags": [
           "admin-notifications"
         ]
@@ -33194,6 +33668,19 @@
         "operationId": "EvidenceReviewController_getPending_v1",
         "parameters": [
           {
+            "name": "type",
+            "required": false,
+            "in": "query",
+            "description": "Filtrar por tipo de evidencia",
+            "schema": {
+              "enum": [
+                "class",
+                "honor"
+              ],
+              "type": "string"
+            }
+          },
+          {
             "name": "page",
             "required": false,
             "in": "query",
@@ -33209,19 +33696,6 @@
             "description": "Resultados por página (default: 20)",
             "schema": {
               "type": "number"
-            }
-          },
-          {
-            "name": "type",
-            "required": false,
-            "in": "query",
-            "description": "Filtrar por tipo de evidencia",
-            "schema": {
-              "enum": [
-                "class",
-                "honor"
-              ],
-              "type": "string"
             }
           }
         ],
@@ -33345,15 +33819,6 @@
         "operationId": "EvidenceReviewController_getDetail_v1",
         "parameters": [
           {
-            "name": "id",
-            "required": true,
-            "in": "path",
-            "description": "ID del registro",
-            "schema": {
-              "type": "number"
-            }
-          },
-          {
             "name": "type",
             "required": true,
             "in": "path",
@@ -33364,6 +33829,15 @@
                 "honor"
               ],
               "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "description": "ID del registro",
+            "schema": {
+              "type": "number"
             }
           }
         ],
@@ -33391,15 +33865,6 @@
         "operationId": "EvidenceReviewController_approve_v1",
         "parameters": [
           {
-            "name": "id",
-            "required": true,
-            "in": "path",
-            "description": "ID del registro",
-            "schema": {
-              "type": "number"
-            }
-          },
-          {
             "name": "type",
             "required": true,
             "in": "path",
@@ -33410,6 +33875,15 @@
                 "honor"
               ],
               "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "description": "ID del registro",
+            "schema": {
+              "type": "number"
             }
           }
         ],
@@ -33450,15 +33924,6 @@
         "operationId": "EvidenceReviewController_reject_v1",
         "parameters": [
           {
-            "name": "id",
-            "required": true,
-            "in": "path",
-            "description": "ID del registro",
-            "schema": {
-              "type": "number"
-            }
-          },
-          {
             "name": "type",
             "required": true,
             "in": "path",
@@ -33469,6 +33934,15 @@
                 "honor"
               ],
               "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "description": "ID del registro",
+            "schema": {
+              "type": "number"
             }
           }
         ],
@@ -33509,15 +33983,6 @@
         "operationId": "EvidenceReviewController_getHistory_v1",
         "parameters": [
           {
-            "name": "id",
-            "required": true,
-            "in": "path",
-            "description": "ID del registro",
-            "schema": {
-              "type": "number"
-            }
-          },
-          {
             "name": "type",
             "required": true,
             "in": "path",
@@ -33528,6 +33993,15 @@
                 "honor"
               ],
               "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "description": "ID del registro",
+            "schema": {
+              "type": "number"
             }
           }
         ],
@@ -35353,7 +35827,7 @@
     },
     "/api/v1/clubs/{clubId}/sections/{sectionId}/member-of-month/evaluate": {
       "post": {
-        "description": "Solo directores del club pueden ejecutar esta acción",
+        "description": "Solo el director o el subdirector de la sección, y solo si la sección opera ese mes",
         "operationId": "MemberOfMonthController_evaluateMemberOfMonth_v1",
         "parameters": [
           {
@@ -35391,7 +35865,7 @@
             "description": "Missing or invalid JWT"
           },
           "403": {
-            "description": "Solo directores pueden ejecutar esta acción"
+            "description": "Solo el director o el subdirector de la sección"
           },
           "404": {
             "description": "Sección no encontrada"
@@ -35656,6 +36130,30 @@
             "description": "Buscar por título del recurso",
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "name": "sort",
+            "required": false,
+            "in": "query",
+            "description": "Orden: recent (más recientes; en Eliminados, por fecha de borrado), name (título A–Z), size (más pesados primero)",
+            "schema": {
+              "default": "recent",
+              "type": "string",
+              "enum": [
+                "recent",
+                "name",
+                "size"
+              ]
+            }
+          },
+          {
+            "name": "no_club_type",
+            "required": false,
+            "in": "query",
+            "description": "true = solo recursos para todos los clubes (sin tipo de club)",
+            "schema": {
+              "type": "boolean"
             }
           }
         ],
@@ -35935,6 +36433,30 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "sort",
+            "required": false,
+            "in": "query",
+            "description": "Orden: recent (más recientes; en Eliminados, por fecha de borrado), name (título A–Z), size (más pesados primero)",
+            "schema": {
+              "default": "recent",
+              "type": "string",
+              "enum": [
+                "recent",
+                "name",
+                "size"
+              ]
+            }
+          },
+          {
+            "name": "no_club_type",
+            "required": false,
+            "in": "query",
+            "description": "true = solo recursos para todos los clubes (sin tipo de club)",
+            "schema": {
+              "type": "boolean"
+            }
           }
         ],
         "responses": {
@@ -36027,6 +36549,295 @@
         ]
       }
     },
+    "/api/v1/resources/summary": {
+      "get": {
+        "description": "Publicados, publicados por mi territorio, nuevos en 30 días, conteo por tipo y eliminados (null sin resources:delete). Mismos filtros que la lista salvo resource_type.",
+        "operationId": "ResourcesController_summary_v1",
+        "parameters": [
+          {
+            "name": "resource_type",
+            "required": false,
+            "in": "query",
+            "description": "Filtrar por tipo de recurso",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "document",
+                "audio",
+                "image",
+                "video_link",
+                "text"
+              ]
+            }
+          },
+          {
+            "name": "resource_category_id",
+            "required": false,
+            "in": "query",
+            "description": "Filtrar por ID de categoría",
+            "schema": {
+              "type": "number"
+            }
+          },
+          {
+            "name": "club_type_id",
+            "required": false,
+            "in": "query",
+            "description": "Filtrar por ID de tipo de club",
+            "schema": {
+              "type": "number"
+            }
+          },
+          {
+            "name": "scope_level",
+            "required": false,
+            "in": "query",
+            "description": "Filtrar por nivel de alcance",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "system",
+                "division",
+                "union",
+                "local_field"
+              ]
+            }
+          },
+          {
+            "name": "scope_id",
+            "required": false,
+            "in": "query",
+            "description": "Filtrar por ID del ámbito (división, unión o campo local)",
+            "schema": {
+              "type": "number"
+            }
+          },
+          {
+            "name": "page",
+            "required": false,
+            "in": "query",
+            "description": "Número de página",
+            "schema": {
+              "default": 1,
+              "type": "number"
+            }
+          },
+          {
+            "name": "limit",
+            "required": false,
+            "in": "query",
+            "description": "Resultados por página",
+            "schema": {
+              "maximum": 100,
+              "default": 20,
+              "type": "number"
+            }
+          },
+          {
+            "name": "search",
+            "required": false,
+            "in": "query",
+            "description": "Buscar por título del recurso",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "sort",
+            "required": false,
+            "in": "query",
+            "description": "Orden: recent (más recientes; en Eliminados, por fecha de borrado), name (título A–Z), size (más pesados primero)",
+            "schema": {
+              "default": "recent",
+              "type": "string",
+              "enum": [
+                "recent",
+                "name",
+                "size"
+              ]
+            }
+          },
+          {
+            "name": "no_club_type",
+            "required": false,
+            "in": "query",
+            "description": "true = solo recursos para todos los clubes (sin tipo de club)",
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Resumen"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Resumen de recursos (panel)",
+        "tags": [
+          "Resources"
+        ]
+      }
+    },
+    "/api/v1/resources/trash": {
+      "get": {
+        "description": "Recursos eliminados en el territorio del actor o debajo de él. Solo se restauran los del territorio exacto (`can_restore`). Orden por defecto: fecha de borrado.",
+        "operationId": "ResourcesController_findTrash_v1",
+        "parameters": [
+          {
+            "name": "resource_type",
+            "required": false,
+            "in": "query",
+            "description": "Filtrar por tipo de recurso",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "document",
+                "audio",
+                "image",
+                "video_link",
+                "text"
+              ]
+            }
+          },
+          {
+            "name": "resource_category_id",
+            "required": false,
+            "in": "query",
+            "description": "Filtrar por ID de categoría",
+            "schema": {
+              "type": "number"
+            }
+          },
+          {
+            "name": "club_type_id",
+            "required": false,
+            "in": "query",
+            "description": "Filtrar por ID de tipo de club",
+            "schema": {
+              "type": "number"
+            }
+          },
+          {
+            "name": "scope_level",
+            "required": false,
+            "in": "query",
+            "description": "Filtrar por nivel de alcance",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "system",
+                "division",
+                "union",
+                "local_field"
+              ]
+            }
+          },
+          {
+            "name": "scope_id",
+            "required": false,
+            "in": "query",
+            "description": "Filtrar por ID del ámbito (división, unión o campo local)",
+            "schema": {
+              "type": "number"
+            }
+          },
+          {
+            "name": "page",
+            "required": false,
+            "in": "query",
+            "description": "Número de página",
+            "schema": {
+              "default": 1,
+              "type": "number"
+            }
+          },
+          {
+            "name": "limit",
+            "required": false,
+            "in": "query",
+            "description": "Resultados por página",
+            "schema": {
+              "maximum": 100,
+              "default": 20,
+              "type": "number"
+            }
+          },
+          {
+            "name": "search",
+            "required": false,
+            "in": "query",
+            "description": "Buscar por título del recurso",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "sort",
+            "required": false,
+            "in": "query",
+            "description": "Orden: recent (más recientes; en Eliminados, por fecha de borrado), name (título A–Z), size (más pesados primero)",
+            "schema": {
+              "default": "recent",
+              "type": "string",
+              "enum": [
+                "recent",
+                "name",
+                "size"
+              ]
+            }
+          },
+          {
+            "name": "no_club_type",
+            "required": false,
+            "in": "query",
+            "description": "true = solo recursos para todos los clubes (sin tipo de club)",
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Lista paginada de eliminados"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Recursos eliminados (panel)",
+        "tags": [
+          "Resources"
+        ]
+      }
+    },
+    "/api/v1/resources/publish-targets": {
+      "get": {
+        "description": "super-admin: sistema y cada división, unión y campo local activos; los demás: su territorio.",
+        "operationId": "ResourcesController_publishTargets_v1",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "Niveles y territorios"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Dónde puede publicar el actor",
+        "tags": [
+          "Resources"
+        ]
+      }
+    },
     "/api/v1/resources/{id}": {
       "get": {
         "description": "Devuelve el recurso con su URL firmada (si tiene archivo).",
@@ -36108,7 +36919,7 @@
         ]
       },
       "delete": {
-        "description": "Desactiva el recurso (soft delete). El archivo en R2 no se elimina.",
+        "description": "Lo mueve a «Eliminados» (soft delete con fecha y autor). El archivo en R2 no se elimina. Solo en el territorio exacto del actor (super-admin: cualquiera).",
         "operationId": "ResourcesController_remove_v1",
         "parameters": [
           {
@@ -36177,6 +36988,77 @@
         ]
       }
     },
+    "/api/v1/resources/{id}/overview": {
+      "get": {
+        "description": "Recurso + URL firmada + alcance (clubes y personas) + «Cómo lo ve un miembro» + permisos del actor. Los eliminados solo para quien tiene resources:delete en su territorio o debajo.",
+        "operationId": "ResourcesController_overview_v1",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "description": "UUID del recurso",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Detalle"
+          },
+          "404": {
+            "description": "Recurso no encontrado"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Detalle del recurso para el panel",
+        "tags": [
+          "Resources"
+        ]
+      }
+    },
+    "/api/v1/resources/{id}/restore": {
+      "post": {
+        "description": "Solo en el territorio exacto del actor (super-admin: cualquiera). 409 si no está eliminado.",
+        "operationId": "ResourcesController_restore_v1",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "description": "UUID del recurso",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Recurso restaurado"
+          },
+          "404": {
+            "description": "Recurso no encontrado"
+          },
+          "409": {
+            "description": "El recurso no está eliminado"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Restaurar recurso eliminado",
+        "tags": [
+          "Resources"
+        ]
+      }
+    },
     "/api/v1/resource-categories": {
       "post": {
         "operationId": "ResourceCategoriesController_create_v1",
@@ -36219,6 +37101,16 @@
             "name": "includeInactive",
             "required": false,
             "in": "query",
+            "description": "Incluye las categorías desactivadas (solo para quien tiene resource_categories:update; se ignora para los demás)",
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "with_counts",
+            "required": false,
+            "in": "query",
+            "description": "Añade resource_count (recursos activos de cada categoría); no usa la caché",
             "schema": {
               "type": "boolean"
             }
@@ -36240,7 +37132,7 @@
             "bearer": []
           }
         ],
-        "summary": "Listar categorías de recursos. Por defecto solo activas; includeInactive=true las incluye todas para quien tiene resource_categories:update (se ignora para los demás).",
+        "summary": "Listar categorías de recursos. Por defecto solo activas; includeInactive=true las incluye todas para quien tiene resource_categories:update (se ignora para los demás). with_counts=true añade resource_count (recursos activos) sin caché.",
         "tags": [
           "resource-categories"
         ]
@@ -36343,7 +37235,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Categoría desactivada"
+            "description": "Categoría eliminada"
           },
           "400": {
             "description": "Categoría tiene recursos activos"
@@ -36363,7 +37255,7 @@
             "bearer": []
           }
         ],
-        "summary": "Desactivar categoría de recurso (soft delete)",
+        "summary": "Eliminar categoría de recurso (definitivo si no tiene recursos activos; los eliminados quedan sin categoría)",
         "tags": [
           "resource-categories"
         ]
@@ -42281,11 +43173,7 @@
       }
     },
     "schemas": {
-      "SendNotificationDto": {
-        "type": "object",
-        "properties": {}
-      },
-      "BroadcastNotificationDto": {
+      "ClubNotificationDto": {
         "type": "object",
         "properties": {}
       },
@@ -47721,70 +48609,106 @@
           }
         }
       },
-      "DailyDeliveryRateDto": {
+      "AdminSendToUserDto": {
         "type": "object",
         "properties": {
-          "date": {
+          "title": {
             "type": "string",
-            "description": "Date bucket (YYYY-MM-DD)",
-            "example": "2026-04-23"
+            "maxLength": 255
           },
-          "tokens_sent": {
-            "type": "number",
-            "description": "Total FCM tokens to which the notification was sent",
-            "example": 142
+          "body": {
+            "type": "string",
+            "maxLength": 500
           },
-          "tokens_failed": {
-            "type": "number",
-            "description": "Total FCM tokens that failed delivery",
-            "example": 3
+          "client_request_id": {
+            "type": "string",
+            "description": "Double-click guard (one per open sheet)"
           },
-          "success_rate": {
-            "type": "object",
-            "description": "Delivery success rate (0–1). Null when both sent and failed are 0.",
-            "example": 0.979,
-            "nullable": true
+          "user_id": {
+            "type": "string"
           }
         },
         "required": [
-          "date",
-          "tokens_sent",
-          "tokens_failed",
-          "success_rate"
+          "title",
+          "body",
+          "user_id"
         ]
       },
-      "NotificationStatsResponseDto": {
+      "AdminSendToTerritoryDto": {
         "type": "object",
         "properties": {
-          "activeTokens": {
-            "type": "number",
-            "description": "Number of currently active FCM tokens across all users",
-            "example": 387
+          "title": {
+            "type": "string",
+            "maxLength": 255
           },
-          "inactiveTokens30d": {
-            "type": "number",
-            "description": "Number of inactive tokens whose last_used falls within the past 30 days",
-            "example": 14
+          "body": {
+            "type": "string",
+            "maxLength": 500
           },
-          "dailyDeliveryRate": {
-            "description": "Per-day delivery breakdown ordered by date descending",
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/DailyDeliveryRateDto"
-            }
+          "client_request_id": {
+            "type": "string",
+            "description": "Double-click guard (one per open sheet)"
+          },
+          "level": {
+            "type": "string",
+            "enum": [
+              "division",
+              "union",
+              "local_field",
+              "club",
+              "club_section"
+            ]
+          },
+          "id": {
+            "type": "number"
+          },
+          "club_type_id": {
+            "type": "number"
+          },
+          "audience": {
+            "type": "string",
+            "enum": [
+              "membership",
+              "board",
+              "counselors",
+              "parents"
+            ]
           }
         },
         "required": [
-          "activeTokens",
-          "inactiveTokens30d",
-          "dailyDeliveryRate"
+          "title",
+          "body",
+          "level",
+          "id",
+          "audience"
+        ]
+      },
+      "AdminComposeNotificationDto": {
+        "type": "object",
+        "properties": {
+          "title": {
+            "type": "string",
+            "maxLength": 255
+          },
+          "body": {
+            "type": "string",
+            "maxLength": 500
+          },
+          "client_request_id": {
+            "type": "string",
+            "description": "Double-click guard (one per open sheet)"
+          }
+        },
+        "required": [
+          "title",
+          "body"
         ]
       },
       "NotificationCategorySettingDto": {
         "type": "object",
         "properties": {
           "id": {
-            "type": "object",
+            "type": "string",
             "example": "activities"
           },
           "mobileEnabled": {
@@ -53395,38 +54319,15 @@
             "type": "string",
             "description": "Descripción del recurso"
           },
-          "resource_type": {
-            "type": "string",
-            "description": "Tipo de recurso",
-            "enum": [
-              "document",
-              "audio",
-              "image",
-              "video_link",
-              "text"
-            ]
-          },
           "resource_category_id": {
-            "type": "number",
-            "description": "ID de la categoría del recurso"
+            "type": "object",
+            "description": "ID de la categoría; null = sin categoría",
+            "nullable": true
           },
           "club_type_id": {
-            "type": "number",
-            "description": "ID del tipo de club. NULL = aplica a todos los tipos de club"
-          },
-          "scope_level": {
-            "type": "string",
-            "description": "Nivel de alcance del recurso",
-            "enum": [
-              "system",
-              "division",
-              "union",
-              "local_field"
-            ]
-          },
-          "scope_id": {
-            "type": "number",
-            "description": "ID del ámbito (division_id, union_id o local_field_id). NULL para scope system."
+            "type": "object",
+            "description": "ID del tipo de club; null = todos los clubes",
+            "nullable": true
           },
           "external_url": {
             "type": "string",
@@ -53436,10 +54337,6 @@
           "content": {
             "type": "string",
             "description": "Contenido de texto para recursos de tipo text"
-          },
-          "active": {
-            "type": "boolean",
-            "description": "Estado activo/inactivo del recurso"
           }
         }
       },

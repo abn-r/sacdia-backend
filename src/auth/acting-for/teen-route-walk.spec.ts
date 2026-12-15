@@ -294,7 +294,7 @@ const NEVER_SCOPE_FAMILIES: RegExp[] = [
   /^[A-Z]+ \/certifications(\/|$)/,
   /^[A-Z]+ \/club-sections(\/|$)/,
   /^POST \/qr\/(validate|scan)$/,
-  /^POST \/notifications\/(send|broadcast|club)/,
+  /^POST \/notifications\/club\//,
   /^GET \/legal\/current$/,
 ];
 

@@ -41,8 +41,6 @@ import {
   AdminSendToTerritoryDto,
   AdminSendToUserDto,
   NotificationCategorySettingDto,
-  NotificationStatsQueryDto,
-  NotificationStatsResponseDto,
   PatchNotificationCategorySettingDto,
 } from './dto';
 import { AdminNotificationsService } from './admin-notifications.service';
@@ -82,30 +80,6 @@ export class AdminNotificationsController {
 
   private viewer(req: AdminRequest) {
     return this.audience.resolveViewer(req.authorizationProfile, req.user.sub);
-  }
-
-  @Get('stats')
-  @RequirePermissions('notifications:read_history')
-  @AuthorizationResource({ type: 'global' })
-  @ApiOperation({
-    summary: 'FCM notification delivery metrics for administrators (legacy)',
-    description:
-      'Returns active/inactive FCM token counts and a per-day delivery success rate. ' +
-      'Kept this round; the V2 panel reads /sends/summary.',
-  })
-  @ApiOkResponse({
-    description: 'Notification delivery stats',
-    type: NotificationStatsResponseDto,
-  })
-  @ApiResponse({ status: 401, description: 'Missing or invalid JWT' })
-  @ApiResponse({
-    status: 403,
-    description: 'Not an admin, or missing notifications:read_history',
-  })
-  async getStats(
-    @Query() query: NotificationStatsQueryDto,
-  ): Promise<NotificationStatsResponseDto> {
-    return this.adminNotificationsService.getStats(query);
   }
 
   // ---------------------------------------------------------------------------

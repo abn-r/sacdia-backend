@@ -36,8 +36,6 @@ import {
   IsIn,
   MaxLength,
 } from 'class-validator';
-import { NotificationAudienceService } from './audience/notification-audience.service';
-import type { ResolvedAuthorizationProfile } from '../common/services/authorization-context.service';
 import { FCM_TOKEN_KINDS, type FcmTokenKind } from './fcm-targets';
 import {
   AuthorizationResource,
@@ -64,42 +62,6 @@ class UpdatePreferenceDto {
   declare enabled: boolean;
 }
 
-class SendNotificationDto {
-  @IsString()
-  @IsNotEmpty()
-  declare userId: string;
-
-  @IsString()
-  @IsNotEmpty()
-  @MaxLength(255)
-  declare title: string;
-
-  @IsString()
-  @IsNotEmpty()
-  @MaxLength(500)
-  declare body: string;
-
-  @IsObject()
-  @IsOptional()
-  data?: Record<string, string>;
-}
-
-class BroadcastNotificationDto {
-  @IsString()
-  @IsNotEmpty()
-  @MaxLength(255)
-  declare title: string;
-
-  @IsString()
-  @IsNotEmpty()
-  @MaxLength(500)
-  declare body: string;
-
-  @IsObject()
-  @IsOptional()
-  data?: Record<string, string>;
-}
-
 /** Club send from the app: only the title is capped (DB VarChar(255)). */
 class ClubNotificationDto {
   @IsString()
@@ -115,11 +77,6 @@ class ClubNotificationDto {
   @IsOptional()
   data?: Record<string, string>;
 }
-
-type ProfiledRequest = {
-  user: { sub: string };
-  authorizationProfile?: ResolvedAuthorizationProfile;
-};
 
 export class RegisterFcmTokenDto {
   @IsString()
@@ -149,70 +106,7 @@ export class NotificationsController {
     private notificationsService: NotificationsService,
     private fcmTokensService: FcmTokensService,
     private preferencesService: NotificationPreferencesService,
-    private audience: NotificationAudienceService,
   ) {}
-
-  @Post('send')
-  @RequirePermissions('notifications:send')
-  @AuthorizationResource({ type: 'global' })
-  @ApiOperation({ summary: 'Send notification to specific user' })
-  @ApiResponse({ status: 201, description: 'Notification queued' })
-  @ApiResponse({ status: 401, description: 'Missing or invalid JWT' })
-  @ApiResponse({
-    status: 403,
-    description: 'Insufficient permissions — requires notifications:send',
-  })
-  async sendToUser(
-    @Body() dto: SendNotificationDto,
-    @Request() req: ProfiledRequest,
-  ) {
-    // Territory check (Notifications V2 §3.4): the person must be in the
-    // sender's territory and active.
-    const viewer = await this.audience.resolveViewer(
-      req.authorizationProfile,
-      req.user.sub,
-    );
-    await this.audience.assertUserRecipient(viewer, dto.userId);
-    return this.notificationsService.sendToUser(
-      dto,
-      req.user.sub,
-      'admin:manual_send',
-      { destination: await this.audience.userDestination(dto.userId) },
-    );
-  }
-
-  @Post('broadcast')
-  @RequirePermissions('notifications:broadcast')
-  @AuthorizationResource({ type: 'global' })
-  @ApiOperation({ summary: 'Send notification to all users' })
-  @ApiResponse({ status: 201, description: 'Broadcast queued' })
-  @ApiResponse({ status: 401, description: 'Missing or invalid JWT' })
-  @ApiResponse({
-    status: 403,
-    description: 'Insufficient permissions — requires notifications:broadcast',
-  })
-  async broadcast(
-    @Body() dto: BroadcastNotificationDto,
-    @Request() req: ProfiledRequest,
-  ) {
-    // S1: «Todos» reaches the sender's territory only (super-admin: system).
-    const viewer = await this.audience.resolveViewer(
-      req.authorizationProfile,
-      req.user.sub,
-    );
-    return this.notificationsService.broadcast(
-      dto,
-      req.user.sub,
-      'admin:broadcast',
-      {
-        usersWhere:
-          viewer.scope.level === 'all'
-            ? undefined
-            : await this.audience.viewerUsersWhere(viewer),
-        destination: this.audience.allDestination(viewer),
-      },
-    );
-  }
 
   @Post('club/:instanceType/:instanceId')
   @RequirePermissions('notifications:club')
@@ -243,33 +137,13 @@ export class NotificationsController {
     );
   }
 
-  @Get('targets/club')
-  @RequirePermissions('notifications:club')
-  @AuthorizationResource({ type: 'active_assignment' })
-  @ApiOperation({
-    summary: 'Get authorized club notification targets for current actor',
-  })
-  @ApiResponse({
-    status: 200,
-    description:
-      'Returns only club targets authorized by active assignment scope for notifications:club',
-  })
-  @ApiResponse({ status: 401, description: 'Missing or invalid JWT' })
-  @ApiResponse({
-    status: 403,
-    description: 'Insufficient permissions — requires notifications:club',
-  })
-  async getAuthorizedClubTargets(@Request() req) {
-    return this.notificationsService.getAuthorizedClubTargets(req.user.sub);
-  }
-
   @Get('history')
   @ActingScope('self:read')
   @SkipPermissions()
   @ApiResponse({
     status: 200,
     description:
-      "Paginated notification history. Regular users get inbox items { delivery_id, read_at, created_at, log_id, title, body, type, target_type, target_id, source }; `target_id` is the club section id for target_type club_section | section_role (the app uses it to open the right section), the recipient's own user id for target_type user, and null for any other target type.",
+      "Paginated inbox of the caller (every role, admins included). Items { delivery_id, read_at, created_at, log_id, title, body, type, target_type, target_id, source }; `target_id` is the club section id for target_type club_section | section_role (the app uses it to open the right section), the recipient's own user id for target_type user, and null for any other target type.",
     schema: {
       example: {
         data: [
@@ -297,7 +171,7 @@ export class NotificationsController {
   @ApiOperation({
     summary: 'Get paginated notification history',
     description:
-      'Authenticated users see their own inbox. Admins see notification audit logs scoped to their territory/scope; super-admin receives the unfiltered audit trail.',
+      'Every caller sees only their own inbox (notification_deliveries), admins included. The send audit lives under /admin/notifications/sends.',
   })
   async getHistory(
     @Query('page', new DefaultValuePipe(1), ParseIntPipe) page: number,
