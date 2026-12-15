@@ -2044,7 +2044,7 @@ ON CONFLICT (role_id, permission_id) DO NOTHING;
 -- ============================
 -- Categories are one global list (decision S3, 2026-12-15): super-admin,
 -- admin and assistant-admin create and edit them; territorial roles only
--- read. Same rows as migration 20261215120000_resource_categories_system_only.
+-- read. Same rows as migration 20261215121000_resource_categories_system_only.
 INSERT INTO role_permissions (role_permission_id, role_id, permission_id)
 SELECT gen_random_uuid(), r.role_id, p.permission_id
 FROM roles r
@@ -3041,7 +3041,7 @@ ON CONFLICT (role_id, permission_id) DO NOTHING;
 -- admin keeps resource_categories:delete (decision S3, 2026-12-15). Territorial
 -- roles no longer hold it, so the block above stops granting it: explicit grant.
 -- assistant-admin never gets :delete. Same row as migration
--- 20261215120000_resource_categories_system_only.
+-- 20261215121000_resource_categories_system_only.
 INSERT INTO role_permissions (role_permission_id, role_id, permission_id)
 SELECT gen_random_uuid(), r.role_id, p.permission_id
 FROM roles r
