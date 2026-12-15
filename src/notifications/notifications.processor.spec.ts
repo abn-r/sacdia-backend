@@ -16,6 +16,7 @@ jest.mock('../config/firebase-admin.module', () => ({
   },
 }));
 
+import { NotificationChunkDeliveryService } from './notification-chunk-delivery.service';
 import { Test, TestingModule } from '@nestjs/testing';
 import { Job } from 'bullmq';
 import {
@@ -146,6 +147,7 @@ describe('NotificationsProcessor — realtime.invalidate', () => {
           provide: ClubDataRecipientsService,
           useValue: mockClubDataRecipients,
         },
+        NotificationChunkDeliveryService,
       ],
     }).compile();
 
@@ -598,6 +600,7 @@ describe('NotificationsProcessor — realtime.invalidate (authorization, per use
           provide: ClubDataRecipientsService,
           useValue: mockClubDataRecipients,
         },
+        NotificationChunkDeliveryService,
       ],
     }).compile();
 
@@ -790,6 +793,7 @@ describe('NotificationsProcessor — send-to-club-members', () => {
           provide: ClubDataRecipientsService,
           useValue: mockClubDataRecipients,
         },
+        NotificationChunkDeliveryService,
       ],
     }).compile();
 
@@ -1005,6 +1009,7 @@ describe('NotificationsProcessor — broadcast-chunk', () => {
           provide: ClubDataRecipientsService,
           useValue: mockClubDataRecipients,
         },
+        NotificationChunkDeliveryService,
       ],
     }).compile();
 
@@ -1201,6 +1206,7 @@ describe('NotificationsProcessor — dependent push routing', () => {
           provide: ClubDataRecipientsService,
           useValue: mockClubDataRecipients,
         },
+        NotificationChunkDeliveryService,
       ],
     }).compile();
 
@@ -1460,6 +1466,7 @@ describe('NotificationsProcessor — club data recipients gate', () => {
           provide: ClubDataRecipientsService,
           useValue: mockClubDataRecipients,
         },
+        NotificationChunkDeliveryService,
       ],
     }).compile();
 

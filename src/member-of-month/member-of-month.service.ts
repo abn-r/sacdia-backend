@@ -23,6 +23,15 @@ import { ECCLESIASTICAL_YEAR_TIMEZONE } from '../common/services/ecclesiastical-
 import { currentMonthInTimeZone } from '../common/clock/previous-month';
 import { loadOperatingSections } from '../reports/operating-sections';
 
+/**
+ * Section leadership for Member of the month: the only club roles that may
+ * trigger the manual evaluation and the ones told about the winners.
+ */
+const SECTION_DIRECTOR_ROLES: string[] = [
+  ClubRole.DIRECTOR,
+  ClubRole.DEPUTY_DIRECTOR,
+];
+
 const COORDINATOR_ROLES = new Set([
   GlobalRole.COORDINATOR,
   GlobalRole.ZONE_COORDINATOR,
@@ -737,7 +746,7 @@ export class MemberOfMonthService {
             status: 'active',
             roles: {
               role_name: {
-                in: [ClubRole.DIRECTOR, 'sub-director', 'directora'],
+                in: SECTION_DIRECTOR_ROLES,
               },
             },
           },
@@ -821,7 +830,7 @@ export class MemberOfMonthService {
           active: true,
           status: 'active',
           roles: {
-            role_name: { in: [ClubRole.DIRECTOR, 'sub-director', 'directora'] },
+            role_name: { in: SECTION_DIRECTOR_ROLES },
           },
         },
         select: { assignment_id: true },

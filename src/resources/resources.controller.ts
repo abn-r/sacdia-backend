@@ -3,6 +3,8 @@ import {
   Controller,
   Delete,
   Get,
+  HttpCode,
+  HttpStatus,
   Param,
   Patch,
   Post,
@@ -191,6 +193,50 @@ export class ResourcesController {
   }
 
   // ---------------------------------------------------------------------------
+  // Literal GET routes go BEFORE `:id` (Nest matches in declaration order).
+  // ---------------------------------------------------------------------------
+
+  @Get('summary')
+  @RequirePermissions('resources:read')
+  @ApiOperation({
+    summary: 'Resumen de recursos (panel)',
+    description:
+      'Publicados, publicados por mi territorio, nuevos en 30 días, conteo por tipo y ' +
+      'eliminados (null sin resources:delete). Mismos filtros que la lista salvo resource_type.',
+  })
+  @ApiResponse({ status: 200, description: 'Resumen' })
+  async summary(@Query() query: ResourceQueryDto, @Request() req: any) {
+    const data = await this.resourcesService.summary(query, req.authorization);
+    return { status: 'success', data };
+  }
+
+  @Get('trash')
+  @RequirePermissions('resources:delete')
+  @ApiOperation({
+    summary: 'Recursos eliminados (panel)',
+    description:
+      'Recursos eliminados en el territorio del actor o debajo de él. Solo se restauran ' +
+      'los del territorio exacto (`can_restore`). Orden por defecto: fecha de borrado.',
+  })
+  @ApiResponse({ status: 200, description: 'Lista paginada de eliminados' })
+  async findTrash(@Query() query: ResourceQueryDto, @Request() req: any) {
+    return this.resourcesService.findTrash(query, req.authorization);
+  }
+
+  @Get('publish-targets')
+  @RequirePermissions('resources:create')
+  @ApiOperation({
+    summary: 'Dónde puede publicar el actor',
+    description:
+      'super-admin: sistema y cada división, unión y campo local activos; los demás: su territorio.',
+  })
+  @ApiResponse({ status: 200, description: 'Niveles y territorios' })
+  async publishTargets(@Request() req: any) {
+    const data = await this.resourcesService.publishTargets(req.authorization);
+    return { status: 'success', data };
+  }
+
+  // ---------------------------------------------------------------------------
   // GET /resources/:id — Obtener recurso con URL firmada
   // ---------------------------------------------------------------------------
 
@@ -243,6 +289,29 @@ export class ResourcesController {
   }
 
   // ---------------------------------------------------------------------------
+  // GET /resources/:id/overview — Hoja del panel (alcance y vista de miembro)
+  // ---------------------------------------------------------------------------
+
+  @Get(':id/overview')
+  @RequirePermissions('resources:read')
+  @ApiOperation({
+    summary: 'Detalle del recurso para el panel',
+    description:
+      'Recurso + URL firmada + alcance (clubes y personas) + «Cómo lo ve un miembro» + ' +
+      'permisos del actor. Los eliminados solo para quien tiene resources:delete en su territorio o debajo.',
+  })
+  @ApiParam({ name: 'id', type: String, description: 'UUID del recurso' })
+  @ApiResponse({ status: 200, description: 'Detalle' })
+  @ApiResponse({ status: 404, description: 'Recurso no encontrado' })
+  async overview(
+    @Param('id', ParseUuidParamPipe) id: string,
+    @Request() req: any,
+  ) {
+    const data = await this.resourcesService.overview(id, req.authorization);
+    return { status: 'success', data };
+  }
+
+  // ---------------------------------------------------------------------------
   // PATCH /resources/:id — Actualizar metadatos del recurso
   // ---------------------------------------------------------------------------
 
@@ -284,7 +353,8 @@ export class ResourcesController {
   @ApiOperation({
     summary: 'Eliminar recurso',
     description:
-      'Desactiva el recurso (soft delete). El archivo en R2 no se elimina.',
+      'Lo mueve a «Eliminados» (soft delete con fecha y autor). El archivo en R2 no se elimina. ' +
+      'Solo en el territorio exacto del actor (super-admin: cualquiera).',
   })
   @ApiParam({ name: 'id', type: String, description: 'UUID del recurso' })
   @ApiResponse({ status: 200, description: 'Recurso eliminado correctamente' })
@@ -293,7 +363,35 @@ export class ResourcesController {
     @Param('id', ParseUuidParamPipe) id: string,
     @Request() req: any,
   ) {
-    const data = await this.resourcesService.remove(id, req.authorization);
+    const data = await this.resourcesService.remove(
+      id,
+      req.authorization,
+      req.user.sub,
+    );
+    return { status: 'success', data };
+  }
+
+  // ---------------------------------------------------------------------------
+  // POST /resources/:id/restore — Restaurar desde «Eliminados»
+  // ---------------------------------------------------------------------------
+
+  @Post(':id/restore')
+  @HttpCode(HttpStatus.OK)
+  @RequirePermissions('resources:delete')
+  @ApiOperation({
+    summary: 'Restaurar recurso eliminado',
+    description:
+      'Solo en el territorio exacto del actor (super-admin: cualquiera). 409 si no está eliminado.',
+  })
+  @ApiParam({ name: 'id', type: String, description: 'UUID del recurso' })
+  @ApiResponse({ status: 200, description: 'Recurso restaurado' })
+  @ApiResponse({ status: 404, description: 'Recurso no encontrado' })
+  @ApiResponse({ status: 409, description: 'El recurso no está eliminado' })
+  async restore(
+    @Param('id', ParseUuidParamPipe) id: string,
+    @Request() req: any,
+  ) {
+    const data = await this.resourcesService.restore(id, req.authorization);
     return { status: 'success', data };
   }
 }

@@ -14,7 +14,6 @@ import {
   ApiBearerAuth,
   ApiOperation,
   ApiParam,
-  ApiQuery,
   ApiResponse,
   ApiTags,
 } from '@nestjs/swagger';
@@ -27,6 +26,7 @@ import { AuthorizationContextService } from '../common/services/authorization-co
 import { JwtAuthGuard, PermissionsGuard } from '../common/guards';
 import { CreateResourceCategoryDto } from './dto/create-resource-category.dto';
 import { UpdateResourceCategoryDto } from './dto/update-resource-category.dto';
+import { ResourceCategoryQueryDto } from './dto/resource-category-query.dto';
 import { ResourceCategoriesService } from './resource-categories.service';
 import { ActingScope } from '../auth/acting-for/acting-scope.decorator';
 
@@ -61,9 +61,8 @@ export class ResourceCategoriesController {
   @RequirePermissions('resource_categories:read')
   @ApiOperation({
     summary:
-      'Listar categorías de recursos. Por defecto solo activas; includeInactive=true las incluye todas para quien tiene resource_categories:update (se ignora para los demás).',
+      'Listar categorías de recursos. Por defecto solo activas; includeInactive=true las incluye todas para quien tiene resource_categories:update (se ignora para los demás). with_counts=true añade resource_count (recursos activos) sin caché.',
   })
-  @ApiQuery({ name: 'includeInactive', required: false, type: Boolean })
   @ApiResponse({ status: 200, description: 'Lista de categorías' })
   @ApiResponse({ status: 401, description: 'Missing or invalid JWT' })
   @ApiResponse({
@@ -72,11 +71,12 @@ export class ResourceCategoriesController {
   })
   async findAll(
     @CurrentUser() user: { user_id: string },
-    @Query('includeInactive') includeInactive?: string,
+    @Query() query: ResourceCategoryQueryDto,
   ) {
     const data = await this.service.findAll({
       includeInactive:
-        includeInactive === 'true' && (await this.canManage(user.user_id)),
+        query.includeInactive === true && (await this.canManage(user.user_id)),
+      withCounts: query.with_counts === true,
     });
     return { status: 'success', data };
   }
@@ -129,9 +129,12 @@ export class ResourceCategoriesController {
 
   @Delete(':id')
   @RequirePermissions('resource_categories:delete')
-  @ApiOperation({ summary: 'Desactivar categoría de recurso (soft delete)' })
+  @ApiOperation({
+    summary:
+      'Eliminar categoría de recurso (definitivo si no tiene recursos activos; los eliminados quedan sin categoría)',
+  })
   @ApiParam({ name: 'id', type: Number })
-  @ApiResponse({ status: 200, description: 'Categoría desactivada' })
+  @ApiResponse({ status: 200, description: 'Categoría eliminada' })
   @ApiResponse({ status: 400, description: 'Categoría tiene recursos activos' })
   @ApiResponse({ status: 401, description: 'Missing or invalid JWT' })
   @ApiResponse({

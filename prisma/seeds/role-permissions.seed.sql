@@ -282,7 +282,6 @@ WHERE r.role_name = 'counselor'
     'scoring_categories:manage',
     -- Member of the Month
     'mom:read',
-    'mom:evaluate',
     -- See member list of the club and their roles
     'club_roles:read',
     -- View insurance status of members they oversee
@@ -476,7 +475,6 @@ WHERE r.role_name = 'secretary'
     'scoring_categories:manage',
     -- Member of the Month
     'mom:read',
-    'mom:evaluate',
     -- Submit members as investiture candidates
     -- See member list and roles
     'club_roles:read',
@@ -619,7 +617,6 @@ WHERE r.role_name = 'treasurer'
     'scoring_categories:manage',
     -- Member of the Month
     'mom:read',
-    'mom:evaluate',
     -- Submit members as investiture candidates
     -- See member list and roles
     'club_roles:read',
@@ -745,7 +742,6 @@ WHERE r.role_name = 'secretary-treasurer'
     'scoring_categories:manage',
     -- Member of the Month
     'mom:read',
-    'mom:evaluate',
     'club_roles:read',
     'insurance:read',
 
@@ -892,6 +888,7 @@ WHERE r.role_name = 'deputy-director'
     'scoring_categories:manage',
     -- Member of the Month
     'mom:read',
+    -- Manual evaluation: section director and deputy director only
     'mom:evaluate',
     'club_roles:read',
     'insurance:read',
@@ -1026,6 +1023,7 @@ WHERE r.role_name = 'director'
     'scoring_categories:manage',
     -- Member of the Month
     'mom:read',
+    -- Manual evaluation: section director and deputy director only
     'mom:evaluate',
     'club_roles:read',
     'insurance:read',
@@ -1405,7 +1403,6 @@ WHERE r.role_name = 'assistant-lf'
 
     -- Member of the Month
     'mom:read',
-    'mom:evaluate',
     'mom:supervise',
 
     -- Post-registration
@@ -2043,8 +2040,11 @@ WHERE r.role_name IN ('director-lf', 'assistant-lf', 'director-union', 'assistan
 ON CONFLICT (role_id, permission_id) DO NOTHING;
 
 -- ============================
--- resource_categories:* — same roles for category management
+-- resource_categories:read — same roles only use the categories
 -- ============================
+-- Categories are one global list (decision S3, 2026-12-15): super-admin,
+-- admin and assistant-admin create and edit them; territorial roles only
+-- read. Same rows as migration 20261215120000_resource_categories_system_only.
 INSERT INTO role_permissions (role_permission_id, role_id, permission_id)
 SELECT gen_random_uuid(), r.role_id, p.permission_id
 FROM roles r
@@ -2053,7 +2053,7 @@ WHERE r.role_name IN ('director-lf', 'assistant-lf', 'director-union', 'assistan
   AND r.role_category = 'GLOBAL'
   AND r.active = true
   AND p.active = true
-  AND p.permission_name IN ('resource_categories:create', 'resource_categories:read', 'resource_categories:update', 'resource_categories:delete')
+  AND p.permission_name IN ('resource_categories:read')
 ON CONFLICT (role_id, permission_id) DO NOTHING;
 
 -- ============================
@@ -3036,6 +3036,21 @@ WHERE r.role_name = 'admin'
   AND r.active = true
   AND p.active = true
   AND p.permission_name = 'inventory:delete'
+ON CONFLICT (role_id, permission_id) DO NOTHING;
+
+-- admin keeps resource_categories:delete (decision S3, 2026-12-15). Territorial
+-- roles no longer hold it, so the block above stops granting it: explicit grant.
+-- assistant-admin never gets :delete. Same row as migration
+-- 20261215120000_resource_categories_system_only.
+INSERT INTO role_permissions (role_permission_id, role_id, permission_id)
+SELECT gen_random_uuid(), r.role_id, p.permission_id
+FROM roles r
+CROSS JOIN permissions p
+WHERE r.role_name = 'admin'
+  AND r.role_category = 'GLOBAL'
+  AND r.active = true
+  AND p.active = true
+  AND p.permission_name = 'resource_categories:delete'
 ON CONFLICT (role_id, permission_id) DO NOTHING;
 
 -- ============================

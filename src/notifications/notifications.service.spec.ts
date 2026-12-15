@@ -6,6 +6,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { FcmTokensService } from './fcm-tokens.service';
 import { NotificationPreferencesService } from './notification-preferences.service';
 import { DependentPushRouterService } from './dependent-push-router.service';
+import { NotificationChunkDeliveryService } from './notification-chunk-delivery.service';
 import { ClubDataRecipientsService } from './club-data-recipients.service';
 import { FamilyFeatureFlagsService } from '../guardianships/family-feature-flags.service';
 import {
@@ -128,6 +129,8 @@ describe('NotificationsService', () => {
       // The REAL gate over the mocked prisma: the pending-teen rules are
       // exercised end to end through the send paths.
       ClubDataRecipientsService,
+      // The REAL chunk body (inline fallback of the V2 manual sends).
+      NotificationChunkDeliveryService,
       {
         provide: CountryAgePolicyService,
         useValue: mockCountryAgePolicy,

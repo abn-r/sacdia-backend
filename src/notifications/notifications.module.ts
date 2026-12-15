@@ -10,6 +10,11 @@ import { NotificationCategorySettingsService } from './notification-category-set
 import { FcmTokensService } from './fcm-tokens.service';
 import { DependentPushRouterService } from './dependent-push-router.service';
 import { ClubDataRecipientsService } from './club-data-recipients.service';
+import { NotificationChunkDeliveryService } from './notification-chunk-delivery.service';
+import { NotificationAudienceService } from './audience/notification-audience.service';
+import { ScopedUsersSqlService } from './history/scoped-users.sql';
+import { NotificationHistoryService } from './history/notification-history.service';
+import { AdminNotificationSendsService } from './sends/admin-notification-sends.service';
 import {
   NotificationsProcessor,
   NOTIFICATIONS_QUEUE,
@@ -61,6 +66,11 @@ function isRedisConfigured(): boolean {
     FcmTokensService,
     DependentPushRouterService,
     ClubDataRecipientsService,
+    NotificationChunkDeliveryService,
+    NotificationAudienceService,
+    ScopedUsersSqlService,
+    NotificationHistoryService,
+    AdminNotificationSendsService,
     ...(isRedisConfigured() && isBullmqWorkerEnabled('notifications')
       ? [NotificationsProcessor]
       : []),
@@ -71,6 +81,9 @@ function isRedisConfigured(): boolean {
     NotificationCategorySettingsService,
     FcmTokensService,
     ClubDataRecipientsService,
+    NotificationAudienceService,
+    NotificationHistoryService,
+    AdminNotificationSendsService,
   ],
 })
 export class NotificationsModule {}
