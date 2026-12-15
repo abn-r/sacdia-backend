@@ -9,7 +9,7 @@ const NOW = new Date('2026-10-28T12:00:00.000Z');
 function build(options: {
   user?: { local_field_id: number | null } | null;
   assignments?: unknown[];
-  localFields?: Array<{ local_field_id: number }>;
+  localFields?: Array<{ local_field_id: number; timezone?: string | null }>;
   timezone?: string | null;
 }) {
   const zoned = new ZonedBusinessTimeService();
@@ -33,7 +33,13 @@ function build(options: {
             ? 'America/Mexico_City'
             : options.timezone,
       }),
-      findFirst: jest.fn().mockResolvedValue(options.localFields?.[0] ?? null),
+      findMany: jest.fn().mockResolvedValue(
+        (options.localFields ?? []).map((lf) => ({
+          local_field_id: lf.local_field_id,
+          timezone:
+            lf.timezone === undefined ? 'America/Mexico_City' : lf.timezone,
+        })),
+      ),
     },
   };
   const service = new MemberTerritoryScopeService(
@@ -86,14 +92,14 @@ describe('MemberTerritoryScopeService', () => {
     });
   });
 
-  it('union/division use the lowest-id field of the territory; none means match nothing', async () => {
+  it('union/division use the lowest-id field with a timezone; none means match nothing', async () => {
     const found = build({ localFields: [{ local_field_id: 5 }] });
     await expect(
       found.service.effectiveAssignmentForScope({ level: 'union', unionId: 2 }),
     ).resolves.toMatchObject({ status: 'active' });
-    expect(found.prisma.local_fields.findFirst).toHaveBeenCalledWith(
+    expect(found.prisma.local_fields.findMany).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: { union_id: 2 },
+        where: { AND: [{ union_id: 2 }, { timezone: { not: null } }] },
         orderBy: { local_field_id: 'asc' },
       }),
     );
@@ -103,6 +109,36 @@ describe('MemberTerritoryScopeService', () => {
       none.service.effectiveAssignmentForScope({
         level: 'division',
         divisionId: 1,
+      }),
+    ).resolves.toEqual({ assignment_id: { in: [] } });
+  });
+
+  it('skips a lowest-id field without a valid timezone instead of matching nobody', async () => {
+    const skipped = build({
+      localFields: [
+        { local_field_id: 1, timezone: '' },
+        { local_field_id: 2, timezone: 'Not/AZone' },
+        { local_field_id: 4, timezone: 'America/Mexico_City' },
+      ],
+    });
+    await expect(
+      skipped.service.effectiveAssignmentForScope({
+        level: 'division',
+        divisionId: 1,
+      }),
+    ).resolves.toMatchObject({
+      active: true,
+      status: 'active',
+      start_date: { lte: new Date('2026-10-28T00:00:00.000Z') },
+    });
+
+    const invalidOnly = build({
+      localFields: [{ local_field_id: 1, timezone: 'Not/AZone' }],
+    });
+    await expect(
+      invalidOnly.service.effectiveAssignmentForScope({
+        level: 'union',
+        unionId: 20,
       }),
     ).resolves.toEqual({ assignment_id: { in: [] } });
   });

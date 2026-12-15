@@ -1191,7 +1191,8 @@ export class ResourcesService {
   private anchorScopeWhere(
     anchor: ResourceAnchor,
   ): Prisma.resourcesWhereInput | null {
-    if (anchor.tier === 'all') return { scope_level: 'system' };
+    // super-admin changes any resource (isAtAnchor): every published one counts.
+    if (anchor.tier === 'all') return {};
     if (anchor.tier === 'open' || anchor.tier === 'unconfigured') return null;
     return { scope_level: anchor.tier, scope_id: anchor.id };
   }
