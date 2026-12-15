@@ -1,4 +1,4 @@
-import { PartialType } from '@nestjs/swagger';
+import { OmitType, PartialType } from '@nestjs/swagger';
 import { Transform } from 'class-transformer';
 import {
   IsBoolean,
@@ -50,5 +50,25 @@ export class CreateCoordinatorAssignmentDto {
 }
 
 export class UpdateCoordinatorAssignmentDto extends PartialType(
-  CreateCoordinatorAssignmentDto,
-) {}
+  OmitType(CreateCoordinatorAssignmentDto, ['end_date'] as const),
+) {
+  /** `null` clears the end date; omitted keeps it. */
+  @IsOptional()
+  @IsDateString()
+  end_date?: string | null;
+}
+
+export class EndCoordinatorAssignmentDto {
+  @IsOptional()
+  @IsDateString()
+  end_date?: string;
+}
+
+export class ReplaceCoordinatorAssignmentDto {
+  @IsUUID()
+  user_id!: string;
+
+  @IsOptional()
+  @IsDateString()
+  start_date?: string;
+}

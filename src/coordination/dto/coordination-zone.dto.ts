@@ -1,5 +1,14 @@
-import { PartialType } from '@nestjs/swagger';
-import { IsBoolean, IsOptional, IsString, MinLength } from 'class-validator';
+import { OmitType, PartialType } from '@nestjs/swagger';
+import {
+  ArrayMaxSize,
+  IsArray,
+  IsBoolean,
+  IsInt,
+  IsOptional,
+  IsString,
+  Min,
+  MinLength,
+} from 'class-validator';
 import { MaxLengthIfString } from '../../common/validation/max-length-if-string.decorator';
 
 export class CreateCoordinationZoneDto {
@@ -16,11 +25,27 @@ export class CreateCoordinationZoneDto {
   @IsOptional()
   @IsBoolean()
   active?: boolean;
+
+  /** Districts the new zone starts with (created in the same transaction). */
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(500)
+  @IsInt({ each: true })
+  @Min(1, { each: true })
+  district_ids?: number[];
 }
 
 export class UpdateCoordinationZoneDto extends PartialType(
-  CreateCoordinationZoneDto,
+  OmitType(CreateCoordinationZoneDto, ['district_ids'] as const),
 ) {}
+
+export class PutZoneDistrictsDto {
+  @IsArray()
+  @ArrayMaxSize(500)
+  @IsInt({ each: true })
+  @Min(1, { each: true })
+  district_ids!: number[];
+}
 
 export class AssignDistrictToZoneDto {
   @IsBoolean()
