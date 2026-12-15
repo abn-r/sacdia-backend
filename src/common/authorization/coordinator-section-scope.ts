@@ -233,3 +233,48 @@ export async function coordinatorScopeIncludesSection(
   });
   return match !== null;
 }
+
+export type CoverageAssignment = {
+  assignment_type: coordinator_assignment_type;
+  local_field_id: number;
+  zone_id: number | null;
+  club_type_id: number | null;
+  club_section_id: number | null;
+};
+
+export type CoverageSection = {
+  club_section_id: number;
+  club_type_id: number;
+  local_field_id: number;
+  district_id: number | null;
+};
+
+/**
+ * In-memory twin of `resolveCoordinatorAssignmentSectionIds` /
+ * `coordinatorScopeIncludesSection`, for callers that already loaded every
+ * active section and zone link of a local field (batch coverage reads) and must
+ * not query once per assignment. The caller passes ACTIVE sections only, and
+ * `zoneIdByDistrict` built from links that satisfy `activeZoneDistrictWhere()`
+ * of ACTIVE zones, so the active-territory rule stays the one above.
+ * Date windows are the caller's job (filter with `activeCoordinatorAssignmentWhere`).
+ */
+export function assignmentCoversSection(
+  assignment: CoverageAssignment,
+  section: CoverageSection,
+  zoneIdByDistrict: ReadonlyMap<number, number>,
+): boolean {
+  switch (assignment.assignment_type) {
+    case coordinator_assignment_type.SECTION:
+      return assignment.club_section_id === section.club_section_id;
+    case coordinator_assignment_type.GENERAL:
+      return assignment.local_field_id === section.local_field_id;
+    case coordinator_assignment_type.ZONE:
+      return (
+        assignment.local_field_id === section.local_field_id &&
+        assignment.club_type_id === section.club_type_id &&
+        section.district_id !== null &&
+        assignment.zone_id !== null &&
+        zoneIdByDistrict.get(section.district_id) === assignment.zone_id
+      );
+  }
+}

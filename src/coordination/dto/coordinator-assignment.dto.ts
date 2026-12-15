@@ -1,4 +1,4 @@
-import { PartialType } from '@nestjs/swagger';
+import { OmitType, PartialType } from '@nestjs/swagger';
 import { Transform } from 'class-transformer';
 import {
   IsBoolean,
@@ -49,6 +49,36 @@ export class CreateCoordinatorAssignmentDto {
   end_date?: string;
 }
 
-export class UpdateCoordinatorAssignmentDto extends PartialType(
+/**
+ * Create fields minus `end_date`, which PATCH redeclares as nullable. Kept as
+ * its own exported class (not nested mapped types) so the tenant-binding
+ * inventory scanner can follow the inheritance.
+ */
+export class CoordinatorAssignmentPatchFieldsDto extends OmitType(
   CreateCoordinatorAssignmentDto,
+  ['end_date'] as const,
 ) {}
+
+export class UpdateCoordinatorAssignmentDto extends PartialType(
+  CoordinatorAssignmentPatchFieldsDto,
+) {
+  /** `null` clears the end date; omitted keeps it. */
+  @IsOptional()
+  @IsDateString()
+  end_date?: string | null;
+}
+
+export class EndCoordinatorAssignmentDto {
+  @IsOptional()
+  @IsDateString()
+  end_date?: string;
+}
+
+export class ReplaceCoordinatorAssignmentDto {
+  @IsUUID()
+  user_id!: string;
+
+  @IsOptional()
+  @IsDateString()
+  start_date?: string;
+}

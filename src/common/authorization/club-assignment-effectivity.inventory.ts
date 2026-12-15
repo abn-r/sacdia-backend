@@ -82,7 +82,7 @@ const baseline = {
     'effectiveWhere|T08|1|756a9b39f554',
   'coordination/actor-section-scope.service.ts':
     'effectiveWhere|T09|1|fcb522b8aa1c',
-  'coordination/coordination.service.ts': 'effectiveWhere|T08|1|9a134e551821',
+  'coordination/coordination.service.ts': 'effectiveWhere|T08|2|4019a2c273a3',
   'dashboard/dashboard.service.ts': 'effectiveWhere|T08|1|51b3665e8f7d',
   'evidence-review/evidence-review.service.ts':
     'effectiveWhere|T09|3|bd0ef8dee119',
