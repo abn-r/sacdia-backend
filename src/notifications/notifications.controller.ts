@@ -34,7 +34,10 @@ import {
   IsObject,
   IsBoolean,
   IsIn,
+  MaxLength,
 } from 'class-validator';
+import { NotificationAudienceService } from './audience/notification-audience.service';
+import type { ResolvedAuthorizationProfile } from '../common/services/authorization-context.service';
 import { FCM_TOKEN_KINDS, type FcmTokenKind } from './fcm-targets';
 import {
   AuthorizationResource,
@@ -68,10 +71,12 @@ class SendNotificationDto {
 
   @IsString()
   @IsNotEmpty()
+  @MaxLength(255)
   declare title: string;
 
   @IsString()
   @IsNotEmpty()
+  @MaxLength(500)
   declare body: string;
 
   @IsObject()
@@ -82,6 +87,24 @@ class SendNotificationDto {
 class BroadcastNotificationDto {
   @IsString()
   @IsNotEmpty()
+  @MaxLength(255)
+  declare title: string;
+
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(500)
+  declare body: string;
+
+  @IsObject()
+  @IsOptional()
+  data?: Record<string, string>;
+}
+
+/** Club send from the app: only the title is capped (DB VarChar(255)). */
+class ClubNotificationDto {
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(255)
   declare title: string;
 
   @IsString()
@@ -92,6 +115,11 @@ class BroadcastNotificationDto {
   @IsOptional()
   data?: Record<string, string>;
 }
+
+type ProfiledRequest = {
+  user: { sub: string };
+  authorizationProfile?: ResolvedAuthorizationProfile;
+};
 
 export class RegisterFcmTokenDto {
   @IsString()
@@ -121,6 +149,7 @@ export class NotificationsController {
     private notificationsService: NotificationsService,
     private fcmTokensService: FcmTokensService,
     private preferencesService: NotificationPreferencesService,
+    private audience: NotificationAudienceService,
   ) {}
 
   @Post('send')
@@ -133,11 +162,22 @@ export class NotificationsController {
     status: 403,
     description: 'Insufficient permissions — requires notifications:send',
   })
-  async sendToUser(@Body() dto: SendNotificationDto, @Request() req) {
+  async sendToUser(
+    @Body() dto: SendNotificationDto,
+    @Request() req: ProfiledRequest,
+  ) {
+    // Territory check (Notifications V2 §3.4): the person must be in the
+    // sender's territory and active.
+    const viewer = await this.audience.resolveViewer(
+      req.authorizationProfile,
+      req.user.sub,
+    );
+    await this.audience.assertUserRecipient(viewer, dto.userId);
     return this.notificationsService.sendToUser(
       dto,
       req.user.sub,
       'admin:manual_send',
+      { destination: await this.audience.userDestination(dto.userId) },
     );
   }
 
@@ -151,11 +191,26 @@ export class NotificationsController {
     status: 403,
     description: 'Insufficient permissions — requires notifications:broadcast',
   })
-  async broadcast(@Body() dto: BroadcastNotificationDto, @Request() req) {
+  async broadcast(
+    @Body() dto: BroadcastNotificationDto,
+    @Request() req: ProfiledRequest,
+  ) {
+    // S1: «Todos» reaches the sender's territory only (super-admin: system).
+    const viewer = await this.audience.resolveViewer(
+      req.authorizationProfile,
+      req.user.sub,
+    );
     return this.notificationsService.broadcast(
       dto,
       req.user.sub,
       'admin:broadcast',
+      {
+        usersWhere:
+          viewer.scope.level === 'all'
+            ? undefined
+            : await this.audience.viewerUsersWhere(viewer),
+        destination: this.audience.allDestination(viewer),
+      },
     );
   }
 
@@ -176,7 +231,7 @@ export class NotificationsController {
     @Param('instanceType', new ParseEnumPipe(ClubInstanceType))
     instanceType: ClubInstanceType,
     @Param('instanceId', ParseIntPipe) instanceId: number,
-    @Body() dto: BroadcastNotificationDto,
+    @Body() dto: ClubNotificationDto,
     @Request() req,
   ) {
     return this.notificationsService.sendToClubMembers(

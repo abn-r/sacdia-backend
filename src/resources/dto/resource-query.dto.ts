@@ -1,6 +1,17 @@
-import { IsOptional, IsString, IsIn, IsInt, Min, Max } from 'class-validator';
+import {
+  IsBoolean,
+  IsIn,
+  IsInt,
+  IsOptional,
+  IsString,
+  Max,
+  Min,
+} from 'class-validator';
 import { ApiPropertyOptional } from '@nestjs/swagger';
-import { Type } from 'class-transformer';
+import { Transform, Type } from 'class-transformer';
+
+export const RESOURCE_SORTS = ['recent', 'name', 'size'] as const;
+export type ResourceSort = (typeof RESOURCE_SORTS)[number];
 
 export class ResourceQueryDto {
   @ApiPropertyOptional({
@@ -64,4 +75,23 @@ export class ResourceQueryDto {
   @IsOptional()
   @IsString()
   search?: string;
+
+  @ApiPropertyOptional({
+    description:
+      'Orden: recent (más recientes; en Eliminados, por fecha de borrado), name (título A–Z), size (más pesados primero)',
+    enum: RESOURCE_SORTS,
+    default: 'recent',
+  })
+  @IsOptional()
+  @IsIn(RESOURCE_SORTS)
+  sort?: ResourceSort;
+
+  @ApiPropertyOptional({
+    description:
+      'true = solo recursos para todos los clubes (sin tipo de club)',
+  })
+  @IsOptional()
+  @Transform(({ value }) => value === 'true' || value === true)
+  @IsBoolean()
+  no_club_type?: boolean;
 }

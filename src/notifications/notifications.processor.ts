@@ -19,6 +19,8 @@ import { FcmTokensService } from './fcm-tokens.service';
 import { NotificationPreferencesService } from './notification-preferences.service';
 import { DependentPushRouterService } from './dependent-push-router.service';
 import { ClubDataRecipientsService } from './club-data-recipients.service';
+import { NotificationChunkDeliveryService } from './notification-chunk-delivery.service';
+import type { NotificationDestinationColumns } from './history/destination-path';
 import { isUuid, chunkArray } from '../common/utils/notification.utils';
 import {
   classifySendResponse,
@@ -116,6 +118,8 @@ export interface SendToUserJobData {
   data?: Record<string, string>;
   sentBy: string;
   source?: string;
+  /** Destination columns of an `admin:*` send (recipient_count set here). */
+  destination?: NotificationDestinationColumns;
 }
 
 export interface SendToSectionRoleJobData {
@@ -144,6 +148,8 @@ export interface SendToClubMembersJobData {
   data?: Record<string, string>;
   sentBy: string;
   source?: string;
+  /** Destination columns of an `admin:*` send (recipient_count set here). */
+  destination?: NotificationDestinationColumns;
 }
 
 export interface BroadcastJobData {
@@ -152,6 +158,8 @@ export interface BroadcastJobData {
   data?: Record<string, string>;
   sentBy: string;
   source?: string;
+  /** Destination columns of an `admin:*` send (recipient_count set here). */
+  destination?: NotificationDestinationColumns;
 }
 
 export interface BroadcastChunkJobData {
@@ -186,6 +194,7 @@ export class NotificationsProcessor
     private readonly preferencesService: NotificationPreferencesService,
     private readonly dependentPushRouter: DependentPushRouterService,
     private readonly clubDataRecipients: ClubDataRecipientsService,
+    private readonly chunkDelivery: NotificationChunkDeliveryService,
   ) {
     super();
   }
@@ -287,7 +296,7 @@ export class NotificationsProcessor
   // ---------------------------------------------------------------------------
 
   private async handleSendToUser(job: Job<SendToUserJobData>) {
-    const { userId, title, body, data, sentBy, source } = job.data;
+    const { userId, title, body, data, sentBy, source, destination } = job.data;
 
     // Step 1: Check opt-out. Opt-out suppresses BOTH push and inbox delivery.
     const allowed = await this.preferencesService.isAllowedForUser(
@@ -318,6 +327,7 @@ export class NotificationsProcessor
             source: source ?? null,
             tokens_sent: 0,
             tokens_failed: 0,
+            ...(destination ? { ...destination, recipient_count: 1 } : {}),
           },
         });
         logId = log.log_id;
@@ -623,7 +633,8 @@ export class NotificationsProcessor
    * Opt-out preferences suppress BOTH push AND inbox delivery.
    */
   private async handleSendToClubMembers(job: Job<SendToClubMembersJobData>) {
-    const { clubSectionId, title, body, data, sentBy, source } = job.data;
+    const { clubSectionId, title, body, data, sentBy, source, destination } =
+      job.data;
 
     // Step 1: Resolve members — genuine empty set is a hard stop.
     const members = await this.prisma.club_role_assignments.findMany({
@@ -674,6 +685,9 @@ export class NotificationsProcessor
             source: source ?? null,
             tokens_sent: 0,
             tokens_failed: 0,
+            ...(destination
+              ? { ...destination, recipient_count: userIds.length }
+              : {}),
           },
         });
         logId = log.log_id;
@@ -744,95 +758,7 @@ export class NotificationsProcessor
   // ---------------------------------------------------------------------------
 
   private async handleBroadcastChunk(job: Job<BroadcastChunkJobData>) {
-    const { logId, userIds, title, body, data, source } = job.data;
-
-    const uniqueUserIds = [...new Set(userIds)];
-
-    if (uniqueUserIds.length === 0) {
-      this.logger.debug(
-        `handleBroadcastChunk: no userIds for job ${job.id} — skipping`,
-      );
-      return { skipped: true, reason: 'no-users' };
-    }
-
-    if (typeof logId !== 'number') {
-      this.logger.warn(
-        `handleBroadcastChunk: invalid logId for job ${job.id} — skipping`,
-      );
-      return { skipped: true, reason: 'invalid-log' };
-    }
-
-    // Revalidate at execution time: user preferences or the global category
-    // kill switch may have changed while this chunk was waiting in the queue.
-    const allowedSet = await this.preferencesService.filterAllowedUsers(
-      uniqueUserIds,
-      source,
-    );
-    const allowedUserIds = uniqueUserIds.filter((userId) =>
-      allowedSet.has(userId),
-    );
-    if (allowedUserIds.length === 0) {
-      return { skipped: true, reason: 'all-opted-out' };
-    }
-
-    // Step 1: Create inbox deliveries for this user chunk.
-    await this.prisma.notification_deliveries.createMany({
-      data: allowedUserIds.map((uid) => ({
-        log_id: logId,
-        user_id: uid,
-      })),
-      skipDuplicates: true,
-    });
-
-    // Step 2: Resolve active tokens only for this chunk. Dependents in the
-    // chunk are expanded with ONE batched guardian query.
-    await this.pushToGuardians(
-      allowedUserIds,
-      title,
-      body,
-      data,
-      source,
-      `handleBroadcastChunk job ${job.id}`,
-    );
-    const tokenRows = await this.prisma.user_fcm_tokens.findMany({
-      where: { user_id: { in: allowedUserIds }, active: true },
-      select: { token: true, kind: true },
-    });
-
-    if (tokenRows.length === 0 || !this.isFcmConfigured()) {
-      this.logger.debug(
-        `handleBroadcastChunk: ${tokenRows.length === 0 ? 'no active FCM tokens' : 'FCM not configured'} for log ${logId} — deliveries created, push skipped (job ${job.id})`,
-      );
-      return {
-        successCount: 0,
-        failureCount: 0,
-        deliveriesCreated: allowedUserIds.length,
-        skippedPush: true,
-      };
-    }
-
-    const batches = chunkArray(tokenRows, FCM_MAX_BATCH_SIZE);
-    const { successCount, failureCount } = await this.sendMulticastBatches(
-      batches,
-      title,
-      body,
-      data,
-      `handleBroadcastChunk job ${job.id}`,
-    );
-
-    await this.incrementNotificationLogTokenCounts(
-      logId,
-      successCount,
-      failureCount,
-      `handleBroadcastChunk job ${job.id}`,
-    );
-
-    return {
-      successCount,
-      failureCount,
-      deliveriesCreated: allowedUserIds.length,
-      skippedPush: false,
-    };
+    return this.chunkDelivery.deliverChunk(job.data, `job ${job.id}`);
   }
 
   // ---------------------------------------------------------------------------
@@ -840,7 +766,7 @@ export class NotificationsProcessor
   // ---------------------------------------------------------------------------
 
   private async handleBroadcast(job: Job<BroadcastJobData>) {
-    const { title, body, data, sentBy, source } = job.data;
+    const { title, body, data, sentBy, source, destination } = job.data;
 
     // Step 1: Resolve all active users — the inbox recipients.
     // Query users directly, NOT tokens, so users without tokens still get a
@@ -885,6 +811,9 @@ export class NotificationsProcessor
             source: source ?? null,
             tokens_sent: 0,
             tokens_failed: 0,
+            ...(destination
+              ? { ...destination, recipient_count: allowedUserIds.length }
+              : {}),
           },
         });
         logId = log.log_id;
@@ -1187,33 +1116,6 @@ export class NotificationsProcessor
       .catch((err: Error) => {
         this.logger.warn(
           `${context}: failed to update notification token counters for log ${logId}: ${err.message}`,
-        );
-      });
-  }
-
-  private async incrementNotificationLogTokenCounts(
-    logId: number | undefined,
-    tokensSent: number,
-    tokensFailed: number,
-    context: string,
-  ): Promise<void> {
-    if (typeof logId !== 'number') return;
-
-    await this.prisma.notification_logs
-      .update({
-        where: { log_id: logId },
-        data: {
-          tokens_sent: {
-            increment: tokensSent,
-          },
-          tokens_failed: {
-            increment: tokensFailed,
-          },
-        },
-      })
-      .catch((err: Error) => {
-        this.logger.warn(
-          `${context}: failed to increment notification token counters for log ${logId}: ${err.message}`,
         );
       });
   }

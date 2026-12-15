@@ -29,7 +29,9 @@ import {
   AppNotFoundException,
   AppForbiddenException,
   AppInternalServerErrorException,
+  AppServiceUnavailableException,
 } from '../common/errors/app.exception';
+import { Prisma } from '@prisma/client';
 import { ErrorCode } from '../common/errors/error-codes';
 import { InjectQueue } from '@nestjs/bullmq';
 import { Queue } from 'bullmq';
@@ -39,6 +41,12 @@ import { FcmTokensService } from './fcm-tokens.service';
 import { NotificationPreferencesService } from './notification-preferences.service';
 import { DependentPushRouterService } from './dependent-push-router.service';
 import { ClubDataRecipientsService } from './club-data-recipients.service';
+import { NotificationChunkDeliveryService } from './notification-chunk-delivery.service';
+import {
+  clubSectionPath,
+  type NotificationDestinationColumns,
+  isManualSource,
+} from './history/destination-path';
 import { AuthorizationContextService } from '../common/services/authorization-context.service';
 import {
   NOTIFICATIONS_QUEUE,
@@ -73,6 +81,39 @@ export interface BroadcastNotificationDto {
   title: string;
   body: string;
   data?: Record<string, string>;
+}
+
+/** Extra options of the legacy `admin:*` send paths. */
+export interface AdminSendOptions {
+  /** Destination columns stored on the log (§ notifications V2). */
+  destination?: NotificationDestinationColumns;
+}
+
+export interface BroadcastOptions extends AdminSendOptions {
+  /** Territory cut of the sender (S1); omitted = every active user. */
+  usersWhere?: Prisma.usersWhereInput;
+}
+
+/** A manual send whose recipients were already resolved. */
+export interface AdminDispatchInput {
+  title: string;
+  body: string;
+  type: string;
+  targetType: string;
+  targetId: string | null;
+  sentBy: string;
+  source: string;
+  destination: NotificationDestinationColumns;
+  userIds: readonly string[];
+  idempotencyKey?: string;
+}
+
+export interface AdminDispatchResult {
+  log_id: number;
+  people: number;
+  queued: boolean;
+  /** True when `idempotencyKey` matched an existing log. */
+  repeated: boolean;
 }
 
 export type NotificationClubInstanceType =
@@ -126,6 +167,7 @@ export class NotificationsService {
     private readonly authorizationContext: AuthorizationContextService,
     private readonly dependentPushRouter: DependentPushRouterService,
     private readonly clubDataRecipients: ClubDataRecipientsService,
+    private readonly chunkDelivery: NotificationChunkDeliveryService,
     @Optional()
     @InjectQueue(NOTIFICATIONS_QUEUE)
     private readonly queue: Queue | undefined,
@@ -176,7 +218,15 @@ export class NotificationsService {
    * Enviar notificación a un usuario específico.
    * Enqueues via BullMQ when Redis is available; otherwise sends synchronously.
    */
-  async sendToUser(dto: SendNotificationDto, sentBy: string, source?: string) {
+  async sendToUser(
+    dto: SendNotificationDto,
+    sentBy: string,
+    source?: string,
+    options: AdminSendOptions = {},
+  ) {
+    const destination = isManualSource(source)
+      ? options.destination
+      : undefined;
     if (this.isQueueReady() && this.isFcmConfigured()) {
       const jobData: SendToUserJobData = {
         userId: dto.userId,
@@ -185,13 +235,14 @@ export class NotificationsService {
         data: dto.data,
         sentBy,
         source,
+        ...(destination ? { destination } : {}),
       };
       await this.queue!.add('send-to-user', jobData, DEFAULT_JOB_OPTIONS);
       return { success: true, queued: true };
     }
 
     // Synchronous fallback
-    return this.sendToUserSync(dto, sentBy, source);
+    return this.sendToUserSync(dto, sentBy, source, destination);
   }
 
   /**
@@ -245,6 +296,7 @@ export class NotificationsService {
     dto: BroadcastNotificationDto,
     sentBy: string,
     source?: string,
+    options: BroadcastOptions = {},
   ) {
     if (!this.isQueueReady()) {
       if (this.isProductionEnvironment()) {
@@ -256,10 +308,19 @@ export class NotificationsService {
         );
       }
 
-      return this.broadcastSync(dto, sentBy, source);
+      return this.broadcastSync(dto, sentBy, source, options);
     }
 
-    return this.broadcastAsync(dto, sentBy, source);
+    return this.broadcastAsync(dto, sentBy, source, options);
+  }
+
+  /** Recipients of a broadcast: active users, cut to the sender's territory. */
+  private broadcastUsersWhere(
+    options: BroadcastOptions,
+  ): Prisma.usersWhereInput {
+    return options.usersWhere
+      ? { AND: [{ active: true }, options.usersWhere] }
+      : { active: true };
   }
 
   private isProductionEnvironment(): boolean {
@@ -270,7 +331,11 @@ export class NotificationsService {
     dto: BroadcastNotificationDto,
     sentBy: string,
     source?: string,
+    options: BroadcastOptions = {},
   ) {
+    const destination = isManualSource(source)
+      ? options.destination
+      : undefined;
     let logId: number | undefined;
     let hasActiveUsers = false;
     let hasAllowedUsers = false;
@@ -279,7 +344,7 @@ export class NotificationsService {
 
     while (true) {
       const users = await this.prisma.users.findMany({
-        where: { active: true },
+        where: this.broadcastUsersWhere(options),
         select: { user_id: true },
         orderBy: { user_id: 'asc' },
         skip,
@@ -318,6 +383,7 @@ export class NotificationsService {
             source: source ?? null,
             tokens_sent: 0,
             tokens_failed: 0,
+            ...(destination ? destination : {}),
           },
         });
         logId = log.log_id;
@@ -354,6 +420,19 @@ export class NotificationsService {
       return { success: false, message: 'All users opted out' };
     }
 
+    if (destination) {
+      await this.prisma.notification_logs
+        .update({
+          where: { log_id: logId },
+          data: { recipient_count: queuedUsers },
+        })
+        .catch((err: Error) => {
+          this.logger.warn(
+            `broadcastAsync: failed to store recipient_count for log ${logId}: ${err.message}`,
+          );
+        });
+    }
+
     return {
       success: true,
       queued: true,
@@ -387,6 +466,10 @@ export class NotificationsService {
       );
     }
 
+    const destination = isManualSource(source)
+      ? await this.clubSectionDestination(clubSectionId)
+      : undefined;
+
     if (this.isQueueReady() && this.isFcmConfigured()) {
       const jobData: SendToClubMembersJobData = {
         clubSectionId,
@@ -395,6 +478,7 @@ export class NotificationsService {
         data: dto.data,
         sentBy,
         source,
+        ...(destination ? { destination } : {}),
       };
       await this.queue!.add(
         'send-to-club-members',
@@ -405,7 +489,133 @@ export class NotificationsService {
     }
 
     // Synchronous fallback
-    return this.sendToClubMembersSync(clubSectionId, dto, sentBy, source);
+    return this.sendToClubMembersSync(
+      clubSectionId,
+      dto,
+      sentBy,
+      source,
+      destination,
+    );
+  }
+
+  /** Destination columns of a club section send; the path is best effort. */
+  private async clubSectionDestination(
+    clubSectionId: number,
+  ): Promise<NotificationDestinationColumns> {
+    const resolved = await clubSectionPath(this.prisma, clubSectionId).catch(
+      (err: Error) => {
+        this.logger.warn(
+          `clubSectionDestination: path lookup failed for section ${clubSectionId}: ${err?.message}`,
+        );
+        return null;
+      },
+    );
+    return { dest_level: 'club_section', dest_path: resolved?.path ?? null };
+  }
+
+  // ---------------------------------------------------------------------------
+  // dispatchAdminSend — manual sends of the panel (Notifications V2)
+  // ---------------------------------------------------------------------------
+
+  /**
+   * Creates the log SYNCHRONOUSLY (the panel opens its sheet right away), then
+   * fans the already-resolved recipients out in `broadcast-chunk` jobs of 500.
+   * Without a queue the chunks run inline outside production; production
+   * without a queue is 503 before anything is written. `admin:*` sources are
+   * mandatory, so preferences never filter them.
+   */
+  async dispatchAdminSend(
+    input: AdminDispatchInput,
+  ): Promise<AdminDispatchResult> {
+    const queueReady = this.isQueueReady();
+    if (!queueReady && this.isProductionEnvironment()) {
+      throw new AppServiceUnavailableException(
+        ErrorCode.NOTIF_BROADCAST_QUEUE_UNAVAILABLE,
+        { environment: process.env.NODE_ENV },
+      );
+    }
+
+    const userIds = [...new Set(input.userIds)];
+    let logId: number;
+    try {
+      const log = await this.prisma.notification_logs.create({
+        data: {
+          title: input.title,
+          body: input.body,
+          type: input.type,
+          target_type: input.targetType,
+          target_id: input.targetId,
+          sent_by: isUuid(input.sentBy) ? input.sentBy : null,
+          source: input.source,
+          tokens_sent: 0,
+          tokens_failed: 0,
+          idempotency_key: input.idempotencyKey ?? null,
+          ...input.destination,
+          recipient_count: userIds.length,
+        },
+        select: { log_id: true },
+      });
+      logId = log.log_id;
+    } catch (error: unknown) {
+      if (input.idempotencyKey && isUniqueViolation(error)) {
+        const existing = await this.findAdminSendByIdempotencyKey(
+          input.idempotencyKey,
+        );
+        if (existing) return existing;
+      }
+      throw error;
+    }
+
+    for (const chunk of chunkArray(userIds, BROADCAST_CHUNK_SIZE)) {
+      const jobData: BroadcastChunkJobData = {
+        logId,
+        userIds: chunk,
+        title: input.title,
+        body: input.body,
+        sentBy: input.sentBy,
+        source: input.source,
+      };
+      if (queueReady) {
+        await this.queue!.add(
+          BROADCAST_CHUNK_JOB,
+          jobData,
+          DEFAULT_JOB_OPTIONS,
+        );
+      } else {
+        await this.chunkDelivery.deliverChunk(jobData, `inline log ${logId}`);
+      }
+    }
+
+    return {
+      log_id: logId,
+      people: userIds.length,
+      queued: queueReady,
+      repeated: false,
+    };
+  }
+
+  /** The log a repeated `client_request_id` already created, if any. */
+  async findAdminSendByIdempotencyKey(
+    idempotencyKey: string,
+  ): Promise<(AdminDispatchResult & { sent_by: string | null }) | null> {
+    const log = await this.prisma.notification_logs.findUnique({
+      where: { idempotency_key: idempotencyKey },
+      select: {
+        log_id: true,
+        sent_by: true,
+        recipient_count: true,
+        _count: { select: { deliveries: true } },
+      },
+    });
+    if (!log) return null;
+    const people = log.recipient_count ?? log._count.deliveries;
+    return {
+      log_id: log.log_id,
+      people,
+      queued: log._count.deliveries < people,
+      repeated: true,
+      sent_by: log.sent_by,
+    };
   }
 
   // ---------------------------------------------------------------------------
@@ -1028,6 +1238,7 @@ export class NotificationsService {
     dto: SendNotificationDto,
     sentBy: string,
     source?: string,
+    destination?: NotificationDestinationColumns,
   ) {
     // Step 1: Check opt-out. Opt-out suppresses BOTH push and inbox delivery.
     const allowed = await this.preferencesService.isAllowedForUser(
@@ -1060,6 +1271,7 @@ export class NotificationsService {
             source: source ?? null,
             tokens_sent: 0,
             tokens_failed: 0,
+            ...(destination ? { ...destination, recipient_count: 1 } : {}),
           },
         });
         logId = log.log_id;
@@ -1124,12 +1336,16 @@ export class NotificationsService {
     dto: BroadcastNotificationDto,
     sentBy: string,
     source?: string,
+    options: BroadcastOptions = {},
   ) {
+    const destination = isManualSource(source)
+      ? options.destination
+      : undefined;
     // Step 1: Resolve all active users — the inbox recipients.
     // We query users directly, NOT tokens, so users without tokens still get
     // a delivery row. Opt-out suppresses both push and inbox.
     const activeUsers = await this.prisma.users.findMany({
-      where: { active: true },
+      where: this.broadcastUsersWhere(options),
       select: { user_id: true },
     });
 
@@ -1167,6 +1383,9 @@ export class NotificationsService {
             source: source ?? null,
             tokens_sent: 0,
             tokens_failed: 0,
+            ...(destination
+              ? { ...destination, recipient_count: allowedUserIds.length }
+              : {}),
           },
         });
         logId = log.log_id;
@@ -1243,6 +1462,7 @@ export class NotificationsService {
     dto: Omit<BroadcastNotificationDto, 'userId'>,
     sentBy: string,
     source?: string,
+    destination?: NotificationDestinationColumns,
   ) {
     // Step 1: Resolve members — genuine empty set is a hard stop.
     const members = await this.prisma.club_role_assignments.findMany({
@@ -1289,6 +1509,9 @@ export class NotificationsService {
             source: source ?? null,
             tokens_sent: 0,
             tokens_failed: 0,
+            ...(destination
+              ? { ...destination, recipient_count: userIds.length }
+              : {}),
           },
         });
         logId = log.log_id;
@@ -1697,4 +1920,13 @@ export class NotificationsService {
       failureCount: response.failureCount,
     };
   }
+}
+
+function isUniqueViolation(error: unknown): boolean {
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    'code' in error &&
+    (error as { code?: unknown }).code === 'P2002'
+  );
 }
