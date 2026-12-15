@@ -6968,6 +6968,217 @@
         ]
       }
     },
+    "/api/v1/admin/coordination/zones/{zoneId}/districts": {
+      "put": {
+        "operationId": "AdminCoordinationController_putZoneDistricts_v1",
+        "parameters": [
+          {
+            "name": "zoneId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "number"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PutZoneDistrictsDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Dejar exactamente estos distritos activos en una zona",
+        "tags": [
+          "admin-coordination"
+        ]
+      }
+    },
+    "/api/v1/admin/coordination/local-fields/{localFieldId}/coverage": {
+      "get": {
+        "operationId": "AdminCoordinationController_getLocalFieldCoverage_v1",
+        "parameters": [
+          {
+            "name": "localFieldId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "number"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Cobertura de coordinación de un campo local (pantalla completa)",
+        "tags": [
+          "admin-coordination"
+        ]
+      }
+    },
+    "/api/v1/admin/coordination/coverage": {
+      "get": {
+        "operationId": "AdminCoordinationController_listCoverage_v1",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Resumen de cobertura entre los campos locales que el actor alcanza",
+        "tags": [
+          "admin-coordination"
+        ]
+      }
+    },
+    "/api/v1/admin/coordination/local-fields/{localFieldId}/candidates": {
+      "get": {
+        "operationId": "AdminCoordinationController_listCandidates_v1",
+        "parameters": [
+          {
+            "name": "localFieldId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "number"
+            }
+          },
+          {
+            "name": "all_fields",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "q",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Personas con rol de coordinador que pueden recibir una asignación",
+        "tags": [
+          "admin-coordination"
+        ]
+      }
+    },
+    "/api/v1/admin/coordination/assignments/{assignmentId}/end": {
+      "post": {
+        "operationId": "AdminCoordinationController_endAssignment_v1",
+        "parameters": [
+          {
+            "name": "assignmentId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EndCoordinatorAssignmentDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Terminar (o cancelar si es programada) una asignación",
+        "tags": [
+          "admin-coordination"
+        ]
+      }
+    },
+    "/api/v1/admin/coordination/assignments/{assignmentId}/replace": {
+      "post": {
+        "operationId": "AdminCoordinationController_replaceAssignment_v1",
+        "parameters": [
+          {
+            "name": "assignmentId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReplaceCoordinatorAssignmentDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Reemplazar a la persona de una asignación (termina y crea)",
+        "tags": [
+          "admin-coordination"
+        ]
+      }
+    },
     "/api/v1/admin/coordination/local-fields/{localFieldId}/backfill": {
       "post": {
         "operationId": "AdminCoordinationController_backfillLegacyAssignments_v1",
@@ -8519,21 +8730,6 @@
         "operationId": "AdminAchievementsController_getAchievements_v1",
         "parameters": [
           {
-            "name": "type",
-            "required": false,
-            "in": "query",
-            "schema": {
-              "enum": [
-                "THRESHOLD",
-                "STREAK",
-                "COMPOUND",
-                "MILESTONE",
-                "COLLECTION"
-              ],
-              "type": "string"
-            }
-          },
-          {
             "name": "categoryId",
             "required": false,
             "in": "query",
@@ -8564,6 +8760,21 @@
             "in": "query",
             "schema": {
               "type": "number"
+            }
+          },
+          {
+            "name": "type",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "enum": [
+                "THRESHOLD",
+                "STREAK",
+                "COMPOUND",
+                "MILESTONE",
+                "COLLECTION"
+              ],
+              "type": "string"
             }
           }
         ],
@@ -15027,7 +15238,7 @@
     },
     "/api/v1/certifications/certifications/{id}/enrollments": {
       "get": {
-        "description": "Lista paginada de inscripciones activas con progreso (%), club y sección vigentes. Orden: fecha de inscripción desc.",
+        "description": "Una fila por persona (inscripción activa, o la última terminada) dentro del territorio del actor, con resumen de requisitos, situación, fechas y conteos. Orden: situación, luego lo que más espera.",
         "operationId": "UserCertificationsController_listEnrollments_v1",
         "parameters": [
           {
@@ -15056,8 +15267,8 @@
             "in": "query",
             "schema": {
               "minimum": 1,
-              "maximum": 100,
-              "default": 20,
+              "maximum": 500,
+              "default": 500,
               "type": "number"
             }
           },
@@ -15065,7 +15276,7 @@
             "name": "search",
             "required": false,
             "in": "query",
-            "description": "Busca por nombre y apellidos del usuario (insensible a mayúsculas)",
+            "description": "Busca por nombre, apellidos, club o sección (sin acentos ni mayúsculas, por palabras)",
             "schema": {
               "type": "string"
             }
@@ -15088,11 +15299,38 @@
                 "CHANGES_REQUESTED"
               ]
             }
+          },
+          {
+            "name": "local_field_id",
+            "required": false,
+            "in": "query",
+            "description": "Campo local; debe caer dentro del alcance del actor",
+            "schema": {
+              "type": "number"
+            }
+          },
+          {
+            "name": "situation",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "revision",
+                "participante",
+                "parado",
+                "avanzando",
+                "cerrado"
+              ]
+            }
           }
         ],
         "responses": {
           "200": {
-            "description": "{ items, total, page, limit }"
+            "description": "{ items, total, page, limit, counts, scope }"
+          },
+          "403": {
+            "description": "local_field_id fuera del alcance del actor"
           },
           "404": {
             "description": "Certificación no encontrada"
@@ -15103,7 +15341,54 @@
             "bearer": []
           }
         ],
-        "summary": "Listar inscritos de una certificación (admin)",
+        "summary": "Seguimiento de inscritos de una certificación (panel)",
+        "tags": [
+          "certifications"
+        ]
+      }
+    },
+    "/api/v1/certifications/certifications/{id}/enrollments/requirement-stats": {
+      "get": {
+        "description": "Por requisito de la versión publicada: cuántas inscripciones activas no cerradas del alcance están aprobadas, enviadas, con cambios, en borrador o sin empezar.",
+        "operationId": "UserCertificationsController_getRequirementStats_v1",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "description": "ID de la certificación",
+            "schema": {
+              "example": 1,
+              "type": "number"
+            }
+          },
+          {
+            "name": "local_field_id",
+            "required": false,
+            "in": "query",
+            "description": "Campo local; debe caer dentro del alcance del actor",
+            "schema": {
+              "type": "number"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "{ version_id, enrollments, sections }"
+          },
+          "403": {
+            "description": "local_field_id fuera del alcance del actor"
+          },
+          "404": {
+            "description": "Certificación no encontrada"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Estadísticas por requisito de la versión publicada",
         "tags": [
           "certifications"
         ]
@@ -15322,6 +15607,62 @@
           }
         ],
         "summary": "Abandonar una certificación",
+        "tags": [
+          "certifications"
+        ]
+      }
+    },
+    "/api/v1/certifications/users/{userId}/certifications/{certificationId}/withdraw": {
+      "post": {
+        "description": "Retira la inscripción activa con un motivo. Solo desde ENROLLED, IN_PROGRESS, READY_FOR_CLOSEOUT o CHANGES_REQUESTED. El evento WITHDRAWN guarda al actor y el motivo.",
+        "operationId": "UserCertificationsController_withdrawCertification_v1",
+        "parameters": [
+          {
+            "name": "userId",
+            "required": true,
+            "in": "path",
+            "description": "UUID del usuario",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "certificationId",
+            "required": true,
+            "in": "path",
+            "description": "ID de la certificación",
+            "schema": {
+              "type": "number"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WithdrawCertificationDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Inscripción retirada"
+          },
+          "404": {
+            "description": "Inscripción en certificación no encontrada"
+          },
+          "409": {
+            "description": "CERT_ENROLLMENT_NOT_ABANDONABLE: el estado no permite retirar"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Retirar a una persona de una certificación (panel)",
         "tags": [
           "certifications"
         ]
@@ -16117,9 +16458,7 @@
             "name": "status",
             "required": false,
             "in": "query",
-            "schema": {
-              "type": "string"
-            }
+            "schema": {}
           }
         ],
         "responses": {
@@ -32855,19 +33194,6 @@
         "operationId": "EvidenceReviewController_getPending_v1",
         "parameters": [
           {
-            "name": "type",
-            "required": false,
-            "in": "query",
-            "description": "Filtrar por tipo de evidencia",
-            "schema": {
-              "enum": [
-                "class",
-                "honor"
-              ],
-              "type": "string"
-            }
-          },
-          {
             "name": "page",
             "required": false,
             "in": "query",
@@ -32883,6 +33209,19 @@
             "description": "Resultados por página (default: 20)",
             "schema": {
               "type": "number"
+            }
+          },
+          {
+            "name": "type",
+            "required": false,
+            "in": "query",
+            "description": "Filtrar por tipo de evidencia",
+            "schema": {
+              "enum": [
+                "class",
+                "honor"
+              ],
+              "type": "string"
             }
           }
         ],
@@ -33006,6 +33345,15 @@
         "operationId": "EvidenceReviewController_getDetail_v1",
         "parameters": [
           {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "description": "ID del registro",
+            "schema": {
+              "type": "number"
+            }
+          },
+          {
             "name": "type",
             "required": true,
             "in": "path",
@@ -33016,15 +33364,6 @@
                 "honor"
               ],
               "type": "string"
-            }
-          },
-          {
-            "name": "id",
-            "required": true,
-            "in": "path",
-            "description": "ID del registro",
-            "schema": {
-              "type": "number"
             }
           }
         ],
@@ -33052,6 +33391,15 @@
         "operationId": "EvidenceReviewController_approve_v1",
         "parameters": [
           {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "description": "ID del registro",
+            "schema": {
+              "type": "number"
+            }
+          },
+          {
             "name": "type",
             "required": true,
             "in": "path",
@@ -33062,15 +33410,6 @@
                 "honor"
               ],
               "type": "string"
-            }
-          },
-          {
-            "name": "id",
-            "required": true,
-            "in": "path",
-            "description": "ID del registro",
-            "schema": {
-              "type": "number"
             }
           }
         ],
@@ -33111,6 +33450,15 @@
         "operationId": "EvidenceReviewController_reject_v1",
         "parameters": [
           {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "description": "ID del registro",
+            "schema": {
+              "type": "number"
+            }
+          },
+          {
             "name": "type",
             "required": true,
             "in": "path",
@@ -33121,15 +33469,6 @@
                 "honor"
               ],
               "type": "string"
-            }
-          },
-          {
-            "name": "id",
-            "required": true,
-            "in": "path",
-            "description": "ID del registro",
-            "schema": {
-              "type": "number"
             }
           }
         ],
@@ -33170,6 +33509,15 @@
         "operationId": "EvidenceReviewController_getHistory_v1",
         "parameters": [
           {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "description": "ID del registro",
+            "schema": {
+              "type": "number"
+            }
+          },
+          {
             "name": "type",
             "required": true,
             "in": "path",
@@ -33180,15 +33528,6 @@
                 "honor"
               ],
               "type": "string"
-            }
-          },
-          {
-            "name": "id",
-            "required": true,
-            "in": "path",
-            "description": "ID del registro",
-            "schema": {
-              "type": "number"
             }
           }
         ],
@@ -43692,6 +44031,18 @@
         "type": "object",
         "properties": {}
       },
+      "PutZoneDistrictsDto": {
+        "type": "object",
+        "properties": {}
+      },
+      "EndCoordinatorAssignmentDto": {
+        "type": "object",
+        "properties": {}
+      },
+      "ReplaceCoordinatorAssignmentDto": {
+        "type": "object",
+        "properties": {}
+      },
       "BackfillCoordinatorAssignmentsDto": {
         "type": "object",
         "properties": {
@@ -46003,6 +46354,20 @@
           "certification_id"
         ]
       },
+      "WithdrawCertificationDto": {
+        "type": "object",
+        "properties": {
+          "reason": {
+            "type": "string",
+            "description": "Motivo del retiro (3 a 500 caracteres)",
+            "minLength": 3,
+            "maxLength": 500
+          }
+        },
+        "required": [
+          "reason"
+        ]
+      },
       "CreateCertificationDto": {
         "type": "object",
         "properties": {
@@ -47419,7 +47784,7 @@
         "type": "object",
         "properties": {
           "id": {
-            "type": "string",
+            "type": "object",
             "example": "activities"
           },
           "mobileEnabled": {
