@@ -107,7 +107,6 @@ export type NotificationJobType =
   | 'send-to-section-role'
   | 'send-to-global-role'
   | 'send-to-club-members'
-  | 'broadcast'
   | 'broadcast-chunk'
   | 'realtime.invalidate';
 
@@ -152,16 +151,6 @@ export interface SendToClubMembersJobData {
   destination?: NotificationDestinationColumns;
 }
 
-export interface BroadcastJobData {
-  title: string;
-  body: string;
-  data?: Record<string, string>;
-  sentBy: string;
-  source?: string;
-  /** Destination columns of an `admin:*` send (recipient_count set here). */
-  destination?: NotificationDestinationColumns;
-}
-
 export interface BroadcastChunkJobData {
   logId: number;
   userIds: string[];
@@ -178,7 +167,6 @@ export type NotificationJobData =
   | SendToGlobalRoleJobData
   | SendToClubMembersJobData
   | BroadcastChunkJobData
-  | BroadcastJobData
   | RealtimeInvalidatePayload;
 
 @Processor(NOTIFICATIONS_QUEUE, buildBullmqWorkerOptions('notifications'))
@@ -278,8 +266,6 @@ export class NotificationsProcessor
         return this.handleSendToClubMembers(
           job as Job<SendToClubMembersJobData>,
         );
-      case 'broadcast':
-        return this.handleBroadcast(job as Job<BroadcastJobData>);
       case BROADCAST_CHUNK_JOB:
         return this.handleBroadcastChunk(job as Job<BroadcastChunkJobData>);
       case REALTIME_INVALIDATE_JOB:
@@ -759,126 +745,6 @@ export class NotificationsProcessor
 
   private async handleBroadcastChunk(job: Job<BroadcastChunkJobData>) {
     return this.chunkDelivery.deliverChunk(job.data, `job ${job.id}`);
-  }
-
-  // ---------------------------------------------------------------------------
-  // broadcast
-  // ---------------------------------------------------------------------------
-
-  private async handleBroadcast(job: Job<BroadcastJobData>) {
-    const { title, body, data, sentBy, source, destination } = job.data;
-
-    // Step 1: Resolve all active users — the inbox recipients.
-    // Query users directly, NOT tokens, so users without tokens still get a
-    // delivery row. Opt-out suppresses both push and inbox.
-    const activeUsers = await this.prisma.users.findMany({
-      where: { active: true },
-      select: { user_id: true },
-    });
-
-    if (activeUsers.length === 0) {
-      this.logger.debug(`No active users found for broadcast — job ${job.id}`);
-      return { skipped: true, reason: 'no-users' };
-    }
-
-    const allUserIds = activeUsers.map((u) => u.user_id);
-    const allowedSet = await this.preferencesService.filterAllowedUsers(
-      allUserIds,
-      source,
-    );
-    const allowedUserIds = [...allowedSet];
-
-    if (allowedUserIds.length === 0) {
-      this.logger.debug(
-        `All users opted out of broadcast source "${source}" — job ${job.id}`,
-      );
-      return { skipped: true, reason: 'all-opted-out' };
-    }
-
-    // Step 2: Create log + deliveries for all allowed users atomically.
-    let logId: number | undefined;
-
-    await this.prisma
-      .$transaction(async (tx) => {
-        const log = await tx.notification_logs.create({
-          data: {
-            title,
-            body,
-            type: 'BROADCAST',
-            target_type: 'all',
-            target_id: null,
-            sent_by: isUuid(sentBy) ? sentBy : null,
-            source: source ?? null,
-            tokens_sent: 0,
-            tokens_failed: 0,
-            ...(destination
-              ? { ...destination, recipient_count: allowedUserIds.length }
-              : {}),
-          },
-        });
-        logId = log.log_id;
-        await tx.notification_deliveries.createMany({
-          data: allowedUserIds.map((uid) => ({
-            log_id: log.log_id,
-            user_id: uid,
-          })),
-          skipDuplicates: true,
-        });
-      })
-      .catch((err: Error) => {
-        this.logger.warn(
-          `handleBroadcast: failed to persist log/deliveries: ${err.message}`,
-        );
-      });
-
-    // Step 3: FCM push — best effort, only to users with active tokens.
-    await this.pushToGuardians(
-      allowedUserIds,
-      title,
-      body,
-      data,
-      source,
-      `handleBroadcast job ${job.id}`,
-    );
-    const tokenRows = await this.prisma.user_fcm_tokens.findMany({
-      where: { user_id: { in: allowedUserIds }, active: true },
-      select: { token: true, kind: true },
-    });
-
-    if (tokenRows.length === 0 || !this.isFcmConfigured()) {
-      this.logger.debug(
-        `handleBroadcast: ${tokenRows.length === 0 ? 'no active FCM tokens' : 'FCM not configured'} for any allowed user — deliveries created, push skipped (job ${job.id})`,
-      );
-      return {
-        successCount: 0,
-        failureCount: 0,
-        deliveriesCreated: allowedUserIds.length,
-        skippedPush: true,
-      };
-    }
-
-    const batches = chunkArray(tokenRows, FCM_MAX_BATCH_SIZE);
-    let totalSuccess = 0;
-    let totalFailure = 0;
-
-    for (const batch of batches) {
-      const result = await this.sendMulticast(batch, title, body, data);
-      totalSuccess += result.successCount;
-      totalFailure += result.failureCount;
-    }
-    await this.updateNotificationLogTokenCounts(
-      logId,
-      totalSuccess,
-      totalFailure,
-      `handleBroadcast job ${job.id}`,
-    );
-
-    return {
-      successCount: totalSuccess,
-      failureCount: totalFailure,
-      deliveriesCreated: allowedUserIds.length,
-      skippedPush: false,
-    };
   }
 
   // ---------------------------------------------------------------------------

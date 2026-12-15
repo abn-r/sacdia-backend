@@ -104,7 +104,6 @@ export class RegisterFcmTokenDto {
 export class NotificationsController {
   constructor(
     private notificationsService: NotificationsService,
-    private fcmTokensService: FcmTokensService,
     private preferencesService: NotificationPreferencesService,
   ) {}
 

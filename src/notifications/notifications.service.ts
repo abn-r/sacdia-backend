@@ -437,7 +437,7 @@ export class NotificationsService {
 
   /**
    * Send notification to all users with a specific club role in a given section.
-   * @param source - Identifier of the system event that triggered this (e.g. 'validation:class_submitted')
+   * @param source - Identifier of the system event that triggered this (e.g. 'validation:honor_submitted')
    */
   async sendToSectionRole(
     clubSectionId: number,
@@ -487,7 +487,7 @@ export class NotificationsService {
 
   /**
    * Send notification to all users with a specific global role.
-   * @param source - Identifier of the system event that triggered this (e.g. 'investiture:club_approved')
+   * @param source - Identifier of the system event that triggered this (e.g. 'investiture:invested')
    */
   async sendToGlobalRole(
     roleNames: string[],

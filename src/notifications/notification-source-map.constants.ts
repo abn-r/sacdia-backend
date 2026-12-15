@@ -54,21 +54,13 @@ export const NOTIFICATION_SOURCE_MAP: Readonly<
   // ---------------------------------------------------------------------------
   // approvals — investiture, validation, requests, membership
   // ---------------------------------------------------------------------------
-  // Investiture flow. submitted, club_approved, coordinator_approved and
-  // field_approved belong to the old pipeline: they stay so inbox notifications
-  // already stored still resolve their category, but nothing emits them since
-  // phase 8. invested and rejected are still emitted by the authorization flow.
-  'investiture:submitted': 'approvals',
-  'investiture:club_approved': 'approvals',
-  'investiture:coordinator_approved': 'approvals',
-  'investiture:field_approved': 'approvals',
+  // Investiture flow, emitted by the authorization flow. The old pipeline's
+  // sources (submitted, club_approved, coordinator_approved, field_approved) were
+  // dropped: nothing emits them since phase 8.
   'investiture:invested': 'approvals',
   'investiture:rejected': 'approvals',
-  // Validation (class and honor submission review). The class_* entries are kept
-  // for already stored notifications only; nothing emits them since phase 8.
-  'validation:class_submitted': 'approvals',
-  'validation:class_approved': 'approvals',
-  'validation:class_rejected': 'approvals',
+  // Validation (honor submission review). The class_* sources were dropped:
+  // nothing emits them since phase 8.
   'validation:honor_submitted': 'approvals',
   'validation:honor_approved': 'approvals',
   'validation:honor_rejected': 'approvals',
