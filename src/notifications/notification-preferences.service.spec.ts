@@ -242,7 +242,7 @@ describe('NotificationPreferencesService', () => {
     );
 
     await expect(
-      service.isAllowedForUser('user-1', 'investiture:submitted'),
+      service.isAllowedForUser('user-1', 'investiture:invested'),
     ).resolves.toBe(true);
 
     expect(prisma.notification_preferences.findUnique).toHaveBeenCalledWith({

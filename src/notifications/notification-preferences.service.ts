@@ -21,10 +21,10 @@ export interface PreferenceEntry {
  * Resolution order:
  * 1. Check NOTIFICATION_SOURCE_MAP for an explicit mapping (preferred).
  *    This covers all known sources and returns the mobile category directly.
- * 2. Fall back to prefix extraction ("investiture:submitted" → "investiture").
+ * 2. Fall back to prefix extraction ("investiture:invested" → "investiture").
  *    Used for backward-compatibility with legacy sources not yet in the map.
  *
- * e.g. "investiture:submitted" → "approvals" (via source map)
+ * e.g. "investiture:invested"  → "approvals" (via source map)
  *      "admin:broadcast"       → "admin" (prefix fallback, then excluded)
  *      "investiture"           → "investiture" (prefix fallback)
  *      undefined               → null
