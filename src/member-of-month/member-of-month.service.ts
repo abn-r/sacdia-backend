@@ -1,5 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import {
+  AppConflictException,
   AppNotFoundException,
   AppForbiddenException,
 } from '../common/errors/app.exception';
@@ -379,6 +380,16 @@ export class MemberOfMonthService {
     await this.validateClubSection(clubId, sectionId);
     // C6: Only directors of the section may trigger evaluation
     await this.assertIsDirector(requestingUserId, sectionId);
+    // Same universe as the automatic evaluation (`findSectionsToEvaluate`):
+    // a section that does not operate the month gets no evaluation row.
+    const operating = await loadOperatingSections(
+      this.prisma,
+      [sectionId],
+      [{ year, month }],
+    );
+    if (!operating.get(`${year}-${month}`)?.has(sectionId)) {
+      throw new AppConflictException(ErrorCode.MOM_SECTION_NOT_OPERATING);
+    }
     return this.runEvaluation(sectionId, month, year, {
       source: 'manual',
       evaluatedBy: requestingUserId,

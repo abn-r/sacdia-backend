@@ -1262,7 +1262,7 @@ export class RankingsService {
       financeMonths,
       localScopeRows,
       unionScopeRows,
-      evRows,
+      ev,
     ] = await Promise.all([
       // 4b. Folder: earned/max/sections from VALIDATED evaluations
       this.prisma.$queryRaw<
@@ -1318,20 +1318,8 @@ export class RankingsService {
               GROUP BY uc.union_camporee_id, uc.name
             `,
 
-      // 4f. Evidence: validated / rejected / pending counts
-      this.prisma.$queryRaw<
-        { validated: bigint; rejected: bigint; pending: bigint }[]
-      >`
-          SELECT
-            COUNT(*) FILTER (WHERE r.status = 'VALIDATED'::evidence_validation_enum)::bigint AS validated,
-            COUNT(*) FILTER (WHERE r.status = 'REJECTED'::evidence_validation_enum)::bigint  AS rejected,
-            COUNT(*) FILTER (WHERE r.status = 'PENDING'::evidence_validation_enum)::bigint   AS pending
-          FROM folders_section_records r
-          JOIN folders f ON f.folder_id = r.folder_id
-          JOIN club_sections cs ON cs.club_section_id = r.club_section_id
-          WHERE cs.main_club_id = ${clubId}
-            AND f.ecclesiastical_year_id = ${ecclesiasticalYearId}
-        `,
+      // 4f. Evidence: validated / rejected / pending section evaluations
+      this.evidenceScore.counts(clubId, ecclesiasticalYearId),
     ]);
 
     // Build camporee events list
@@ -1344,7 +1332,6 @@ export class RankingsService {
 
     // Build folder detail (first row, fall back to zeros)
     const fd = folderDetailRows[0] ?? { earned: 0n, max: 0n, sections: 0n };
-    const ev = evRows[0] ?? { validated: 0n, rejected: 0n, pending: 0n };
 
     return {
       enrollment_id: enrollmentId,
@@ -1378,9 +1365,9 @@ export class RankingsService {
         },
         evidence: {
           score_pct: evidencePct,
-          validated: Number(ev.validated),
-          rejected: Number(ev.rejected),
-          pending_excluded: Number(ev.pending),
+          validated: ev.validated,
+          rejected: ev.rejected,
+          pending_excluded: ev.pending,
         },
       },
     };

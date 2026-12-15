@@ -646,6 +646,7 @@
   "MOM_FORBIDDEN": "Only club directors can run the Member of the Month evaluation",
   "MOM_SECTION_NOT_FOUND": "Section not found or does not belong to the club",
   "MOM_PERIOD_NOT_FOUND": "Period not found",
+  "MOM_SECTION_NOT_OPERATING": "The section does not operate that month: it has no enrollment for the year and no monthly report for the month",
   "REPORT_PDF_NOT_FOUND": "Monthly report not found",
   "REPORT_PDF_NOT_GENERATED": "Cannot generate PDF for a report with this status. Only generated or submitted reports can be downloaded",
   "MONTHLY_REPORT_GENERATION_LOCK_CONFLICT": "Monthly report generation is already in progress. Retry shortly",

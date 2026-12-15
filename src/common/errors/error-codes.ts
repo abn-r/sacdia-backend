@@ -859,6 +859,7 @@ export enum ErrorCode {
   MOM_FORBIDDEN = 'MOM_FORBIDDEN',
   MOM_SECTION_NOT_FOUND = 'MOM_SECTION_NOT_FOUND',
   MOM_PERIOD_NOT_FOUND = 'MOM_PERIOD_NOT_FOUND',
+  MOM_SECTION_NOT_OPERATING = 'MOM_SECTION_NOT_OPERATING',
 
   // ── Monthly Reports PDF ────────────────────────────────────────────────────
   REPORT_PDF_NOT_FOUND = 'REPORT_PDF_NOT_FOUND',

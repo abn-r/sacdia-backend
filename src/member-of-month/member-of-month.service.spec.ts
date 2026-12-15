@@ -1,5 +1,6 @@
 import { MemberOfMonthService } from './member-of-month.service';
 import { ErrorCode } from '../common/errors/error-codes';
+import { operatingTables } from '../reports/operating-sections.testing';
 
 describe('MemberOfMonthService listForAdmin authorization', () => {
   const mockPrisma = {
@@ -659,5 +660,88 @@ describe('MemberOfMonthService candidate query', () => {
     expect(sql).toContain('secretary_id');
     expect(sql).toContain('IS DISTINCT FROM u.advisor_id');
     expect(sql).toContain('IS DISTINCT FROM u.substitute_advisor_id');
+  });
+});
+
+describe('MemberOfMonthService evaluateMemberOfMonth universe', () => {
+  const YEAR_2026 = {
+    year_id: 37,
+    start_date: new Date('2026-01-01T00:00:00Z'),
+    end_date: new Date('2026-12-31T00:00:00Z'),
+  };
+
+  const build = (
+    data: Parameters<typeof operatingTables>[0],
+  ): { service: MemberOfMonthService; runSpy: jest.Mock } => {
+    const tables = operatingTables(data);
+    const prisma = {
+      club_sections: {
+        findUnique: jest.fn().mockResolvedValue({ main_club_id: 9 }),
+      },
+      club_role_assignments: {
+        findFirst: jest.fn().mockResolvedValue({ assignment_id: 'a-1' }),
+      },
+      ecclesiastical_years: {
+        findMany: jest.fn().mockResolvedValue([YEAR_2026]),
+      },
+      club_enrollments: tables.club_enrollments,
+      monthly_reports: tables.monthly_reports,
+    };
+    const service = new MemberOfMonthService(
+      prisma as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+    );
+    const runSpy = jest.fn().mockResolvedValue({ winners: [] });
+    (service as any).runEvaluation = runSpy;
+    return { service, runSpy };
+  };
+
+  it('evaluates a section that operates the month (owing enrollment)', async () => {
+    const { service, runSpy } = build({
+      enrollments: [
+        { club_section_id: 5, ecclesiastical_year_id: 37, status: 'active' },
+      ],
+    });
+
+    await service.evaluateMemberOfMonth(9, 5, 3, 2026, 'director-1');
+
+    expect(runSpy).toHaveBeenCalledWith(5, 3, 2026, {
+      source: 'manual',
+      evaluatedBy: 'director-1',
+    });
+  });
+
+  it('evaluates a section with a monthly report of the month whatever its enrollment status', async () => {
+    const { service, runSpy } = build({
+      enrollments: [
+        { club_section_id: 5, ecclesiastical_year_id: 37, status: 'pending' },
+      ],
+      reports: [{ club_section_id: 5, year: 2026, month: 3 }],
+    });
+
+    await service.evaluateMemberOfMonth(9, 5, 3, 2026, 'director-1');
+
+    expect(runSpy).toHaveBeenCalled();
+  });
+
+  it('rejects a section that does not operate the month and writes nothing', async () => {
+    const { service, runSpy } = build({
+      enrollments: [
+        { club_section_id: 5, ecclesiastical_year_id: 37, status: 'pending' },
+      ],
+    });
+
+    await expect(
+      service.evaluateMemberOfMonth(9, 5, 3, 2026, 'director-1'),
+    ).rejects.toMatchObject({
+      response: expect.objectContaining({
+        code: 'MOM_SECTION_NOT_OPERATING',
+      }),
+    });
+    expect(runSpy).not.toHaveBeenCalled();
   });
 });

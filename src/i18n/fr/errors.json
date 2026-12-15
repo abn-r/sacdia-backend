@@ -641,6 +641,7 @@
   "MOM_FORBIDDEN": "Seuls les directeurs du club peuvent lancer l'évaluation du Membre du Mois",
   "MOM_SECTION_NOT_FOUND": "Section introuvable ou n'appartient pas au club",
   "MOM_PERIOD_NOT_FOUND": "Période introuvable",
+  "MOM_SECTION_NOT_OPERATING": "La section ne fonctionne pas ce mois-là : elle n'a ni inscription pour l'année ni rapport mensuel pour le mois",
   "REPORT_PDF_NOT_FOUND": "Rapport mensuel introuvable",
   "REPORT_PDF_NOT_GENERATED": "Impossible de générer le PDF pour un rapport avec ce statut. Seuls les rapports générés ou soumis peuvent être téléchargés",
   "MONTHLY_REPORT_GENERATION_LOCK_CONFLICT": "La génération du rapport mensuel est déjà en cours. Réessayez dans un instant",
