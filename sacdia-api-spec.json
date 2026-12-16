@@ -5371,6 +5371,36 @@
               ],
               "type": "string"
             }
+          },
+          {
+            "name": "include",
+            "required": false,
+            "in": "query",
+            "description": "signals: agrega a cada club y a cada sección activa las señales de la fila (paso, miembros, director, director del año siguiente, por inscribir, cargos vacantes, informe) y a meta los conteos de las pestañas. Solo con scope=managed.",
+            "schema": {
+              "enum": [
+                "signals"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "name": "signal",
+            "required": false,
+            "in": "query",
+            "description": "Pestaña a listar (por omisión all). Filtra y ordena antes de paginar; los conteos de meta.signal_counts la ignoran. Solo con include=signals.",
+            "schema": {
+              "enum": [
+                "all",
+                "needs_action",
+                "no_director",
+                "no_director_next_year",
+                "to_enroll",
+                "vacancies",
+                "late_report"
+              ],
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -5378,7 +5408,7 @@
             "description": "Lista paginada de clubs"
           },
           "400": {
-            "description": "scope distinto de managed (VALIDATION_FAILED)"
+            "description": "scope distinto de managed, include=signals sin scope=managed, include o signal desconocidos (VALIDATION_FAILED)"
           }
         },
         "security": [
@@ -7771,6 +7801,7 @@
     },
     "/api/v1/clubs/{clubId}/sections/{sectionId}/class-counselor-assignments": {
       "get": {
+        "description": "Un coordinador lee en solo lectura las secciones que cubre su alcance (coordinator_assignments). Un pastor de distrito lo lee en solo lectura, sin correo.",
         "operationId": "ClassCounselorAssignmentsController_listAssignments_v1",
         "parameters": [
           {
@@ -35960,7 +35991,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Página de { user_id, name, base_section_id, ecclesiastical_year_id, annual_status, current_role, eligibility, blocked_reason, suggested_class }"
+            "description": "Página de { user_id, name, base_section_id, ecclesiastical_year_id, annual_status, source (not_enrolled | historical | type_jump; primero en ese orden si califica por varias; not_enrolled es el conteo «Por inscribir» de la lista de clubes), current_role, eligibility, blocked_reason, suggested_class }"
           },
           "401": {
             "description": "Missing or invalid JWT"
