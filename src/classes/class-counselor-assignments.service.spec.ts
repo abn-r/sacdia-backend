@@ -243,6 +243,32 @@ describe('ClassCounselorAssignmentsService', () => {
     );
   });
 
+  it('keeps the counselor email by default and drops it without contact', async () => {
+    mockPrisma.class_counselor_assignments.findMany.mockResolvedValue([]);
+    const emailSelected = () =>
+      mockPrisma.class_counselor_assignments.findMany.mock.calls.at(-1)[0]
+        .select.users.select.email;
+
+    await service.listAssignments({
+      clubId: 1,
+      sectionId: 20,
+      ecclesiasticalYearId: 2026,
+    });
+    expect(emailSelected()).toBe(true);
+
+    await service.listAssignments({
+      clubId: 1,
+      sectionId: 20,
+      ecclesiasticalYearId: 2026,
+      withoutContact: true,
+    });
+    expect(emailSelected()).toBeUndefined();
+    expect(
+      mockPrisma.class_counselor_assignments.findMany.mock.calls.at(-1)[0]
+        .select.users.select,
+    ).toEqual(expect.objectContaining({ name: true, user_image: true }));
+  });
+
   it('rejects a second active assistant on create', async () => {
     mockPrisma.class_counselor_assignments.findFirst.mockImplementation(
       ({ where }: { where: Record<string, unknown> }) =>

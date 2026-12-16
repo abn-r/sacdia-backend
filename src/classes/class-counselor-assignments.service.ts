@@ -28,6 +28,8 @@ type ListAssignmentParams = {
   ecclesiasticalYearId?: number;
   classId?: number;
   active?: boolean;
+  /** Leaves the counselor's email out of the select (district pastor read). */
+  withoutContact?: boolean;
 };
 
 const ASSIGNABLE_ROLE_NAMES = new Set<string>([
@@ -59,7 +61,9 @@ export class ClassCounselorAssignmentsService {
         ...(classId ? { class_id: classId } : {}),
         active: params.active ?? true,
       },
-      select: this.assignmentSelect(),
+      select: this.assignmentSelect({
+        withoutContact: params.withoutContact === true,
+      }),
       orderBy: [
         { classes: { display_order: 'asc' } },
         { responsibility_type: 'asc' },
@@ -440,7 +444,7 @@ export class ClassCounselorAssignmentsService {
     }
   }
 
-  private assignmentSelect() {
+  private assignmentSelect(options: { withoutContact?: boolean } = {}) {
     return {
       assignment_id: true,
       user_id: true,
@@ -463,7 +467,7 @@ export class ClassCounselorAssignmentsService {
           name: true,
           paternal_last_name: true,
           maternal_last_name: true,
-          email: true,
+          ...(options.withoutContact ? {} : { email: true }),
           user_image: true,
         },
       },

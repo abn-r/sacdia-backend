@@ -96,8 +96,8 @@ export type AuthorizationResourceMetadata = {
    */
   coordinatorSections?: boolean;
   /**
-   * Opt-in, per route; honored for `club`, `activity` and `activity_series`
-   * resources only (read-only club detail, section members and history; the
+   * Opt-in, per route; honored for `club`, `club_section`, `activity` and
+   * `activity_series` resources only (read-only club detail, section members and history; the
    * activity list, detail, attendance, own RSVP read and series detail). When
    * the generic and coordinator checks refuse, a GLOBAL pastor passes if the
    * club (for activities: the activity's club) belongs to a district they
@@ -106,6 +106,8 @@ export type AuthorizationResourceMetadata = {
    * Never set it on routes that write or that return health or contact data.
    * Section members are allowed by product decision (read-only, the pastor
    * holds `club_roles:read`); the handler must stay a plain read.
+   * `club_section`: the class counselor list; with the grant the handler
+   * strips contact data (email) from the response.
    */
   pastorDistrict?: boolean;
   /**
