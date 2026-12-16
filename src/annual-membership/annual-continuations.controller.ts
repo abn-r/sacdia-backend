@@ -76,7 +76,7 @@ export class AnnualContinuationsController {
   @ApiResponse({
     status: 200,
     description:
-      'Página de { user_id, name, base_section_id, ecclesiastical_year_id, annual_status, current_role, eligibility, blocked_reason, suggested_class }',
+      'Página de { user_id, name, base_section_id, ecclesiastical_year_id, annual_status, source (not_enrolled | historical | type_jump; primero en ese orden si califica por varias; not_enrolled es el conteo «Por inscribir» de la lista de clubes), current_role, eligibility, blocked_reason, suggested_class }',
   })
   @ApiResponse({ status: 401, description: 'Missing or invalid JWT' })
   @ApiResponse({
