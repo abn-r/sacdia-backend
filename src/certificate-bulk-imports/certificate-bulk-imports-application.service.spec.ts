@@ -1244,6 +1244,7 @@ describe('CertificateBulkImportApplicationService', () => {
         where: { person_id: { in: ['person-ana'] }, status: 'PENDING' },
         data: {
           status: 'REMOVED',
+          resolved_at: expect.any(Date),
           resolution_code: 'HISTORICAL_CERTIFICATE_APPLIED',
           system_reason:
             'Investidura aplicada por certificado de un año anterior',
@@ -1421,6 +1422,7 @@ describe('CertificateBulkImportApplicationService', () => {
         data: {
           status: 'CLOSED_YEAR',
           resolution_code: 'CLOSED_YEAR',
+          resolved_at: expect.any(Date),
         },
       }),
     );
@@ -1480,6 +1482,7 @@ describe('CertificateBulkImportApplicationService', () => {
         data: {
           status: 'CLOSED_YEAR',
           resolution_code: 'CLOSED_YEAR',
+          resolved_at: expect.any(Date),
         },
       }),
     );
@@ -1728,6 +1731,7 @@ describe('CertificateBulkImportApplicationService', () => {
               data: {
                 status: 'CLOSED_YEAR',
                 resolution_code: 'CLOSED_YEAR',
+                resolved_at: expect.any(Date),
               },
             }),
           );
@@ -1754,6 +1758,7 @@ describe('CertificateBulkImportApplicationService', () => {
         data: {
           status: 'CLOSED_YEAR',
           resolution_code: 'CLOSED_YEAR',
+          resolved_at: expect.any(Date),
         },
       }),
     );

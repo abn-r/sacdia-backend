@@ -55,6 +55,7 @@ type PersonSeed = {
   single_slot: boolean;
   resolution_code: string | null;
   resolved_by_id: string | null;
+  resolved_at?: Date | null;
   authorization_comment?: string | null;
   rejection_reason?: string | null;
   system_reason?: string | null;
@@ -130,6 +131,7 @@ function createWorld(options?: {
     ecclesiastical_year_id: number;
     active: boolean;
     status: string;
+    role_name?: string;
   }> = [];
   const year = {
     year_id: YEAR_ID,
@@ -147,7 +149,7 @@ function createWorld(options?: {
       club_id: 1,
       name: 'Club Norte',
       local_field_id: 10,
-      local_fields: { timezone: 'America/Mexico_City' },
+      local_fields: { name: 'Campo Norte', timezone: 'America/Mexico_City' },
       churches: {
         districlub_type_id: 3,
         districts: { name: 'Distrito Sur' },
@@ -881,8 +883,14 @@ function createWorld(options?: {
         async ({
           where,
         }: {
-          where?: { start_date?: { gte?: Date; lte?: Date } };
+          where?: {
+            year_id?: { in: number[] };
+            start_date?: { gte?: Date; lte?: Date };
+          };
         }) => {
+          if (where?.year_id) {
+            return where.year_id.in.includes(year.year_id) ? [year] : [];
+          }
           const range = where?.start_date;
           return Array.from({ length: yearCount }, () => ({
             start_date: year.start_date,
@@ -896,8 +904,48 @@ function createWorld(options?: {
     },
     local_field_investiture_windows: {
       findUnique: jest.fn(async () => windowRow),
+      findMany: jest.fn(async () =>
+        windowRow
+          ? [
+              {
+                local_field_id: section.clubs.local_field_id,
+                ecclesiastical_year_id: YEAR_ID,
+                ...windowRow,
+              },
+            ]
+          : [],
+      ),
     },
     club_role_assignments: {
+      findMany: jest.fn(
+        async ({
+          where,
+        }: {
+          where: {
+            user_id: { in: string[] };
+            club_section_id: { in: number[] };
+            ecclesiastical_year_id: { in: number[] };
+          };
+        }) =>
+          members
+            .filter(
+              (row) =>
+                row.role_name !== undefined &&
+                where.user_id.in.includes(row.user_id) &&
+                where.club_section_id.in.includes(row.club_section_id) &&
+                where.ecclesiastical_year_id.in.includes(
+                  row.ecclesiastical_year_id,
+                ) &&
+                row.active &&
+                row.status === 'active',
+            )
+            .map((row) => ({
+              user_id: row.user_id,
+              club_section_id: row.club_section_id,
+              ecclesiastical_year_id: row.ecclesiastical_year_id,
+              roles: { role_name: row.role_name },
+            })),
+      ),
       findFirst: jest.fn(
         async ({
           where,
@@ -1002,15 +1050,18 @@ function createWorld(options?: {
         }: {
           where: {
             user_id?: string;
-            districlub_type_id?: number;
+            districlub_type_id?: number | { in: number[] };
             active: boolean;
           };
         }) => {
+          const district = where.districlub_type_id;
           return pastors.filter(
             (row) =>
               (where.user_id === undefined || row.user_id === where.user_id) &&
-              (where.districlub_type_id === undefined ||
-                row.districlub_type_id === where.districlub_type_id) &&
+              (district === undefined ||
+                (typeof district === 'object'
+                  ? district.in.includes(row.districlub_type_id)
+                  : row.districlub_type_id === district)) &&
               row.active === where.active,
           );
         },
@@ -1094,7 +1145,11 @@ function createWorld(options?: {
     addMember(
       userId = USER,
       sectionId = SECTION_ID,
-      scope: { club_type_id?: number; main_club_id?: number } = {},
+      scope: {
+        club_type_id?: number;
+        main_club_id?: number;
+        role_name?: string;
+      } = {},
     ) {
       const target = sections.find((row) => row.club_section_id === sectionId);
       members.push({
@@ -1106,6 +1161,7 @@ function createWorld(options?: {
         ecclesiastical_year_id: YEAR_ID,
         active: true,
         status: 'active',
+        ...(scope.role_name ? { role_name: scope.role_name } : {}),
       });
     },
     assignPastor(userId = ACTOR, districtId = 3) {
@@ -3766,12 +3822,16 @@ describe('investiture authorization requests', () => {
           name: 'Ana',
           paternal_last_name: 'Ruiz',
           maternal_last_name: null,
+          active: true,
+          users_roles: [{ user_role_id: 'role-pastor' }],
         },
         {
           user_id: ACTOR,
           name: 'Pastor',
           paternal_last_name: 'Luis',
           maternal_last_name: null,
+          active: true,
+          users_roles: [{ user_role_id: 'role-pastor' }],
         },
       ],
     };
@@ -4220,7 +4280,10 @@ describe('investiture authorization requests', () => {
           club_id: 2,
           name: 'Club Sur',
           local_field_id: 10,
-          local_fields: { timezone: 'America/Mexico_City' },
+          local_fields: {
+            name: 'Campo Norte',
+            timezone: 'America/Mexico_City',
+          },
           churches: {
             districlub_type_id: 3,
             districts: { name: 'Distrito Este' },
@@ -4367,6 +4430,7 @@ describe('investiture authorization requests', () => {
       expect(detail.created_by).toEqual({
         user_id: ACTOR,
         name: 'Pastor Uno',
+        club_role: null,
       });
       expect(detail.created_at).toBe('2026-10-01T12:00:00.000Z');
       expect(detail.invested_count).toBe(1);
@@ -4436,7 +4500,9 @@ describe('investiture authorization requests', () => {
         world.prisma.investiture_authorization_requests.findUnique,
       ).not.toHaveBeenCalled();
       expect(world.prisma.club_sections.findUnique).not.toHaveBeenCalled();
-      expect(world.prisma.users.findMany).toHaveBeenCalledTimes(1);
+      // Labels, pastor eligibility and pastor names: three reads however many
+      // requests the list has.
+      expect(world.prisma.users.findMany).toHaveBeenCalledTimes(3);
       const labelLookups =
         world.prisma.club_sections.findMany.mock.calls.filter(([args]) =>
           Boolean(
@@ -5151,6 +5217,365 @@ describe('investiture authorization requests', () => {
       late.remove(director(), ACTOR, view.request_id, view.people[0].person_id),
     ).rejects.toMatchObject({
       code: ErrorCode.INVESTITURE_REQUEST_YEAR_CLOSED,
+    });
+  });
+
+  describe('investiture agenda V4 read model', () => {
+    const OTHER_PASTOR = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
+    const IN_WINDOW = new Date('2026-12-10T18:00:00.000Z');
+
+    function globalViewer(
+      role: string,
+      scope: Record<string, unknown> = {},
+    ): AuthorizationSnapshot {
+      return {
+        grants: {
+          global_roles: [{ role_name: role, permissions: [], scope }],
+          club_assignments: [],
+          direct_permissions: [],
+        },
+        active_assignment: { assignment_id: null },
+        effective: { permissions: [], scope: { global: scope, club: null } },
+      };
+    }
+
+    function atTime(now: Date) {
+      const eligibilityStub = {
+        calculateForEnrollment: jest.fn(async () => ({
+          investiture_eligibility: { eligible: true },
+        })),
+      };
+      return new InvestitureAuthorizationRequestService(
+        world.prisma as never,
+        eligibilityStub as never,
+        { emitEvent: jest.fn() } as never,
+        { now: () => now },
+      );
+    }
+
+    async function presented() {
+      const view = await present();
+      world.assignPastor();
+      return view;
+    }
+
+    it('B1 returns the Field window with its state on the detail and the list', async () => {
+      const view = await presented();
+      const open = await atTime(IN_WINDOW).readForAuthorizer(
+        fieldDirector(),
+        ACTOR,
+        view.request_id,
+      );
+      expect(open.window).toEqual({
+        start_date: '2026-10-01',
+        end_date: '2026-12-20',
+        state: 'open',
+        configured: false,
+        local_field_id: 10,
+      });
+      expect(open).toMatchObject({
+        local_field_id: 10,
+        local_field_name: 'Campo Norte',
+        district_id: 3,
+      });
+
+      world.setWindow('2026-11-01', '2026-11-10');
+      const early = await atTime(
+        new Date('2026-10-20T18:00:00.000Z'),
+      ).listForAuthorizer(fieldDirector(), ACTOR, YEAR_ID);
+      expect(early[0].window).toMatchObject({
+        state: 'not_started',
+        configured: true,
+        start_date: '2026-11-01',
+        end_date: '2026-11-10',
+      });
+      const late = await atTime(IN_WINDOW).listForAuthorizer(
+        fieldDirector(),
+        ACTOR,
+        YEAR_ID,
+      );
+      expect(late[0].window?.state).toBe('closed');
+    });
+
+    it('B1 gives the window to a pastor who cannot read the window screen', async () => {
+      const view = await presented();
+      const read = await atTime(IN_WINDOW).readForAuthorizer(
+        globalViewer('pastor'),
+        ACTOR,
+        view.request_id,
+      );
+      expect(read.window?.state).toBe('open');
+    });
+
+    it('B1 computes the window once per Field and year in a list', async () => {
+      await presented();
+      world.addSection({
+        club_section_id: 8,
+        club_type_id: 1,
+        main_club_id: 2,
+        clubs: {
+          club_id: 2,
+          name: 'Club Sur',
+          local_field_id: 10,
+          local_fields: {
+            name: 'Campo Norte',
+            timezone: 'America/Mexico_City',
+          },
+          churches: {
+            districlub_type_id: 3,
+            districts: { name: 'Distrito Este' },
+          },
+        },
+      });
+      world.addMember(OTHER_USER, 8);
+      world.addEnrollment({
+        enrollment_id: 970,
+        user_id: OTHER_USER,
+        class_id: 9,
+      });
+      await present([970], DATE, INSIDE, director('director', 8), 8);
+      world.prisma.local_field_investiture_windows.findMany.mockClear();
+      world.prisma.ecclesiastical_years.findMany.mockClear();
+
+      const listed = await atTime(IN_WINDOW).listForAuthorizer(
+        fieldDirector(),
+        ACTOR,
+        YEAR_ID,
+      );
+
+      expect(listed).toHaveLength(2);
+      expect(
+        world.prisma.local_field_investiture_windows.findMany,
+      ).toHaveBeenCalledTimes(1);
+      expect(world.prisma.ecclesiastical_years.findMany).toHaveBeenCalledTimes(
+        1,
+      );
+    });
+
+    it('B2 names the club role of who presented', async () => {
+      world.setUserName(ACTOR, 'Laura Méndez');
+      world.addMember(ACTOR, SECTION_ID, { role_name: 'director' });
+      const view = await presented();
+      const read = await atTime(IN_WINDOW).readForAuthorizer(
+        fieldDirector(),
+        ACTOR,
+        view.request_id,
+      );
+      expect(read.created_by).toMatchObject({
+        user_id: ACTOR,
+        club_role: 'director',
+      });
+    });
+
+    it('B3 lists the pastors who can authorize and always the Field', async () => {
+      world.assignPastor(OTHER_PASTOR, 3);
+      world.assignPastor('eeeeeeee-eeee-4eee-8eee-eeeeeeeeee01', 9);
+      const view = await presented();
+      const read = await atTime(IN_WINDOW).readForAuthorizer(
+        fieldDirector(),
+        ACTOR,
+        view.request_id,
+      );
+      expect(read.authorizers?.field).toBe(true);
+      expect(read.authorizers?.pastors.map((p) => p.user_id).sort()).toEqual(
+        [ACTOR, OTHER_PASTOR].sort(),
+      );
+      world.deleteAccount(OTHER_PASTOR);
+      const after = await atTime(IN_WINDOW).readForAuthorizer(
+        fieldDirector(),
+        ACTOR,
+        view.request_id,
+      );
+      expect(after.authorizers?.pastors.map((p) => p.user_id)).toEqual([ACTOR]);
+    });
+
+    it('B4 can_authorize needs a PENDING person, an open window and an authorizer reading', async () => {
+      const view = await presented();
+      const openField = await atTime(IN_WINDOW).readForAuthorizer(
+        fieldDirector(),
+        ACTOR,
+        view.request_id,
+      );
+      expect(openField.people[0].can_authorize).toBe(true);
+
+      const openPastor = await atTime(IN_WINDOW).readForAuthorizer(
+        globalViewer('pastor'),
+        ACTOR,
+        view.request_id,
+      );
+      expect(openPastor.people[0].can_authorize).toBe(true);
+
+      const closed = await atTime(
+        new Date('2026-12-25T18:00:00.000Z'),
+      ).readForAuthorizer(fieldDirector(), ACTOR, view.request_id);
+      expect(closed.window?.state).toBe('closed');
+      expect(closed.people[0].can_authorize).toBe(false);
+
+      const otherField = await atTime(IN_WINDOW).readForAuthorizer(
+        globalViewer('super-admin'),
+        ACTOR,
+        view.request_id,
+      );
+      expect(otherField.people[0].can_authorize).toBe(true);
+
+      world.people[0].status = 'INVESTED';
+      const resolved = await atTime(IN_WINDOW).readForAuthorizer(
+        fieldDirector(),
+        ACTOR,
+        view.request_id,
+      );
+      expect(resolved.people[0].can_authorize).toBe(false);
+    });
+
+    it('B4 a pastor not assigned to the district cannot read it at all', async () => {
+      const view = await presented();
+      await expect(
+        atTime(IN_WINDOW).readForAuthorizer(
+          globalViewer('pastor'),
+          OTHER_PASTOR,
+          view.request_id,
+        ),
+      ).rejects.toMatchObject({
+        code: ErrorCode.INVESTITURE_REQUEST_FORBIDDEN,
+      });
+    });
+
+    it('B5 stamps resolved_at on invest, reject and removal, and leaves PENDING empty', async () => {
+      world.addMember('ffffffff-ffff-4fff-8fff-ffffffffff01');
+      world.addEnrollment({
+        enrollment_id: 902,
+        user_id: 'ffffffff-ffff-4fff-8fff-ffffffffff01',
+      });
+      world.addMember('ffffffff-ffff-4fff-8fff-ffffffffff02');
+      world.addEnrollment({
+        enrollment_id: 903,
+        user_id: 'ffffffff-ffff-4fff-8fff-ffffffffff02',
+      });
+      const view = await present([901, 902, 903]);
+      world.assignPastor();
+      const [first, second, third] = view.people;
+      expect(world.people.every((row) => !row.resolved_at)).toBe(true);
+
+      await atTime(IN_WINDOW).resolve(fieldDirector(), ACTOR, view.request_id, {
+        invest: [{ person_id: first.person_id }],
+        reject: [{ person_id: second.person_id, reason: 'motivo-humano' }],
+      });
+      const removed = await service.remove(
+        director(),
+        ACTOR,
+        view.request_id,
+        third.person_id,
+        IN_WINDOW,
+      );
+
+      const row = (id: string) =>
+        world.people.find((person) => person.person_id === id);
+      expect(row(first.person_id)?.resolved_at).toBeInstanceOf(Date);
+      expect(row(second.person_id)?.resolved_at).toBeInstanceOf(Date);
+      expect(row(third.person_id)?.resolved_at).toEqual(IN_WINDOW);
+      expect(removed.resolved_at).toBe(IN_WINDOW.toISOString());
+
+      const read = await atTime(IN_WINDOW).readForAuthorizer(
+        fieldDirector(),
+        ACTOR,
+        view.request_id,
+      );
+      expect(read.people.every((person) => person.resolved_at !== null)).toBe(
+        true,
+      );
+      expect(read.last_resolved_at).not.toBeNull();
+    });
+
+    it('B6 tells a person from the system', async () => {
+      const view = await presented();
+      world.people[0].status = 'REJECTED_BY_SYSTEM';
+      world.people[0].resolved_by_id = null;
+      const bySystem = await atTime(IN_WINDOW).readForAuthorizer(
+        fieldDirector(),
+        ACTOR,
+        view.request_id,
+      );
+      expect(bySystem.people[0]).toMatchObject({
+        resolved_by_kind: 'system',
+        resolved_by_name: 'Sistema',
+      });
+      world.people[0].status = 'INVESTED';
+      world.people[0].resolved_by_id = ACTOR;
+      const byPerson = await atTime(IN_WINDOW).readForAuthorizer(
+        fieldDirector(),
+        ACTOR,
+        view.request_id,
+      );
+      expect(byPerson.people[0].resolved_by_kind).toBe('person');
+    });
+
+    it('B7 filters by Field for super-admin and refuses an out-of-scope Field', async () => {
+      await presented();
+      world.addSection({
+        club_section_id: 8,
+        club_type_id: 1,
+        main_club_id: 2,
+        clubs: {
+          club_id: 2,
+          name: 'Club Otro',
+          local_field_id: 11,
+          local_fields: { name: 'Campo Otro', timezone: 'America/Mexico_City' },
+          churches: {
+            districlub_type_id: 5,
+            districts: { name: 'Distrito Otro' },
+          },
+        },
+      });
+      world.addMember(OTHER_USER, 8);
+      world.addEnrollment({
+        enrollment_id: 971,
+        user_id: OTHER_USER,
+        class_id: 9,
+      });
+      await present([971], DATE, INSIDE, director('director', 8), 8);
+      const admin = globalViewer('super-admin');
+
+      const all = await service.listForAuthorizer(admin, ACTOR, YEAR_ID);
+      expect(all).toHaveLength(2);
+      const only = await service.listForAuthorizer(admin, ACTOR, YEAR_ID, {
+        localFieldId: 11,
+      });
+      expect(only.map((row) => row.local_field_id)).toEqual([11]);
+
+      await expect(
+        service.listForAuthorizer(fieldDirector(10), ACTOR, YEAR_ID, {
+          localFieldId: 11,
+        }),
+      ).rejects.toMatchObject({
+        code: ErrorCode.INVESTITURE_REQUEST_FORBIDDEN,
+      });
+      const own = await service.listForAuthorizer(
+        fieldDirector(10),
+        ACTOR,
+        YEAR_ID,
+        { localFieldId: 10 },
+      );
+      expect(own.map((row) => row.local_field_id)).toEqual([10]);
+    });
+
+    it('B8 stores the comment given when investing and returns it', async () => {
+      const view = await presented();
+      const resolved = await atTime(IN_WINDOW).resolve(
+        fieldDirector(),
+        ACTOR,
+        view.request_id,
+        {
+          invest: [{ person_id: view.people[0].person_id, comment: ' Bien ' }],
+        },
+      );
+      expect(resolved.invested[0].authorization_comment).toBe('Bien');
+      expect(world.people[0].authorization_comment).toBe('Bien');
+      const read = await atTime(IN_WINDOW).readForAuthorizer(
+        fieldDirector(),
+        ACTOR,
+        view.request_id,
+      );
+      expect(read.people[0].authorization_comment).toBe('Bien');
     });
   });
 });
