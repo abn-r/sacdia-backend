@@ -11,6 +11,8 @@ import { NotificationsModule } from '../notifications/notifications.module';
 import { RoleRequirementsModule } from '../role-requirements/role-requirements.module';
 import { AuditLogsModule } from '../audit-logs/audit-logs.module';
 import { CoordinationModule } from '../coordination/coordination.module';
+import { ReportsModule } from '../reports/reports.module';
+import { ClubListSignalsService } from './club-list-signals.service';
 import { ReviewerScopeService } from '../common/authorization/reviewer-scope.service';
 
 @Module({
@@ -21,6 +23,7 @@ import { ReviewerScopeService } from '../common/authorization/reviewer-scope.ser
     ClubRoleEligibilityModule,
     RoleRequirementsModule,
     CoordinationModule,
+    ReportsModule,
   ],
   controllers: [ClubsController, ClubRolesController],
   providers: [
@@ -30,6 +33,7 @@ import { ReviewerScopeService } from '../common/authorization/reviewer-scope.ser
     ClubRoleCandidatesService,
     ConsentGateService,
     ReviewerScopeService,
+    ClubListSignalsService,
   ],
   exports: [ClubsService, DirectorDesignationService],
 })

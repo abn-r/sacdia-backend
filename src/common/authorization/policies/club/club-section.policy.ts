@@ -1,7 +1,11 @@
 import type { PrismaService } from '../../../../prisma/prisma.service';
-import { AppNotFoundException } from '../../../errors/app.exception';
+import {
+  AppForbiddenException,
+  AppNotFoundException,
+} from '../../../errors/app.exception';
 import { ErrorCode } from '../../../errors/error-codes';
 import type { AuthorizationResourceMetadata } from '../../../decorators/authorization-resource.decorator';
+import { pastorServesClub } from '../scope/pastor-district';
 import { getRequestValue, getRequiredNumericValue } from '../request-values';
 import type { PolicyContext, ResourcePolicy } from '../resource-policy';
 import {
@@ -25,13 +29,33 @@ export class ClubSectionPolicy implements ResourcePolicy<'club_section'> {
     requirement,
     resource,
   }: PolicyContext): Promise<boolean> {
-    return this.scopes.validateInstanceScope(
-      userId,
-      resolved,
-      await this.resolveClubSectionScope(request, resource),
-      this.scopes.coordinatorSectionsCheck(resolved, requirement, resource),
-      request,
-    );
+    const scope = await this.resolveClubSectionScope(request, resource);
+    try {
+      return await this.scopes.validateInstanceScope(
+        userId,
+        resolved,
+        scope,
+        this.scopes.coordinatorSectionsCheck(resolved, requirement, resource),
+        request,
+      );
+    } catch (error) {
+      if (
+        error instanceof AppForbiddenException &&
+        resource.pastorDistrict === true &&
+        (await pastorServesClub(
+          this.prisma,
+          userId,
+          resolved,
+          scope.mainClubId,
+        ))
+      ) {
+        if (request) {
+          request.pastorDistrictGrant = true;
+        }
+        return true;
+      }
+      throw error;
+    }
   }
 
   private async resolveClubSectionScope(

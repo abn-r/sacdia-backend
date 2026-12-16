@@ -50,6 +50,10 @@ const baseline = {
     'effectiveWhere|T08|2|a3be28c9e1b2',
   'certifications/eligibility/eligibility-rule-handlers.ts':
     'effectiveWhere|T08|2|9841f0b29dc2',
+  // Club list signals: year-scoped enrollment-cycle roster (members, director
+  // name, not-enrolled) shown on the managed list; grants no authority.
+  'clubs/club-list-signals.service.ts':
+    'workflowWhere|allowlist|1|ab8166469074',
   'clubs/club-role-candidates.queries.ts':
     'workflowWhere|allowlist|5|d208ae353703',
   'clubs/clubs.service.ts': 'effectiveWhere|T08|10|4d94594e019a',

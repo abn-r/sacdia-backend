@@ -8,6 +8,7 @@ import {
   Patch,
   Post,
   Query,
+  Req,
   UseGuards,
 } from '@nestjs/common';
 import { ParseUuidParamPipe } from '../common/pipes/parse-uuid-param.pipe';
@@ -50,9 +51,14 @@ export class ClassCounselorAssignmentsController {
     type: 'club_section',
     idParam: 'sectionId',
     clubIdParam: 'clubId',
+    coordinatorSections: true,
+    pastorDistrict: true,
   })
   @ApiOperation({
     summary: 'Listar asignaciones pedagógicas de clases por sección',
+    description:
+      'Un coordinador lee en solo lectura las secciones que cubre su alcance (coordinator_assignments). ' +
+      'Un pastor de distrito lo lee en solo lectura, sin correo.',
   })
   @ApiParam({ name: 'clubId', type: Number })
   @ApiParam({ name: 'sectionId', type: Number })
@@ -68,6 +74,7 @@ export class ClassCounselorAssignmentsController {
     @Query('classId', new ParseIntPipe({ optional: true }))
     classId?: number,
     @Query('active') active?: string,
+    @Req() req?: { pastorDistrictGrant?: boolean },
   ) {
     return this.assignmentsService.listAssignments({
       clubId,
@@ -75,6 +82,7 @@ export class ClassCounselorAssignmentsController {
       ecclesiasticalYearId,
       classId,
       active: this.parseOptionalBoolean(active),
+      withoutContact: req?.pastorDistrictGrant === true,
     });
   }
 

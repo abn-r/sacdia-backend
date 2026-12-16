@@ -1,3 +1,4 @@
+import { AUTHORIZATION_RESOURCE_KEY } from '../common/decorators/authorization-resource.decorator';
 import { ClassCounselorAssignmentsController } from './class-counselor-assignments.controller';
 import { ClassCounselorAssignmentsService } from './class-counselor-assignments.service';
 
@@ -57,6 +58,7 @@ describe('ClassCounselorAssignmentsController', () => {
       ecclesiasticalYearId: 2026,
       classId: 7,
       active: false,
+      withoutContact: false,
     });
   });
 
@@ -79,6 +81,49 @@ describe('ClassCounselorAssignmentsController', () => {
       controller.removeAssignment('44444444-4444-4444-4444-444444444444'),
     ).resolves.toEqual({
       assignment_id: '44444444-4444-4444-4444-444444444444',
+    });
+  });
+
+  describe('authorization resource', () => {
+    const resourceOf = (handler: unknown) =>
+      Reflect.getMetadata(AUTHORIZATION_RESOURCE_KEY, handler as object);
+    const proto = ClassCounselorAssignmentsController.prototype;
+
+    it('lets a coordinator read the sections their scope covers, and nothing else', () => {
+      expect(resourceOf(proto.listAssignments)).toEqual({
+        type: 'club_section',
+        idParam: 'sectionId',
+        clubIdParam: 'clubId',
+        coordinatorSections: true,
+        pastorDistrict: true,
+      });
+    });
+
+    it('asks the service to leave contact data out when the pastor grant is set', async () => {
+      service.listAssignments.mockResolvedValue([]);
+      await controller.listAssignments(1, 20, 2026, 7, undefined, {
+        pastorDistrictGrant: true,
+      });
+      expect(service.listAssignments).toHaveBeenCalledWith(
+        expect.objectContaining({ withoutContact: true }),
+      );
+      await controller.listAssignments(1, 20, 2026, 7, undefined, {});
+      expect(service.listAssignments).toHaveBeenLastCalledWith(
+        expect.objectContaining({ withoutContact: false }),
+      );
+    });
+
+    it('keeps the write handlers closed to the coordinator path', () => {
+      for (const handler of [
+        proto.createAssignment,
+        proto.updateAssignment,
+        proto.removeAssignment,
+      ]) {
+        const resource = resourceOf(handler);
+        expect(resource).toBeDefined();
+        expect(resource.coordinatorSections).toBeUndefined();
+        expect(resource.pastorDistrict).toBeUndefined();
+      }
     });
   });
 });

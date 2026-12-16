@@ -17,6 +17,11 @@ import { ErrorCode } from '../common/errors/error-codes';
 import { ClassAssignmentResolverService } from '../common/services/class-assignment-resolver.service';
 import { ClubRoleEligibilityService } from '../club-role-eligibility/club-role-eligibility.service';
 import { PaginationDto } from '../common/dto/pagination.dto';
+import {
+  asg,
+  emulateAggregatedSql,
+  type Asg,
+} from '../clubs/club-list-signals.testing';
 import { expireEnrollmentsInTx } from '../investiture/enrollment-expiry';
 
 jest.mock('../investiture/enrollment-expiry', () => ({
@@ -724,6 +729,198 @@ describe('AnnualMembershipService', () => {
         status: 'blocked',
         code: ErrorCode.ANNUAL_CLASS_POLICY_UNRESOLVED,
       });
+    });
+  });
+
+  describe('listContinuations: source', () => {
+    const histRow = (
+      user: string,
+      status: string,
+      year: number,
+      role = 'member',
+    ) => ({
+      user_id: user,
+      status,
+      active: status !== 'ended',
+      ecclesiastical_year_id: year,
+      club_section_id: GM_SECTION_ID,
+      users: { name: user, paternal_last_name: 'P', maternal_last_name: 'M' },
+      roles: { role_name: role },
+    });
+
+    it('tags each origin: not_enrolled, historical and type_jump', async () => {
+      prisma.club_sections.findUnique.mockResolvedValue({
+        club_section_id: CQ_SECTION_ID,
+        main_club_id: MAIN_CLUB_ID,
+        active: true,
+        club_type_id: CQ_TYPE_ID,
+        club_types: { name: 'Conquistadores' },
+      });
+      prisma.club_types.findFirst.mockResolvedValue({
+        club_type_id: AV_TYPE_ID,
+      });
+      prisma.club_sections.findFirst.mockResolvedValue({
+        club_section_id: AV_SECTION_ID,
+      });
+      prisma.classes.findFirst.mockResolvedValue({ class_id: 118 });
+      membershipPolicy.listNotEnrolled.mockResolvedValue([
+        { user_id: USER_A, name: 'A' },
+      ]);
+      prisma.club_role_assignments.findMany.mockResolvedValue([
+        {
+          ...histRow(USER_SKIP_YEAR, 'ended', 2024),
+          club_section_id: CQ_SECTION_ID,
+        },
+      ]);
+      membershipPolicy.resolveBase.mockResolvedValue({
+        clubId: MAIN_CLUB_ID,
+        baseSectionId: CQ_SECTION_ID,
+        clubTypeName: 'Conquistadores',
+      });
+      prisma.enrollments.findMany.mockResolvedValue([
+        { user_id: USER_AV_GRADUATE, users: { name: 'Eva' } },
+      ]);
+      nextClassResolver.resolve.mockResolvedValue({
+        kind: 'next_class',
+        class_id: CLASS_CQ_AGE,
+        display_order: 1,
+        club_type_id: CQ_TYPE_ID,
+        club_section_id: CQ_SECTION_ID,
+        ecclesiastical_year_id: YEAR_ID_CURRENT,
+        crossed_type: true,
+      });
+
+      const result = await service.listContinuations(
+        CQ_SECTION_ID,
+        pagination(),
+      );
+      const sourceOf = Object.fromEntries(
+        result.data.map((row) => [row.user_id, row.source]),
+      );
+      expect(sourceOf).toEqual({
+        [USER_A]: 'not_enrolled',
+        [USER_SKIP_YEAR]: 'historical',
+        [USER_AV_GRADUATE]: 'type_jump',
+      });
+    });
+
+    it('a user in several sources carries the first: not_enrolled over historical', async () => {
+      membershipPolicy.listNotEnrolled.mockResolvedValue([
+        { user_id: USER_A, name: 'A' },
+      ]);
+      prisma.club_role_assignments.findMany.mockResolvedValue([
+        histRow(USER_A, 'inactive', YEAR_ID_CURRENT),
+        histRow(USER_A, 'ended', 2024),
+      ]);
+
+      const result = await service.listContinuations(
+        GM_SECTION_ID,
+        pagination(),
+      );
+
+      expect(result.data).toHaveLength(1);
+      expect(result.data[0].source).toBe('not_enrolled');
+    });
+
+    it('historical wins over type_jump for the same user', async () => {
+      prisma.club_sections.findUnique.mockResolvedValue({
+        club_section_id: CQ_SECTION_ID,
+        main_club_id: MAIN_CLUB_ID,
+        active: true,
+        club_type_id: CQ_TYPE_ID,
+        club_types: { name: 'Conquistadores' },
+      });
+      prisma.club_types.findFirst.mockResolvedValue({
+        club_type_id: AV_TYPE_ID,
+      });
+      prisma.club_sections.findFirst.mockResolvedValue({
+        club_section_id: AV_SECTION_ID,
+      });
+      prisma.classes.findFirst.mockResolvedValue({ class_id: 118 });
+      prisma.club_role_assignments.findMany.mockResolvedValue([
+        {
+          ...histRow(USER_AV_GRADUATE, 'ended', 2024),
+          club_section_id: CQ_SECTION_ID,
+        },
+      ]);
+      membershipPolicy.resolveBase.mockResolvedValue({
+        clubId: MAIN_CLUB_ID,
+        baseSectionId: CQ_SECTION_ID,
+        clubTypeName: 'Conquistadores',
+      });
+      prisma.enrollments.findMany.mockResolvedValue([
+        { user_id: USER_AV_GRADUATE, users: { name: 'Eva' } },
+      ]);
+      nextClassResolver.resolve.mockResolvedValue({
+        kind: 'next_class',
+        class_id: CLASS_CQ_AGE,
+        display_order: 1,
+        club_type_id: CQ_TYPE_ID,
+        club_section_id: CQ_SECTION_ID,
+        ecclesiastical_year_id: YEAR_ID_CURRENT,
+        crossed_type: true,
+      });
+
+      const result = await service.listContinuations(
+        CQ_SECTION_ID,
+        pagination(),
+      );
+
+      expect(result.data).toHaveLength(1);
+      expect(result.data[0].source).toBe('historical');
+    });
+
+    it('count of not_enrolled items equals the club list to_enroll (R1) on a shared fixture', async () => {
+      const S = GM_SECTION_ID;
+      const rows: Asg[] = [
+        asg(S, 'dir', 'director'),
+        asg(S, 'm-inactive', 'member', 'inactive'),
+        asg(S, 'm-inactive-2', 'member', 'inactive'),
+        // enrolled elsewhere in the section: not counted
+        asg(S, 'm-both', 'member', 'inactive'),
+        asg(S, 'm-both', 'member', 'active'),
+        // is the director here: not counted
+        asg(S, 'dir', 'member', 'inactive'),
+        // role row inactive: not counted
+        asg(S, 'm-role-off', 'member', 'inactive', false),
+        // frozen dependent: not counted
+        { ...asg(S, 'm-frozen', 'member', 'inactive'), hidden: true },
+        // cra.active false: not counted
+        { ...asg(S, 'm-cra-off', 'member', 'inactive'), cra_active: false },
+        // active status but cra.active=false: still enrolled for `enrolledHere`
+        asg(S, 'm-act-off', 'member', 'inactive'),
+        { ...asg(S, 'm-act-off', 'member', 'active'), cra_active: false },
+        // another role inactive: not a member candidate
+        asg(S, 'sec-inactive', 'secretary', 'inactive'),
+        // another section: ignored
+        asg(999, 'm-other', 'member', 'inactive'),
+      ];
+      const r1 = emulateAggregatedSql(rows, [S])[0].to_enroll;
+      expect(r1).toBe(2);
+
+      const visible = rows.filter((r) => r.club_section_id === S && !r.hidden);
+      const mine = visible.filter((r) => r.cra_active !== false);
+      membershipPolicy.listNotEnrolled.mockResolvedValue(
+        mine
+          .filter(
+            (r) =>
+              r.roles.role_name === 'member' &&
+              r.roles.active &&
+              r.status === 'inactive',
+          )
+          .map((r) => ({ user_id: r.user_id, name: r.user_id })),
+      );
+      prisma.club_role_assignments.findMany.mockResolvedValue(
+        visible.map((r) =>
+          histRow(r.user_id, r.status, YEAR_ID_CURRENT, r.roles.role_name),
+        ),
+      );
+
+      const result = await service.listContinuations(S, pagination(1, 100));
+
+      expect(
+        result.data.filter((row) => row.source === 'not_enrolled'),
+      ).toHaveLength(r1);
     });
   });
 

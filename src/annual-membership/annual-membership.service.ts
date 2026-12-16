@@ -44,6 +44,18 @@ export type SuggestedClass = {
   code?: string;
 };
 
+/**
+ * Where a candidate comes from. A user who qualifies under several sources
+ * carries the first one, in this order:
+ * - `not_enrolled`: an inactive `member` row of the current year (the base of
+ *   `listNotEnrolled`), not already an active member nor the director. It is
+ *   exactly what the club list counts as «Por inscribir» (R1,
+ *   `club-list-signals.service.ts`);
+ * - `historical`: a member of earlier years whose base is this section;
+ * - `type_jump`: a graduate of the previous club type who crosses into this one.
+ */
+export type ContinuationSource = 'not_enrolled' | 'historical' | 'type_jump';
+
 export interface ContinuationListItem {
   user_id: string;
   name: string;
@@ -52,6 +64,7 @@ export interface ContinuationListItem {
   /** Human label of the year ("2025-2026" / "2026"); the id is internal. */
   ecclesiastical_year_name: string;
   annual_status: 'not_enrolled';
+  source: ContinuationSource;
   current_role: string | null;
   eligibility: 'eligible' | 'blocked';
   blocked_reason: string | null;
@@ -222,6 +235,7 @@ export class AnnualMembershipService {
           name: row.name ?? '',
           sectionId,
           year: currentYear,
+          source: 'not_enrolled',
           currentRole: this._currentRole(
             destHistorical,
             row.user_id,
@@ -266,6 +280,7 @@ export class AnnualMembershipService {
           name: this._formatName(hist?.users),
           sectionId,
           year: currentYear,
+          source: 'historical',
           currentRole: this._currentRole(
             destHistorical,
             userId,
@@ -871,6 +886,7 @@ export class AnnualMembershipService {
           name: this._formatName(graduate.users),
           sectionId: params.destSection.club_section_id,
           year: params.year,
+          source: 'type_jump',
           currentRole: null,
         }),
       );
@@ -1116,6 +1132,7 @@ export class AnnualMembershipService {
     name: string;
     sectionId: number;
     year: CurrentYear;
+    source: ContinuationSource;
     currentRole: string | null;
   }): ContinuationListItem {
     return {
@@ -1125,6 +1142,7 @@ export class AnnualMembershipService {
       ecclesiastical_year_id: params.year.year_id,
       ecclesiastical_year_name: ecclesiasticalYearName(params.year),
       annual_status: 'not_enrolled',
+      source: params.source,
       current_role: params.currentRole,
       eligibility: 'eligible',
       blocked_reason: null,

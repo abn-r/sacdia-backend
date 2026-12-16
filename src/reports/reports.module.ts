@@ -26,5 +26,6 @@ import { PeriodicReportDataService } from './periodic-report-data.service';
     ReportsDeliveryService,
     PeriodicReportDataService,
   ],
+  exports: [ReportsDeliveryService],
 })
 export class ReportsModule {}

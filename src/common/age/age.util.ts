@@ -54,24 +54,39 @@ export function ageAt(birthday: Date | string, reference: Date): number {
  * The calendar date it is right now in `timeZone`, expressed as a UTC-midnight
  * Date so it can be fed straight into {@link ageAt}.
  */
-export function calendarDateIn(timeZone: string, at: Date = new Date()): Date {
-  let parts: Intl.DateTimeFormatPart[];
-  try {
-    parts = new Intl.DateTimeFormat('en-US', {
-      timeZone,
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-    }).formatToParts(at);
-  } catch {
-    // Unknown IANA name: fall back to the default instead of failing the request.
-    parts = new Intl.DateTimeFormat('en-US', {
-      timeZone: DEFAULT_AGE_TIMEZONE,
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-    }).formatToParts(at);
+const dateFormatters = new Map<string, Intl.DateTimeFormat>();
+
+function dateFormatterFor(timeZone: string): Intl.DateTimeFormat {
+  let formatter = dateFormatters.get(timeZone);
+  if (!formatter) {
+    try {
+      formatter = new Intl.DateTimeFormat('en-US', {
+        timeZone,
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+      });
+    } catch {
+      // Unknown IANA name: fall back to the default instead of failing the request.
+      formatter =
+        timeZone === DEFAULT_AGE_TIMEZONE
+          ? new Intl.DateTimeFormat('en-US', {
+              timeZone: DEFAULT_AGE_TIMEZONE,
+              year: 'numeric',
+              month: '2-digit',
+              day: '2-digit',
+            })
+          : dateFormatterFor(DEFAULT_AGE_TIMEZONE);
+    }
+    dateFormatters.set(timeZone, formatter);
   }
+  return formatter;
+}
+
+export function calendarDateIn(timeZone: string, at: Date = new Date()): Date {
+  // One formatter per zone: building an Intl.DateTimeFormat costs far more
+  // than formatting with it, and lists call this once per section and month.
+  const parts = dateFormatterFor(timeZone).formatToParts(at);
 
   const read = (type: Intl.DateTimeFormatPartTypes): number =>
     Number(parts.find((part) => part.type === type)?.value);

@@ -64,6 +64,11 @@ import {
 } from '../common/guards';
 import { PaginationDto } from '../common/dto/pagination.dto';
 import { ClubRole } from '../common/authorization/roles';
+import {
+  CLUB_LIST_INCLUDES,
+  CLUB_LIST_SIGNAL_FILTERS,
+  type ClubListSignalFilter,
+} from './club-list-signals.types';
 
 @ApiTags('clubs')
 @Controller('clubs')
@@ -121,10 +126,25 @@ export class ClubsController {
     description:
       'managed: listado de gestión del panel. Un actor sin rol territorial (coordinador, pastor, roles de club) recibe solo los clubes que cubre: secciones asignadas, distritos y su propio club. Sin este parámetro, el listado es el directorio del post-registro.',
   })
+  @ApiQuery({
+    name: 'include',
+    required: false,
+    enum: CLUB_LIST_INCLUDES,
+    description:
+      'signals: agrega a cada club y a cada sección activa las señales de la fila (paso, miembros, director, director del año siguiente, por inscribir, cargos vacantes, informe) y a meta los conteos de las pestañas. Solo con scope=managed.',
+  })
+  @ApiQuery({
+    name: 'signal',
+    required: false,
+    enum: CLUB_LIST_SIGNAL_FILTERS,
+    description:
+      'Pestaña a listar (por omisión all). Filtra y ordena antes de paginar; los conteos de meta.signal_counts la ignoran. Solo con include=signals.',
+  })
   @ApiResponse({ status: 200, description: 'Lista paginada de clubs' })
   @ApiResponse({
     status: 400,
-    description: 'scope distinto de managed (VALIDATION_FAILED)',
+    description:
+      'scope distinto de managed, include=signals sin scope=managed, include o signal desconocidos (VALIDATION_FAILED)',
   })
   async findAll(
     @Query('localFieldId', new ParseIntPipe({ optional: true }))
@@ -138,6 +158,8 @@ export class ClubsController {
     @Query('limit', new ParseIntPipe({ optional: true })) limit?: number,
     @Query('scope') scope?: string,
     @CurrentUser() user?: { sub: string },
+    @Query('include') include?: string,
+    @Query('signal') signal?: string,
   ) {
     if (scope !== undefined && scope !== 'managed') {
       throw new AppBadRequestException(ErrorCode.VALIDATION_FAILED, {
@@ -145,20 +167,55 @@ export class ClubsController {
         allowed: ['managed'],
       });
     }
+    if (
+      include !== undefined &&
+      !(CLUB_LIST_INCLUDES as readonly string[]).includes(include)
+    ) {
+      throw new AppBadRequestException(ErrorCode.VALIDATION_FAILED, {
+        field: 'include',
+        allowed: CLUB_LIST_INCLUDES,
+      });
+    }
+    if (
+      signal !== undefined &&
+      !(CLUB_LIST_SIGNAL_FILTERS as readonly string[]).includes(signal)
+    ) {
+      throw new AppBadRequestException(ErrorCode.VALIDATION_FAILED, {
+        field: 'signal',
+        allowed: CLUB_LIST_SIGNAL_FILTERS,
+      });
+    }
+    // Signals are computed for the managed list only; the directory stays as is.
+    if (include === 'signals' && scope !== 'managed') {
+      throw new AppBadRequestException(ErrorCode.VALIDATION_FAILED, {
+        field: 'include',
+        reason: 'include=signals requires scope=managed',
+      });
+    }
 
     const pagination = new PaginationDto();
     if (page) pagination.page = page;
     if (limit) pagination.limit = Math.min(limit, 100);
 
+    const filters = {
+      localFieldId,
+      districtId,
+      churchId,
+      active: active === 'true' ? true : active === 'false' ? false : undefined,
+      search: typeof search === 'string' ? search.slice(0, 100) : undefined,
+    };
+
+    if (include === 'signals') {
+      return this.clubsService.findAllWithSignals(
+        filters,
+        pagination,
+        user?.sub,
+        (signal as ClubListSignalFilter | undefined) ?? 'all',
+      );
+    }
+
     return this.clubsService.findAll(
-      {
-        localFieldId,
-        districtId,
-        churchId,
-        active:
-          active === 'true' ? true : active === 'false' ? false : undefined,
-        search: typeof search === 'string' ? search.slice(0, 100) : undefined,
-      },
+      filters,
       pagination,
       user?.sub,
       scope === 'managed' ? 'managed' : 'directory',
