@@ -29,6 +29,8 @@
   "ANNUAL_FOLDER_STATUS_INVALID_FOR_MUTATION": "Impossible de modifier la pièce justificative dans un dossier avec le statut « {status} ». Le dossier doit être en statut « open »",
   "ANNUAL_FOLDER_SECTION_NO_EVIDENCE": "Impossible de soumettre la section « {sectionName} » : au moins un fichier justificatif doit être téléversé au préalable",
   "ANNUAL_FOLDER_STATUS_CONFLICT": "Le dossier n’est pas dans l’état attendu. Une mise à jour concurrente a peut-être déjà modifié son statut",
+  "ANNUAL_FOLDER_NOT_CLOSABLE": "Le dossier ne peut pas encore être clôturé. Il ne doit contenir aucun élément à évaluer ou en attente de l’union, et tous les éléments requis doivent être évalués ou la date de clôture doit être dépassée",
+  "ANNUAL_FOLDER_QUEUE_SITUATION_INVALID": "Situation invalide \"{situation}\". Valeurs autorisées : por_evaluar, en_union, con_el_club, lista_para_cerrar, cerrada",
   "ANNUAL_FOLDER_CLUB_NO_PARENT": "La section du club pour l’inscription {enrollmentId} n’a pas de club parent — impossible de résoudre le propriétaire du modèle",
   "ANNUAL_FOLDER_CLUB_NO_LOCAL_FIELD": "Le club {clubId} n’a pas de champ local — impossible de résoudre le propriétaire du modèle",
   "ANNUAL_FOLDER_CAMPOREE_CLUB_TYPE_INVALID": "Type de club {clubTypeId} non pris en charge pour la liaison campement",

@@ -95,6 +95,7 @@ const NEW_KEYS = [
   'analytics.operations_dashboard',
   'annual_progress.view_territory',
   'clubs.view_territory',
+  'folders.view',
   'reports.view_territory',
   'requests.review_territory',
   'supervision.app_view',
@@ -125,7 +126,10 @@ function clublessSupervisor(
       },
       active_assignment: { assignment_id: null },
       effective: {
-        permissions: ['reports:read'],
+        // Division holds annual_folders:read only; the others evaluate.
+        permissions: roleName.endsWith('-dia')
+          ? ['reports:read', 'annual_folders:read']
+          : ['reports:read', 'annual_folders:evaluate'],
         scope: { global: scope, club: null },
       },
     },
@@ -144,7 +148,7 @@ describe('/auth/me stays additive (union-division-app-surface B8, S1.10)', () =>
     expect(BASELINE_KEYS.filter((key) => !current.has(key))).toEqual([]);
   });
 
-  it('adds exactly the seven new capability keys and nothing else', () => {
+  it('adds exactly the eight new capability keys (the seven of design A plus folders.view) and nothing else', () => {
     const added = CAPABILITY_KEYS.filter((key) => !BASELINE_KEYS.includes(key));
 
     expect([...added].sort()).toEqual([...NEW_KEYS].sort());
@@ -218,7 +222,8 @@ describe('/auth/me stays additive (union-division-app-surface B8, S1.10)', () =>
       expect(withoutNewOrChanged(caps)).toEqual([
         'admin_panel.access',
         'club_enrollments.validate',
-        'folders.evaluate',
+        // folders.evaluate left division on purpose (Carpetas de evidencias
+        // V1): it needs annual_folders:evaluate, division only has read.
         'investiture.consult_field_window',
         'reports.view_club_periodic',
         'reports.view_periodic',

@@ -55,6 +55,9 @@ const mockTx = {
   annual_folder_section_evaluations: {
     updateMany: jest.fn(),
   },
+  annual_folder_section_reviews: {
+    create: jest.fn(),
+  },
 };
 
 // Club chain shape for assertFolderClubAccess (first annual_folders.findUnique call)
@@ -136,6 +139,37 @@ describe('AnnualFoldersService — submitSection', () => {
   // ---------------------------------------------------------------
   // 1. Happy path — PENDING → SUBMITTED
   // ---------------------------------------------------------------
+  describe('history', () => {
+    it('writes one submitted/club event when the section really moves to SUBMITTED', async () => {
+      await service.submitSection(FOLDER_ID, SECTION_ID, USER_ID);
+
+      expect(mockTx.annual_folder_section_reviews.create).toHaveBeenCalledTimes(
+        1,
+      );
+      expect(mockTx.annual_folder_section_reviews.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          annual_folder_id: FOLDER_ID,
+          section_id: SECTION_ID,
+          event: 'submitted',
+          level: 'club',
+          actor_user_id: USER_ID,
+        }),
+      });
+    });
+
+    it('writes nothing when re-sending a section that is already in review', async () => {
+      mockTx.annual_folder_section_evaluations.updateMany.mockResolvedValue({
+        count: 0,
+      });
+
+      await service.submitSection(FOLDER_ID, SECTION_ID, USER_ID);
+
+      expect(
+        mockTx.annual_folder_section_reviews.create,
+      ).not.toHaveBeenCalled();
+    });
+  });
+
   describe('happy path (PENDING → SUBMITTED)', () => {
     it('wraps upsert + updateMany in a transaction', async () => {
       await service.submitSection(FOLDER_ID, SECTION_ID, USER_ID);

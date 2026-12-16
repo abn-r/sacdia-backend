@@ -55,7 +55,7 @@ describe('AnnualFoldersService.countEvaluationQueue', () => {
     const where = mockPrismaService.annual_folders.count.mock.calls[0][0].where;
     // Same where as the listing with default options.
     mockPrismaService.annual_folders.count.mockResolvedValue(0);
-    await service.getEvaluationQueue('dia-1');
+    await service.getEvaluationQueue('dia-1', { status: 'needs_review' });
     const listWhere =
       mockPrismaService.annual_folders.findMany.mock.calls[0][0].where;
     expect(where).toEqual(listWhere);

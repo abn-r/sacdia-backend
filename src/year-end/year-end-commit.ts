@@ -1,6 +1,7 @@
 import type { Prisma } from '@prisma/client';
 import { lockInvestitureAuthorizationYear } from '../investiture-requests/investiture-request-lock';
 import { closePendingInvestitureAuthorizations } from '../investiture-requests/investiture-year-close';
+import { recalcAnnualFolderTotals } from '../annual-folders/folder-totals';
 import { dueOrdersWhere } from '../field-payment-orders/state-machine';
 import {
   CLASS_VALIDATION_CHAIN_STATUSES,
@@ -103,6 +104,22 @@ export async function commitYearClosing(
       });
     }
   }
+  // Folders with a section the field validated and the union has not
+  // confirmed: the year end moves it to CLOSED_YEAR and it keeps its points
+  // (D4), so their stored totals are recalculated with the same rule.
+  const foldersWithFieldValidated =
+    folders.length > 0
+      ? await tx.annual_folder_section_evaluations.findMany({
+          where: {
+            annual_folder_id: {
+              in: folders.map((folder) => folder.annual_folder_id),
+            },
+            status: 'PREAPPROVED_LF',
+          },
+          select: { annual_folder_id: true },
+          distinct: ['annual_folder_id'],
+        })
+      : [];
   counts.folder_sections =
     folders.length > 0
       ? (
@@ -117,6 +134,9 @@ export async function commitYearClosing(
           })
         ).count
       : 0;
+  for (const { annual_folder_id } of foldersWithFieldValidated) {
+    await recalcAnnualFolderTotals(tx, annual_folder_id);
+  }
 
   // A1: every enrollment of the year.
   counts.enrollments = (

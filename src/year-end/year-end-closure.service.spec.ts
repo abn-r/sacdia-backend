@@ -98,8 +98,12 @@ function seed(
       {
         annual_folder_id: 'f-1',
         club_enrollment_id: 'e-active',
+        folder_template_id: 'tpl-1',
         status: 'submitted',
         hierarchy_context_id: null,
+        total_earned_points: 60,
+        total_max_points: 0,
+        progress_percentage: 0,
       },
       {
         annual_folder_id: 'f-2',
@@ -114,8 +118,20 @@ function seed(
         evaluation_id: 'ev-2',
         annual_folder_id: 'f-1',
         status: 'PREAPPROVED_LF',
+        earned_points: 40,
+        lf_approved_at: new Date('2026-06-01T00:00:00Z'),
       },
-      { evaluation_id: 'ev-3', annual_folder_id: 'f-1', status: 'VALIDATED' },
+      {
+        evaluation_id: 'ev-3',
+        annual_folder_id: 'f-1',
+        status: 'VALIDATED',
+        earned_points: 60,
+        lf_approved_at: new Date('2026-06-02T00:00:00Z'),
+      },
+    ],
+    folder_template_sections: [
+      { section_id: 'tsec-1', folder_template_id: 'tpl-1', max_points: 100 },
+      { section_id: 'tsec-2', folder_template_id: 'tpl-1', max_points: 100 },
     ],
     club_role_assignments: [
       {
@@ -534,6 +550,16 @@ describe('YearEndClosureService', () => {
         (row) => row.status,
       ),
     ).toEqual(['CLOSED_YEAR', 'CLOSED_YEAR', 'VALIDATED']);
+    // The section the field validated (PREAPPROVED_LF) keeps its 40 points
+    // when the year end closes it: the folder total is recalculated with the
+    // V1 rule (VALIDATED + PREAPPROVED_LF + CLOSED_YEAR with lf_approved_at).
+    expect(
+      byId(prisma, 'annual_folders', 'annual_folder_id', 'f-1'),
+    ).toMatchObject({
+      total_earned_points: 100,
+      total_max_points: 200,
+      progress_percentage: 50,
+    });
     const cra = (id: string) =>
       byId(prisma, 'club_role_assignments', 'assignment_id', id);
     expect(cra('cra-pending').status).toBe('expired');

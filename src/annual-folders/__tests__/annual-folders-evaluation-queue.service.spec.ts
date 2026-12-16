@@ -82,7 +82,10 @@ describe('AnnualFoldersService — getEvaluationQueue', () => {
         start_date: new Date('2025-07-01T00:00:00Z'),
         end_date: new Date('2026-06-30T00:00:00Z'),
       },
-      sections: [{ section_id: 'section-a' }, { section_id: 'section-b' }],
+      sections: [
+        { section_id: 'section-a', required: true },
+        { section_id: 'section-b', required: true },
+      ],
     },
     evaluations: [
       {
@@ -295,5 +298,388 @@ describe('AnnualFoldersService — getEvaluationQueue', () => {
 
     expect(contained).toHaveLength(6);
     expect(new Set(contained)).toEqual(new Set(['50\\%\\_off']));
+  });
+
+  describe('situation, counts and V1 item fields', () => {
+    const S = annual_folder_section_status_enum;
+    const open = { status: { not: 'closed' } };
+
+    beforeEach(() => {
+      mockPrismaService.users_roles.findFirst.mockResolvedValue({
+        user_role_id: 'super-admin-role',
+      });
+    });
+
+    const listWhere = () =>
+      mockPrismaService.annual_folders.findMany.mock.calls[0][0].where;
+    const countWheres = () =>
+      mockPrismaService.annual_folders.count.mock.calls.map((c) => c[0].where);
+
+    it('defaults to por_evaluar when neither situation nor status arrives', async () => {
+      await service.getEvaluationQueue('reviewer-1', {});
+
+      expect(listWhere()).toEqual({
+        ...open,
+        evaluations: { some: { status: S.SUBMITTED } },
+      });
+    });
+
+    it('keeps the legacy status working when situation is absent', async () => {
+      await service.getEvaluationQueue('reviewer-1', { status: 'evaluated' });
+
+      expect(listWhere()).toEqual({
+        evaluations: {
+          some: { status: { in: [S.VALIDATED, S.REJECTED] } },
+        },
+      });
+    });
+
+    it('situation wins over the legacy status', async () => {
+      await service.getEvaluationQueue('reviewer-1', {
+        situation: 'cerrada',
+        status: 'submitted',
+      });
+
+      expect(listWhere()).toEqual({ status: 'closed' });
+    });
+
+    it('an unknown situation is rejected with 400 and queries nothing', async () => {
+      await expect(
+        service.getEvaluationQueue('reviewer-1', { situation: 'nope' }),
+      ).rejects.toMatchObject({
+        code: ErrorCode.ANNUAL_FOLDER_QUEUE_SITUATION_INVALID,
+      });
+      expect(mockPrismaService.annual_folders.findMany).not.toHaveBeenCalled();
+    });
+
+    it('encodes the exclusive precedence of each situation', async () => {
+      const wheres: Record<string, unknown> = {};
+      for (const situation of [
+        'por_evaluar',
+        'en_union',
+        'con_el_club',
+        'lista_para_cerrar',
+        'cerrada',
+      ]) {
+        mockPrismaService.annual_folders.findMany.mockClear();
+        await service.getEvaluationQueue('reviewer-1', { situation });
+        wheres[situation] = listWhere();
+      }
+
+      expect(wheres.cerrada).toEqual({ status: 'closed' });
+      expect(wheres.por_evaluar).toEqual({
+        ...open,
+        evaluations: { some: { status: S.SUBMITTED } },
+      });
+      expect(wheres.en_union).toEqual({
+        ...open,
+        evaluations: {
+          none: { status: S.SUBMITTED },
+          some: { status: S.PREAPPROVED_LF },
+        },
+      });
+      const requiredPending = {
+        status: S.PENDING,
+        section: { required: true },
+      };
+      expect(wheres.con_el_club).toEqual({
+        ...open,
+        AND: [
+          {
+            evaluations: {
+              none: { status: { in: [S.SUBMITTED, S.PREAPPROVED_LF] } },
+            },
+          },
+          {
+            OR: [
+              { evaluations: { some: { status: S.REJECTED } } },
+              { evaluations: { some: requiredPending } },
+            ],
+          },
+        ],
+      });
+      expect(wheres.lista_para_cerrar).toEqual({
+        ...open,
+        evaluations: {
+          none: {
+            OR: [
+              { status: { in: [S.SUBMITTED, S.PREAPPROVED_LF, S.REJECTED] } },
+              requiredPending,
+            ],
+          },
+        },
+      });
+    });
+
+    it('returns counts for the five situations in the same call, honouring every filter but the situation', async () => {
+      mockPrismaService.annual_folders.count.mockImplementation(
+        async ({ where }: any) => {
+          const json = JSON.stringify(where);
+          if (json.includes('"status":"closed"') && !json.includes('not'))
+            return 9;
+          if (json.includes('"lista_para_cerrar"')) return 0;
+          return 3;
+        },
+      );
+
+      const result = await service.getEvaluationQueue('reviewer-1', {
+        situation: 'en_union',
+        club_type_id: 4,
+        search: 'Betel',
+      });
+
+      expect(Object.keys(result.counts)).toEqual([
+        'por_evaluar',
+        'en_union',
+        'con_el_club',
+        'lista_para_cerrar',
+        'cerrada',
+      ]);
+      expect(result.counts.cerrada).toBe(9);
+      // 1 count for `total` + 5 for the tabs; every tab keeps the filters.
+      const tabWheres = countWheres().slice(1);
+      expect(tabWheres).toHaveLength(5);
+      for (const where of tabWheres) {
+        const json = JSON.stringify(where);
+        expect(json).toContain('"club_type_id":4');
+        expect(json).toContain('Betel');
+      }
+      expect(JSON.stringify(tabWheres[0])).toContain(S.SUBMITTED);
+    });
+
+    it('lists folders with nothing sent in con_el_club with the V1 fields', async () => {
+      const closing = new Date('2099-07-31T00:00:00Z');
+      mockPrismaService.annual_folders.findMany.mockResolvedValue([
+        {
+          ...mockFolder,
+          total_earned_points: 264,
+          total_max_points: 500,
+          requires_union_confirmation: true,
+          folder_template: {
+            ...mockFolder.folder_template,
+            minimum_points: 300,
+            closing_date: closing,
+          },
+          evaluations: [
+            {
+              status: S.PENDING,
+              section_id: 'section-a',
+              section: { name: 'Administración', required: true },
+            },
+            {
+              status: S.PENDING,
+              section_id: 'section-b',
+              section: { name: 'Evangelismo', required: false },
+            },
+          ],
+          section_submissions: [],
+        },
+      ]);
+
+      const result = await service.getEvaluationQueue('reviewer-1', {
+        situation: 'con_el_club',
+      });
+
+      expect(result.data[0]).toMatchObject({
+        situation: 'con_el_club',
+        closable: false,
+        closing_date: closing.toISOString(),
+        minimum_points: 300,
+        total_earned_points: 264,
+        total_max_points: 500,
+        decided_sections_count: 0,
+        submitted_sections_count: 0,
+        requires_union_confirmation: true,
+        oldest_submitted_at: null,
+      });
+    });
+
+    it('a folder with the club still owing something is closable once the closing date has passed', async () => {
+      mockPrismaService.annual_folders.findMany.mockResolvedValue([
+        {
+          ...mockFolder,
+          folder_template: {
+            ...mockFolder.folder_template,
+            minimum_points: 0,
+            closing_date: new Date('2020-01-01T00:00:00Z'),
+          },
+          evaluations: [
+            {
+              status: S.PENDING,
+              section_id: 'section-a',
+              section: { name: 'A', required: true },
+            },
+            {
+              status: S.REJECTED,
+              section_id: 'section-b',
+              section: { name: 'B', required: true },
+            },
+          ],
+          section_submissions: [],
+        },
+      ]);
+
+      const result = await service.getEvaluationQueue('reviewer-1', {
+        situation: 'con_el_club',
+      });
+
+      expect(result.data[0]).toMatchObject({
+        situation: 'con_el_club',
+        closable: true,
+      });
+    });
+
+    it('computes situation, decided count and the oldest section waiting on field or union', async () => {
+      const older = new Date('2026-06-01T10:00:00Z');
+      const newer = new Date('2026-06-20T10:00:00Z');
+      const oldestPreapproved = new Date('2026-05-01T10:00:00Z');
+      mockPrismaService.annual_folders.findMany.mockResolvedValue([
+        {
+          ...mockFolder,
+          folder_template: {
+            ...mockFolder.folder_template,
+            minimum_points: 0,
+            closing_date: null,
+          },
+          evaluations: [
+            {
+              status: S.SUBMITTED,
+              section_id: 'section-a',
+              section: { name: 'A', required: true },
+            },
+            {
+              status: S.SUBMITTED,
+              section_id: 'section-b',
+              section: { name: 'B', required: true },
+            },
+            {
+              status: S.PREAPPROVED_LF,
+              section_id: 'section-c',
+              section: { name: 'C', required: true },
+            },
+            {
+              status: S.VALIDATED,
+              section_id: 'section-d',
+              section: { name: 'D', required: true },
+            },
+            {
+              status: S.REJECTED,
+              section_id: 'section-e',
+              section: { name: 'E', required: true },
+            },
+          ],
+          // newest first, as the query orders them
+          section_submissions: [
+            { section_id: 'section-c', submitted_at: oldestPreapproved },
+            // validated sections are ignored even when older
+            { section_id: 'section-d', submitted_at: new Date('2026-01-01') },
+            { section_id: 'section-b', submitted_at: newer },
+            { section_id: 'section-a', submitted_at: older },
+          ],
+        },
+      ]);
+
+      const result = await service.getEvaluationQueue('reviewer-1', {});
+
+      expect(result.data[0]).toMatchObject({
+        situation: 'por_evaluar',
+        closable: false,
+        decided_sections_count: 3,
+        submitted_sections_count: 2,
+        // the PREAPPROVED_LF section (waiting on the union) is the oldest
+        oldest_submitted_at: oldestPreapproved,
+      });
+    });
+
+    it('counts required template sections missing or PENDING, and exposes closed_at', async () => {
+      const closedAt = new Date('2026-07-10T00:00:00Z');
+      mockPrismaService.annual_folders.findMany.mockResolvedValue([
+        {
+          ...mockFolder,
+          closed_at: closedAt,
+          folder_template: {
+            ...mockFolder.folder_template,
+            sections: [
+              { section_id: 'section-a', required: true }, // PENDING
+              { section_id: 'section-b', required: true }, // no row
+              { section_id: 'section-c', required: true }, // SUBMITTED
+              { section_id: 'section-d', required: false }, // PENDING, optional
+              { section_id: 'section-e', required: true }, // REJECTED
+            ],
+          },
+          evaluations: [
+            {
+              status: S.PENDING,
+              section_id: 'section-a',
+              section: { name: 'A', required: true },
+            },
+            {
+              status: S.SUBMITTED,
+              section_id: 'section-c',
+              section: { name: 'C', required: true },
+            },
+            {
+              status: S.PENDING,
+              section_id: 'section-d',
+              section: { name: 'D', required: false },
+            },
+            {
+              status: S.REJECTED,
+              section_id: 'section-e',
+              section: { name: 'E', required: true },
+            },
+          ],
+        },
+        { ...mockFolder, closed_at: undefined },
+      ]);
+
+      const result = await service.getEvaluationQueue('reviewer-1', {});
+
+      expect(result.data[0]).toMatchObject({
+        missing_required_sections_count: 2,
+        closed_at: closedAt,
+      });
+      expect(result.data[1]).toMatchObject({
+        missing_required_sections_count: 0,
+        closed_at: null,
+      });
+    });
+
+    it('marks a closed folder cerrada and a ready one lista_para_cerrar + closable', async () => {
+      const ready = {
+        ...mockFolder,
+        status: 'under_evaluation',
+        evaluations: [
+          {
+            status: S.VALIDATED,
+            section_id: 'section-a',
+            section: { name: 'A', required: true },
+          },
+          {
+            status: S.PENDING,
+            section_id: 'section-b',
+            section: { name: 'B', required: false },
+          },
+        ],
+        section_submissions: [],
+      };
+      mockPrismaService.annual_folders.findMany.mockResolvedValue([
+        ready,
+        { ...ready, status: 'closed' },
+      ]);
+
+      const result = await service.getEvaluationQueue('reviewer-1', {
+        situation: 'lista_para_cerrar',
+      });
+
+      expect(result.data[0]).toMatchObject({
+        situation: 'lista_para_cerrar',
+        closable: true,
+      });
+      expect(result.data[1]).toMatchObject({
+        situation: 'cerrada',
+        closable: false,
+      });
+    });
   });
 });

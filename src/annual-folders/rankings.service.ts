@@ -1264,7 +1264,10 @@ export class RankingsService {
       unionScopeRows,
       ev,
     ] = await Promise.all([
-      // 4b. Folder: earned/max/sections from VALIDATED evaluations
+      // 4b. Folder: earned/max/sections from the sections that count: VALIDATED
+      // and PREAPPROVED_LF (points count from the field's validation), plus
+      // CLOSED_YEAR rows that kept it (lf_approved_at). Same rule as
+      // EvaluationService.recalcFolderTotals.
       this.prisma.$queryRaw<
         { earned: bigint; max: bigint; sections: bigint }[]
       >`
@@ -1276,7 +1279,16 @@ export class RankingsService {
           JOIN folder_templates ft ON ft.folder_template_id = f.folder_template_id
           WHERE f.club_enrollment_id = ${enrollmentId}::uuid
             AND ft.ecclesiastical_year_id = ${ecclesiasticalYearId}
-            AND e.status = 'VALIDATED'::annual_folder_section_status_enum
+            AND (
+              e.status IN (
+                'VALIDATED'::annual_folder_section_status_enum,
+                'PREAPPROVED_LF'::annual_folder_section_status_enum
+              )
+              OR (
+                e.status = 'CLOSED_YEAR'::annual_folder_section_status_enum
+                AND e.lf_approved_at IS NOT NULL
+              )
+            )
         `,
 
       // 4c. Finance: same rule as the score (shared helper)
