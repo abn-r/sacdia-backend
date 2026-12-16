@@ -1418,6 +1418,7 @@ describe('YearCutService', () => {
         data: {
           status: 'CLOSED_YEAR',
           resolution_code: 'CLOSED_YEAR',
+          resolved_at: expect.any(Date),
         },
       });
       expect(

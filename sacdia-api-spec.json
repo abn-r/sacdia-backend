@@ -26456,6 +26456,15 @@
             "schema": {
               "type": "boolean"
             }
+          },
+          {
+            "name": "local_field_id",
+            "required": false,
+            "in": "query",
+            "description": "Limita a un Campo. Super-admin puede usar cualquiera; los demás solo un Campo de su alcance (403 INVESTITURE_REQUEST_FORBIDDEN si no).",
+            "schema": {
+              "type": "number"
+            }
           }
         ],
         "responses": {

@@ -93,6 +93,7 @@ export type LiveAuthorizationStore = {
       data:
         | {
             status: 'REMOVED';
+            resolved_at: Date;
             resolution_code: string;
             system_reason: string;
             rejection_reason: null;
@@ -100,6 +101,7 @@ export type LiveAuthorizationStore = {
         | {
             status: 'CLOSED_YEAR';
             resolution_code: 'CLOSED_YEAR';
+            resolved_at: Date;
           };
     }) => Promise<{ count: number }>;
   };
@@ -377,6 +379,7 @@ async function closeEndedRequests(
       data: {
         status: 'CLOSED_YEAR',
         resolution_code: 'CLOSED_YEAR',
+        resolved_at: now,
       },
     });
   }
@@ -540,6 +543,7 @@ export async function guardCertificateApprovalAuthorization(
       },
       data: {
         status: 'REMOVED',
+        resolved_at: params.now ?? new Date(),
         resolution_code: HISTORICAL_CERTIFICATE_APPLIED,
         system_reason: HISTORICAL_CERTIFICATE_APPLIED_REASON,
         rejection_reason: null,

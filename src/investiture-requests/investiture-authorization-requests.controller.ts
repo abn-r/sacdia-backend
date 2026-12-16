@@ -238,10 +238,19 @@ export class InvestitureAuthorizationRequestsController {
     type: Boolean,
     description: 'true para incluir solicitudes totalmente resueltas.',
   })
+  @ApiQuery({
+    name: 'local_field_id',
+    required: false,
+    type: Number,
+    description:
+      'Limita a un Campo. Super-admin puede usar cualquiera; los demás solo un Campo de su alcance (403 INVESTITURE_REQUEST_FORBIDDEN si no).',
+  })
   async listForAuthorizer(
     @Request() req: AuthenticatedRequest,
     @Query('ecclesiastical_year_id', ParseIntPipe) ecclesiasticalYearId: number,
     @Query('include_resolved') includeResolved?: string,
+    @Query('local_field_id', new ParseIntPipe({ optional: true }))
+    localFieldId?: number,
   ) {
     const profile = await this.authorizationContext.resolveUserAuthorization(
       req.user.sub,
@@ -250,7 +259,10 @@ export class InvestitureAuthorizationRequestsController {
       profile.authorization,
       req.user.sub,
       ecclesiasticalYearId,
-      { includeResolved: includeResolved === 'true' },
+      {
+        includeResolved: includeResolved === 'true',
+        ...(localFieldId === undefined ? {} : { localFieldId }),
+      },
     );
     return { status: 'success', data };
   }

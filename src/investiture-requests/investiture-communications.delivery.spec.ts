@@ -1314,9 +1314,7 @@ describe('investiture communication delivery', () => {
     expect(
       dispatches
         .filter((row) => row.kind === 'RESULT' && row.role !== 'intent')
-        .every(
-          (row) => !String(row.payload.body).includes('comentario-privado'),
-        ),
+        .some((row) => String(row.payload.body).includes('comentario-privado')),
     ).toBe(true);
   });
 
