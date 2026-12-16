@@ -577,6 +577,149 @@ export class ReportsDeliveryService {
   }
 
   // ============================================================
+  // Club list signal (batch)
+  // ============================================================
+
+  /**
+   * The latest month of the year whose cut has passed and, per section, how
+   * that month stands: the same states `loadPeriodicRows` gives (delivered,
+   * empty, late, closed_undelivered) without building the twelve months of
+   * every section. The calendar says which months have passed their cut; only
+   * that month's `monthly_reports` are read, next to the enrollments of the
+   * year, in a fixed number of queries whatever the number of sections. A
+   * section that owes no such month is absent from `bySection`. The caller
+   * checks report visibility and that the section's club is active (as the
+   * delivery screens do); this method does not.
+   *
+   * `year` is the ecclesiastical year when the caller already resolved it
+   * (the current one); without it, the year covering today.
+   */
+  async loadLatestCutMonthStates(
+    sections: { club_section_id: number; created_at: Date | null }[],
+    now = new Date(),
+    year?: YearRow,
+  ): Promise<{
+    month: YearMonth | null;
+    bySection: Map<number, { state: MonthlyDeliveryState; days_late: number }>;
+  }> {
+    const bySection = new Map<
+      number,
+      { state: MonthlyDeliveryState; days_late: number }
+    >();
+    if (sections.length === 0) return { month: null, bySection };
+
+    const ids = sections.map((s) => s.club_section_id);
+    const yearRow = year ?? (await this.resolvePeriodicYear(undefined, now));
+    const [cutDay, enrollments] = await Promise.all([
+      loadMonthlyCutDay(this.prisma),
+      this.prisma.club_enrollments.findMany({
+        where: {
+          club_section_id: { in: ids },
+          ecclesiastical_year_id: yearRow.year_id,
+        },
+        select: { club_section_id: true, status: true },
+      }),
+    ]);
+
+    // A section with several enrollments in the year: the one that owes wins.
+    const enrollmentBySection = new Map<number, string>();
+    for (const enrollment of enrollments) {
+      const current = enrollmentBySection.get(enrollment.club_section_id);
+      if (current === undefined || !enrollmentOwesMonths(current)) {
+        enrollmentBySection.set(enrollment.club_section_id, enrollment.status);
+      }
+    }
+
+    const closingMonth = {
+      year: yearRow.end_date.getUTCFullYear(),
+      month: yearRow.end_date.getUTCMonth() + 1,
+    };
+    // Months of the year whose cut has passed, newest first.
+    let candidates = ecclesiasticalYearPeriod(yearRow)
+      .months.map((ym) => ({
+        ...ym,
+        cutAt: monthlyCutAt(
+          ym.year,
+          ym.month,
+          cutDay,
+          ym.year === closingMonth.year && ym.month === closingMonth.month
+            ? yearRow
+            : null,
+        ),
+      }))
+      .filter((c) => c.cutAt.getTime() <= now.getTime())
+      .sort((a, b) => b.year * 12 + b.month - (a.year * 12 + a.month));
+
+    const yearClosed = isYearClosed(yearRow, now);
+    // The newest month first; the older ones only when no section owes it.
+    let batch = candidates.slice(0, 1);
+    candidates = candidates.slice(1);
+    while (batch.length > 0) {
+      const reports = await this.prisma.monthly_reports.findMany({
+        where: {
+          club_enrollment: { club_section_id: { in: ids } },
+          OR: batch.map(({ year: y, month }) => ({ year: y, month })),
+        },
+        select: {
+          year: true,
+          month: true,
+          status: true,
+          manual_data: { select: { manual_data_id: true } },
+          club_enrollment: { select: { club_section_id: true, status: true } },
+        },
+      });
+      for (const candidate of batch) {
+        const key = monthKey(candidate.year, candidate.month);
+        const reportOf = new Map<number, (typeof reports)[number]>();
+        for (const report of reports) {
+          if (monthKey(report.year, report.month) !== key) continue;
+          const sectionId = report.club_enrollment.club_section_id;
+          const existing = reportOf.get(sectionId);
+          if (!existing || report.status === 'submitted') {
+            reportOf.set(sectionId, report);
+          }
+        }
+        for (const section of sections) {
+          const sectionId = section.club_section_id;
+          const raw = reportOf.get(sectionId);
+          const enrollmentStatus = enrollmentBySection.get(sectionId) ?? null;
+          const owed = owedMonthsOf([candidate], {
+            createdAt: section.created_at,
+            reported: new Set(raw ? [key] : []),
+            operatesMonth: () => enrollmentOwesMonths(enrollmentStatus),
+          });
+          if (owed.length === 0) continue;
+          const state = resolveMonthlyState({
+            report: raw
+              ? {
+                  status: raw.status,
+                  has_club_data: raw.manual_data !== null,
+                }
+              : null,
+            enrollmentStatus: raw?.club_enrollment.status ?? enrollmentStatus,
+            yearClosed,
+            cutAt: candidate.cutAt,
+            now,
+          });
+          bySection.set(sectionId, {
+            state: state.state,
+            days_late: state.days_late,
+          });
+        }
+        if (bySection.size > 0) {
+          return {
+            month: { year: candidate.year, month: candidate.month },
+            bySection,
+          };
+        }
+      }
+      batch = candidates;
+      candidates = [];
+    }
+    return { month: null, bySection };
+  }
+
+  // ============================================================
   // Generate the missing ones
   // ============================================================
 
@@ -977,6 +1120,7 @@ export class ReportsDeliveryService {
       month: ctx.year.end_date.getUTCMonth() + 1,
     };
     const rows: PeriodicRowState[] = [];
+    const todayMs = reportsToday(now).getTime();
     for (const section of sections) {
       const byMonth =
         monthlyBySection.get(section.club_section_id) ?? new Map();
@@ -1004,8 +1148,7 @@ export class ReportsDeliveryService {
           isClosing ? ctx.year : null,
         );
         const raw = byMonth.get(monthKey(ym.year, ym.month));
-        const started =
-          Date.UTC(ym.year, ym.month - 1, 1) <= reportsToday(now).getTime();
+        const started = Date.UTC(ym.year, ym.month - 1, 1) <= todayMs;
         const report = {
           monthly_report_id: raw?.monthly_report_id ?? null,
           status: raw?.status ?? null,
@@ -1047,7 +1190,7 @@ export class ReportsDeliveryService {
         });
       }
 
-      const today = reportsToday(now).getTime();
+      const today = todayMs;
       rows.push({
         section,
         report: reports.get(section.club_section_id) ?? null,

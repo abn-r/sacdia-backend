@@ -1,4 +1,4 @@
-import { Inject, Injectable, Logger } from '@nestjs/common';
+import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import { isUUID } from 'class-validator';
 import { PrismaService } from '../prisma/prisma.service';
@@ -69,7 +69,15 @@ import { DEFAULT_AGE_TIMEZONE, ageToday } from '../common/age/age.util';
 import { assertServiceRoleAssignable } from './club-role-candidates.queries';
 import { RoleRequirementService } from '../role-requirements/role-requirement.service';
 import { ReviewerScopeService } from '../common/authorization/reviewer-scope.service';
-import { clubSectionIdsWithPermission } from '../common/authorization/actor-section-scope';
+import {
+  clubSectionIdsWithPermission,
+  clubSectionScopeWhere,
+} from '../common/authorization/actor-section-scope';
+import { ClubListSignalsService } from './club-list-signals.service';
+import {
+  CLUB_LIST_INCLUDE,
+  type ClubListSignalFilter,
+} from './club-list-signals.types';
 import type { ResolvedAuthorizationProfile } from '../common/services/authorization-context.service';
 
 /**
@@ -86,6 +94,14 @@ export type ClubListMode = 'directory' | 'managed';
 const MANAGED_LIST_PERMISSION = 'clubs:read';
 
 const MATCH_NO_CLUB: Prisma.clubsWhereInput = { club_id: { in: [] } };
+
+export type ClubListFilters = {
+  localFieldId?: number;
+  districtId?: number;
+  churchId?: number;
+  active?: boolean;
+  search?: string;
+};
 
 @Injectable()
 export class ClubsService {
@@ -105,6 +121,8 @@ export class ClubsService {
     private readonly temporalContexts: TemporalContextFactory,
     private readonly roleRequirements: RoleRequirementService,
     private readonly reviewerScope: ReviewerScopeService,
+    // Optional so the specs of the plain list need not provide it.
+    @Optional() private readonly listSignals?: ClubListSignalsService,
   ) {}
 
   // ========================================
@@ -112,60 +130,17 @@ export class ClubsService {
   // ========================================
 
   async findAll(
-    filters?: {
-      localFieldId?: number;
-      districtId?: number;
-      churchId?: number;
-      active?: boolean;
-      search?: string;
-    },
+    filters?: ClubListFilters,
     pagination?: PaginationDto,
     actorUserId?: string,
     mode: ClubListMode = 'directory',
   ): Promise<PaginatedResult<any>> {
-    const clientWhere: Prisma.clubsWhereInput = {
-      ...(filters?.localFieldId && { local_field_id: filters.localFieldId }),
-      ...(filters?.districtId && {
-        districlub_type_id: filters.districtId,
-      }),
-      ...(filters?.churchId && { church_id: filters.churchId }),
-      ...(filters?.active !== undefined && { active: filters.active }),
-      ...this.buildClubListSearchWhere(filters?.search),
-    };
-
-    let where: Prisma.clubsWhereInput = clientWhere;
-
-    if (actorUserId && isUUID(actorUserId, 'all')) {
-      const resolved =
-        await this.authorizationContext.resolveUserAuthorization(actorUserId);
-      const scope = resolveActorTerritoryScope(resolved);
-      await assertClubListFiltersInActorScope(this.prisma, scope, filters);
-      const territorialWhere =
-        mode === 'managed' && scope.level === 'open'
-          ? await this.coveredClubsWhere(actorUserId, resolved)
-          : clubsWhereForActor(scope);
-      where =
-        Object.keys(territorialWhere).length === 0
-          ? clientWhere
-          : { AND: [territorialWhere, clientWhere] };
-    }
+    const { where } = await this.resolveListScope(filters, actorUserId, mode);
 
     const [data, total] = await Promise.all([
       this.prisma.clubs.findMany({
         where,
-        include: {
-          churches: { select: { name: true } },
-          districts: { select: { name: true } },
-          local_fields: { select: { name: true } },
-          club_sections: {
-            select: {
-              club_section_id: true,
-              active: true,
-              club_type_id: true,
-              club_types: { select: { club_type_id: true, name: true } },
-            },
-          },
-        },
+        include: CLUB_LIST_INCLUDE,
         orderBy: { name: 'asc' },
         skip: pagination?.skip ?? 0,
         take: pagination?.take ?? 20,
@@ -181,15 +156,104 @@ export class ClubsService {
   }
 
   /**
+   * The managed list with its signals (`include=signals`): the clubs of the
+   * managed scope with their pending steps and the counts of every tab. The
+   * scope, filters and search are the ones of `findAll` in managed mode.
+   */
+  async findAllWithSignals(
+    filters: ClubListFilters | undefined,
+    pagination: PaginationDto | undefined,
+    actorUserId: string | undefined,
+    signal: ClubListSignalFilter,
+  ) {
+    if (!this.listSignals) {
+      throw new Error('ClubListSignalsService is not available');
+    }
+    const { where, scopeWhere, sectionWhere, listScope, resolved } =
+      await this.resolveListScope(filters, actorUserId, 'managed');
+    return this.listSignals.list({
+      where,
+      scopeWhere,
+      listScope,
+      sectionWhere,
+      resolved,
+      pagination: pagination ?? new PaginationDto(),
+      signal,
+    });
+  }
+
+  /**
+   * The `where` of a club list for the actor. `sectionWhere` narrows each
+   * club's sections to the ones the actor covers (managed mode, a coordinator
+   * or club role); null means every section of a listed club.
+   */
+  private async resolveListScope(
+    filters: ClubListFilters | undefined,
+    actorUserId: string | undefined,
+    mode: ClubListMode,
+  ): Promise<{
+    where: Prisma.clubsWhereInput;
+    /** The actor's territory/coverage alone, without the client filters. */
+    scopeWhere: Prisma.clubsWhereInput;
+    sectionWhere: Prisma.club_sectionsWhereInput | null;
+    /** `covered`: resolved through the actor's coverage (no territorial tier). */
+    listScope: 'covered' | 'all';
+    resolved: ResolvedAuthorizationProfile | null;
+  }> {
+    const clientWhere: Prisma.clubsWhereInput = {
+      ...(filters?.localFieldId && { local_field_id: filters.localFieldId }),
+      ...(filters?.districtId && {
+        districlub_type_id: filters.districtId,
+      }),
+      ...(filters?.churchId && { church_id: filters.churchId }),
+      ...(filters?.active !== undefined && { active: filters.active }),
+      ...this.buildClubListSearchWhere(filters?.search),
+    };
+
+    let where: Prisma.clubsWhereInput = clientWhere;
+    let scopeWhere: Prisma.clubsWhereInput = {};
+    let sectionWhere: Prisma.club_sectionsWhereInput | null = null;
+    let listScope: 'covered' | 'all' = 'all';
+    let resolved: ResolvedAuthorizationProfile | null = null;
+
+    if (actorUserId && isUUID(actorUserId, 'all')) {
+      resolved =
+        await this.authorizationContext.resolveUserAuthorization(actorUserId);
+      const scope = resolveActorTerritoryScope(resolved);
+      await assertClubListFiltersInActorScope(this.prisma, scope, filters);
+      let territorialWhere: Prisma.clubsWhereInput;
+      if (mode === 'managed' && scope.level === 'open') {
+        const covered = await this.coveredClubsScope(actorUserId, resolved);
+        territorialWhere = covered.where;
+        sectionWhere = covered.sectionWhere;
+        listScope = covered.all ? 'all' : 'covered';
+      } else {
+        territorialWhere = clubsWhereForActor(scope);
+      }
+      scopeWhere = territorialWhere;
+      where =
+        Object.keys(territorialWhere).length === 0
+          ? clientWhere
+          : { AND: [territorialWhere, clientWhere] };
+    }
+
+    return { where, scopeWhere, sectionWhere, listScope, resolved };
+  }
+
+  /**
    * Clubs an actor without a territorial tier covers, for the managed list:
    * the sections of its coordinator assignments, the districts it serves as
    * pastor and the sections of its own operational club assignments. Only
    * roles that carry `clubs:read` count. No coverage matches no club.
    */
-  private async coveredClubsWhere(
+  private async coveredClubsScope(
     actorUserId: string,
     resolved: ResolvedAuthorizationProfile,
-  ): Promise<Prisma.clubsWhereInput> {
+  ): Promise<{
+    where: Prisma.clubsWhereInput;
+    sectionWhere: Prisma.club_sectionsWhereInput | null;
+    all: boolean;
+  }> {
     const channels = await this.reviewerScope.resolveReviewerChannels(
       actorUserId,
       MANAGED_LIST_PERMISSION,
@@ -197,7 +261,7 @@ export class ClubsService {
     );
     const scope = this.reviewerScope.combinedScope(channels);
     if (scope?.all) {
-      return {};
+      return { where: {}, sectionWhere: null, all: true };
     }
 
     const sectionIds = new Set<number>(scope?.sectionIds ?? []);
@@ -223,9 +287,18 @@ export class ClubsService {
     }
 
     if (branches.length === 0) {
-      return MATCH_NO_CLUB;
+      return { where: MATCH_NO_CLUB, sectionWhere: null, all: false };
     }
-    return branches.length === 1 ? branches[0] : { OR: branches };
+    return {
+      where: branches.length === 1 ? branches[0] : { OR: branches },
+      all: false,
+      // A club reached only through its sections lists only those sections.
+      sectionWhere: clubSectionScopeWhere({
+        all: false,
+        sectionIds: [...sectionIds].sort((a, b) => a - b),
+        clubs: scope?.clubs ?? null,
+      }),
+    };
   }
 
   // Matches the club name or the name of its church, district or local
