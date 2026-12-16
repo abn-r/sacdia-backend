@@ -84,6 +84,12 @@ export type CapabilityContext = {
   assignableGlobalRoles: string[];
   /** See `canViewPeriodicReports`: reports:read and not coordinator-only. */
   canViewPeriodicReports: boolean;
+  /**
+   * Effective permission keys (global roles, direct grants and the active
+   * operational club grant). Only for capabilities that mirror a route that
+   * needs a permission on top of the territory.
+   */
+  permissions: ReadonlySet<string>;
 };
 
 export type CapabilityPredicate = (ctx: CapabilityContext) => boolean;
@@ -170,6 +176,11 @@ const every =
   (...predicates: CapabilityPredicate[]): CapabilityPredicate =>
   (ctx) =>
     predicates.every((predicate) => predicate(ctx));
+
+const hasPermission =
+  (permission: string): CapabilityPredicate =>
+  ({ permissions }) =>
+    permissions.has(permission);
 
 const some =
   (...predicates: CapabilityPredicate[]): CapabilityPredicate =>
@@ -365,7 +376,22 @@ export const CAPABILITY_DEFINITIONS: Record<
   'coordination.manage': globalRoleIn(ADMIN_SCOPE_AND_LOCAL_FIELD),
   'field_payment_orders.review': fieldPaymentOrderReviewer,
   'folders.confirm_union': globalRoleIn(UNION_ROLES),
-  'folders.evaluate': levelIn(...LEVELS_WITH_TERRITORY),
+  // Mirrors the evaluation routes: `annual_folders:evaluate` plus a territory.
+  // Division only holds `annual_folders:read`, so it stays out.
+  'folders.evaluate': every(
+    levelIn(...LEVELS_WITH_TERRITORY),
+    hasPermission('annual_folders:evaluate'),
+  ),
+  // Read-only view of the folders under supervision: same levels as evaluate
+  // (division included) and `annual_folders:read` or `annual_folders:evaluate`.
+  // Mirrors GET /annual-folders/evaluation/queue; it never allows a write.
+  'folders.view': every(
+    levelIn(...LEVELS_WITH_TERRITORY),
+    some(
+      hasPermission('annual_folders:read'),
+      hasPermission('annual_folders:evaluate'),
+    ),
+  ),
   'honors.review_instructor_proposals': localFieldReviewer,
   'institutional_certificates.review': globalRoleIn(SUPER_ADMIN_ONLY),
   // Mirrors the route's @ExactGlobalRoles(super-admin, director-lf, assistant-lf).
@@ -543,6 +569,7 @@ export function buildCapabilityContext(
     profileLocalFieldId,
     assignableGlobalRoles: assignableGlobalRoles(resolved),
     canViewPeriodicReports: canViewPeriodicReports(resolved),
+    permissions: new Set(authorization?.effective?.permissions ?? []),
   };
 }
 

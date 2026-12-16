@@ -4,15 +4,18 @@ import { PrismaService } from '../../prisma/prisma.service';
 export interface EvidenceCounts {
   validated: number;
   rejected: number;
-  /** Not decided yet (pending, submitted, pre-approved by the field). */
+  /** Not decided yet by the field (pending, submitted). */
   pending: number;
 }
 
 /**
  * Evidence component of the annual ranking: the share of the club's annual
  * folder sections that were validated among those decided (validated or
- * rejected) in the ecclesiastical year. Sections still in review are left
- * out, and so are those closed unevaluated by the year end (`CLOSED_YEAR`).
+ * rejected) in the ecclesiastical year. A section the field validated counts
+ * as validated even while the union has not confirmed it (`PREAPPROVED_LF`), and
+ * so does one the year end closed after that (`CLOSED_YEAR` with
+ * `lf_approved_at`). Sections still in review are left out, and so are those
+ * closed unevaluated by the year end.
  */
 @Injectable()
 export class EvidenceScoreService {
@@ -41,13 +44,21 @@ export class EvidenceScoreService {
       { validated: bigint; rejected: bigint; pending: bigint }[]
     >`
       SELECT
-        COUNT(*) FILTER (WHERE e.status = 'VALIDATED'::annual_folder_section_status_enum)::bigint AS validated,
+        COUNT(*) FILTER (
+          WHERE e.status IN (
+            'VALIDATED'::annual_folder_section_status_enum,
+            'PREAPPROVED_LF'::annual_folder_section_status_enum
+          )
+          OR (
+            e.status = 'CLOSED_YEAR'::annual_folder_section_status_enum
+            AND e.lf_approved_at IS NOT NULL
+          )
+        )::bigint AS validated,
         COUNT(*) FILTER (WHERE e.status = 'REJECTED'::annual_folder_section_status_enum)::bigint  AS rejected,
         COUNT(*) FILTER (
           WHERE e.status IN (
             'PENDING'::annual_folder_section_status_enum,
-            'SUBMITTED'::annual_folder_section_status_enum,
-            'PREAPPROVED_LF'::annual_folder_section_status_enum
+            'SUBMITTED'::annual_folder_section_status_enum
           )
         )::bigint AS pending
       FROM annual_folder_section_evaluations e

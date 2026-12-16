@@ -31,6 +31,8 @@
   "ANNUAL_FOLDER_STATUS_INVALID_FOR_MUTATION": "No se puede modificar la evidencia en una carpeta con estado \"{status}\". La carpeta debe estar en estado \"open\"",
   "ANNUAL_FOLDER_SECTION_NO_EVIDENCE": "No se puede enviar la sección \"{sectionName}\": se debe cargar al menos un archivo de evidencia primero",
   "ANNUAL_FOLDER_STATUS_CONFLICT": "La carpeta no está en el estado esperado. Una actualización concurrente pudo haber modificado el estado",
+  "ANNUAL_FOLDER_NOT_CLOSABLE": "La carpeta no se puede cerrar todavía. No debe tener apartados por evaluar ni en unión, y todos los apartados requeridos deben estar evaluados o haber pasado el plazo de cierre",
+  "ANNUAL_FOLDER_QUEUE_SITUATION_INVALID": "Situación inválida \"{situation}\". Valores permitidos: por_evaluar, en_union, con_el_club, lista_para_cerrar, cerrada",
   "ANNUAL_FOLDER_CLUB_NO_PARENT": "La sección del club para la inscripción {enrollmentId} no tiene club padre — no se puede resolver el propietario de la plantilla",
   "ANNUAL_FOLDER_CLUB_NO_LOCAL_FIELD": "El club {clubId} no tiene campo local — no se puede resolver el propietario de la plantilla",
   "ANNUAL_FOLDER_CAMPOREE_CLUB_TYPE_INVALID": "Tipo de club {clubTypeId} no soportado para vinculación de campamento",

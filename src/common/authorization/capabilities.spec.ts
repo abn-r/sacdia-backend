@@ -19,6 +19,17 @@ type Fixture = {
   club?: { role: string; operational?: boolean; localField?: number | null };
 };
 
+/** Global roles that hold `annual_folders:evaluate` in the seed (division only has read). */
+const ROLES_WITH_FOLDERS_EVALUATE = new Set([
+  'super-admin',
+  'admin',
+  'assistant-admin',
+  'assistant-lf',
+  'director-lf',
+  'assistant-union',
+  'director-union',
+]);
+
 const node = (id: number | undefined) =>
   id === undefined ? undefined : { id, name: `node-${id}` };
 
@@ -54,6 +65,11 @@ function resolvedFor(fixture: Fixture): ResolvedAuthorizationProfile {
       }
     : null;
   const globalRoles = fixture.globalRoles ?? [];
+  const permissions = globalRoles.some((role) =>
+    ROLES_WITH_FOLDERS_EVALUATE.has(role),
+  )
+    ? ['annual_folders:evaluate']
+    : ['annual_folders:read'];
 
   return {
     profile: {
@@ -77,7 +93,7 @@ function resolvedFor(fixture: Fixture): ResolvedAuthorizationProfile {
       },
       active_assignment: { assignment_id: grant ? grant.assignment_id : null },
       effective: {
-        permissions: [],
+        permissions,
         scope: {
           global: globalScope,
           club: grant
@@ -165,6 +181,7 @@ const ACTORS: Array<{
       'coordination.manage',
       'field_payment_orders.review',
       'folders.evaluate',
+      'folders.view',
       'honors.review_instructor_proposals',
       'institutional_certificates.review',
       'investiture.assign_district_pastors',
@@ -252,6 +269,7 @@ const ACTORS: Array<{
       'coordination.hub_view',
       'coordination.manage',
       'folders.evaluate',
+      'folders.view',
       'honors.review_instructor_proposals',
       'investiture.configure_field_window',
       'investiture.consult_field_window',
@@ -302,6 +320,7 @@ const ACTORS: Array<{
       'coordination.manage',
       'field_payment_orders.review',
       'folders.evaluate',
+      'folders.view',
       'honors.review_instructor_proposals',
       'investiture.assign_district_pastors',
       'investiture.authorize_requests',
@@ -340,6 +359,7 @@ const ACTORS: Array<{
       'clubs.view_territory',
       'folders.confirm_union',
       'folders.evaluate',
+      'folders.view',
       'investiture.consult_field_window',
       'reports.view_territory',
       'reports.view_union',
@@ -372,7 +392,7 @@ const ACTORS: Array<{
       'app.clubless_surface',
       'club_enrollments.validate',
       'clubs.view_territory',
-      'folders.evaluate',
+      'folders.view',
       'investiture.consult_field_window',
       'reports.view_territory',
       'requests.review_territory',
@@ -531,7 +551,7 @@ describe('capabilities catalog', () => {
       ...CAPABILITY_KEYS,
     ]);
     expect([...CAPABILITY_KEYS]).toEqual(sorted([...CAPABILITY_KEYS]));
-    expect(CAPABILITY_KEYS).toHaveLength(65);
+    expect(CAPABILITY_KEYS).toHaveLength(66);
   });
 
   describe.each(ACTORS)(
@@ -587,6 +607,56 @@ describe('capabilities catalog', () => {
       }
     });
 
+    it('folders.evaluate needs annual_folders:evaluate besides the territory: division (read only) does not have it', () => {
+      const table = byKey('folders.evaluate');
+      expect(table['super-admin']).toBe(true);
+      expect(table['director-lf with a local field']).toBe(true);
+      expect(table['director-union']).toBe(true);
+      expect(table['director-dia']).toBe(false);
+      expect(table['assistant-admin scoped to a local field']).toBe(true);
+    });
+
+    it('folders.view reaches division (read only) and every evaluator, never an actor without either permission', () => {
+      const table = byKey('folders.view');
+      expect(table['super-admin']).toBe(true);
+      expect(table['director-lf with a local field']).toBe(true);
+      expect(table['director-union']).toBe(true);
+      expect(table['director-dia']).toBe(true);
+      const division = (permissions: string[]) => {
+        const fixture = resolvedFor({
+          globalRoles: ['assistant-dia'],
+          global: { division: 1 },
+        });
+        (
+          fixture.authorization.effective as { permissions: string[] }
+        ).permissions = permissions;
+        return CAPABILITY_DEFINITIONS['folders.view'](
+          buildCapabilityContext(fixture),
+        );
+      };
+      expect(division(['annual_folders:read'])).toBe(true);
+      expect(division(['annual_folders:evaluate'])).toBe(true);
+      expect(division([])).toBe(false);
+    });
+
+    it('a division-level actor with the evaluate permission would pass; one without it never does', () => {
+      const division = (permissions: string[]) => {
+        const fixture = resolvedFor({
+          globalRoles: ['assistant-dia'],
+          global: { division: 1 },
+        });
+        (
+          fixture.authorization.effective as { permissions: string[] }
+        ).permissions = permissions;
+        return CAPABILITY_DEFINITIONS['folders.evaluate'](
+          buildCapabilityContext(fixture),
+        );
+      };
+      expect(division(['annual_folders:read'])).toBe(false);
+      expect(division([])).toBe(false);
+      expect(division(['annual_folders:evaluate'])).toBe(true);
+    });
+
     it('super-admin only enters where it is listed', () => {
       expect(byKey('folders.confirm_union')['super-admin']).toBe(false);
     });
@@ -607,6 +677,7 @@ describe('capabilities catalog', () => {
     it('territory keys are false for open and unconfigured levels', () => {
       for (const key of [
         'folders.evaluate',
+        'folders.view',
         'camporee_orders.configure_offering',
       ] as const) {
         const table = byKey(key);

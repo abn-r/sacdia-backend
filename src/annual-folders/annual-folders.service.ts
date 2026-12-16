@@ -38,6 +38,14 @@ import {
 } from '../common/utils/evidence-file-names';
 import { normalizeRankingComponentKey } from '../rankings/annual-ranking-progress/ranking-component-catalog';
 import { GlobalRole } from '../common/authorization/roles';
+import {
+  computeFolderSituation,
+  FOLDER_SITUATIONS,
+  isFolderClosable,
+  isFolderSituation,
+  type FolderSituation,
+} from './folder-situation';
+import { recordSectionReview } from './section-review-history';
 import { AuthorizationContextService } from '../common/services/authorization-context.service';
 import {
   clubsWhereForActor,
@@ -78,6 +86,8 @@ const TEMPLATE_DETAIL_INCLUDE = {
 
 type EvaluationQueueStatus =
   'needs_review' | 'submitted' | 'preapproved' | 'evaluated' | 'all';
+
+export type EvaluationQueueCounts = Record<FolderSituation, number>;
 
 type FolderAccessContext = {
   clubId: number;
@@ -801,6 +811,9 @@ export class AnnualFoldersService {
     userId: string,
     options: {
       search?: string;
+      /** Exclusive situation of the folder (default `por_evaluar`). */
+      situation?: string;
+      /** Legacy filter; only used when `situation` is not sent. */
       status?: EvaluationQueueStatus;
       folder_status?: string;
       union_id?: number;
@@ -821,13 +834,38 @@ export class AnnualFoldersService {
     const limit = Math.min(Math.max(1, options.limit ?? 25), 100);
     const skip = (page - 1) * limit;
     const search = options.search?.trim();
-    const status = options.status ?? 'needs_review';
 
+    // `situation` wins; the old `status` keeps working when it is the only one.
+    // With neither, the queue shows what waits for the field (`por_evaluar`).
+    const situation: FolderSituation | null = options.situation
+      ? this.assertFolderSituation(options.situation)
+      : options.status === undefined
+        ? 'por_evaluar'
+        : null;
+    const selectionWhere =
+      situation !== null
+        ? this.buildEvaluationQueueSituationWhere(situation)
+        : this.buildEvaluationQueueStatusWhere(
+            options.status ?? 'needs_review',
+          );
+
+    // Everything but the situation: the counts of the five tabs respect all
+    // the other filters.
+    const accessWhere = await this.buildEvaluationQueueAccessWhere(userId);
+    const catalogWhere = this.buildEvaluationQueueCatalogWhere(options);
+    const searchWhere = search
+      ? this.buildEvaluationQueueSearchWhere(search)
+      : {};
+    const baseWhere = this.composeEvaluationQueueWhere([
+      accessWhere,
+      catalogWhere,
+      searchWhere,
+    ]);
     const where = this.composeEvaluationQueueWhere([
-      await this.buildEvaluationQueueAccessWhere(userId),
-      this.buildEvaluationQueueStatusWhere(status),
-      this.buildEvaluationQueueCatalogWhere(options),
-      search ? this.buildEvaluationQueueSearchWhere(search) : {},
+      accessWhere,
+      selectionWhere,
+      catalogWhere,
+      searchWhere,
     ]);
 
     const [folders, total] = await Promise.all([
@@ -845,12 +883,14 @@ export class AnnualFoldersService {
             select: {
               folder_template_id: true,
               name: true,
+              minimum_points: true,
+              closing_date: true,
               club_type: { select: { name: true } },
               ecclesiastical_year: {
                 select: { start_date: true, end_date: true },
               },
               sections: {
-                select: { section_id: true },
+                select: { section_id: true, required: true },
               },
             },
           },
@@ -858,7 +898,7 @@ export class AnnualFoldersService {
             select: {
               status: true,
               section_id: true,
-              section: { select: { name: true } },
+              section: { select: { name: true, required: true } },
             },
           },
           section_submissions: {
@@ -873,11 +913,27 @@ export class AnnualFoldersService {
       this.prisma.annual_folders.count({ where }),
     ]);
 
+    // Five counts in the same call (one per tab), never the folders.
+    const countsList = await Promise.all(
+      FOLDER_SITUATIONS.map((key) =>
+        this.prisma.annual_folders.count({
+          where: this.composeEvaluationQueueWhere([
+            baseWhere,
+            this.buildEvaluationQueueSituationWhere(key),
+          ]),
+        }),
+      ),
+    );
+    const counts = Object.fromEntries(
+      FOLDER_SITUATIONS.map((key, index) => [key, countsList[index]]),
+    ) as EvaluationQueueCounts;
+
     return {
       data: folders.map((folder) => this.formatEvaluationQueueItem(folder)),
       total,
       page,
       limit,
+      counts,
     };
   }
 
@@ -1005,6 +1061,21 @@ export class AnnualFoldersService {
           include: {
             submitter: {
               select: {
+                name: true,
+                paternal_last_name: true,
+                maternal_last_name: true,
+              },
+            },
+          },
+        },
+        // History of every apartado (who submitted, validated, rejected,
+        // confirmed or reopened it), oldest first.
+        section_reviews: {
+          orderBy: { created_at: 'asc' },
+          include: {
+            actor: {
+              select: {
+                user_id: true,
                 name: true,
                 paternal_last_name: true,
                 maternal_last_name: true,
@@ -2152,35 +2223,50 @@ export class AnnualFoldersService {
         },
       });
 
-      await tx.annual_folder_section_evaluations.updateMany({
-        where: {
-          annual_folder_id: folderId,
-          section_id: sectionId,
-          status: annual_folder_section_status_enum.PENDING,
+      const fromPending = await tx.annual_folder_section_evaluations.updateMany(
+        {
+          where: {
+            annual_folder_id: folderId,
+            section_id: sectionId,
+            status: annual_folder_section_status_enum.PENDING,
+          },
+          data: {
+            status: annual_folder_section_status_enum.SUBMITTED,
+          },
         },
-        data: {
-          status: annual_folder_section_status_enum.SUBMITTED,
-        },
-      });
+      );
 
-      await tx.annual_folder_section_evaluations.updateMany({
-        where: {
-          annual_folder_id: folderId,
-          section_id: sectionId,
-          status: annual_folder_section_status_enum.REJECTED,
-        },
-        data: {
-          status: annual_folder_section_status_enum.SUBMITTED,
-          lf_approved_by: null,
-          lf_approved_at: null,
-          union_approved_by: null,
-          union_approved_at: null,
-          union_decision: null,
-          earned_points: 0,
-          notes: null,
-          modified_at: now,
-        },
-      });
+      const fromRejected =
+        await tx.annual_folder_section_evaluations.updateMany({
+          where: {
+            annual_folder_id: folderId,
+            section_id: sectionId,
+            status: annual_folder_section_status_enum.REJECTED,
+          },
+          data: {
+            status: annual_folder_section_status_enum.SUBMITTED,
+            lf_approved_by: null,
+            lf_approved_at: null,
+            union_approved_by: null,
+            union_approved_at: null,
+            union_decision: null,
+            earned_points: 0,
+            notes: null,
+            modified_at: now,
+          },
+        });
+
+      // History: one `submitted` event per real transition (re-sending a
+      // section that is already in review changes nothing and writes nothing).
+      if (fromPending.count + fromRejected.count > 0) {
+        await recordSectionReview(tx, {
+          folderId,
+          sectionId,
+          event: 'submitted',
+          level: 'club',
+          actorUserId: userId,
+        });
+      }
 
       return sub;
     });
@@ -2314,7 +2400,12 @@ export class AnnualFoldersService {
 
   /**
    * Close a folder (change status to 'closed'). Field-level action.
-   * Accepts folders in 'submitted' OR 'evaluated' status.
+   *
+   * Rule D8 (Carpetas de evidencias V1): the folder is not closed, has no
+   * section SUBMITTED or PREAPPROVED_LF, and either its situation is
+   * `lista_para_cerrar` or the template `closing_date` has passed. What was
+   * never sent or was rejected stays at 0 points. Otherwise 409
+   * ANNUAL_FOLDER_NOT_CLOSABLE.
    *
    * Authorization belongs to the caller: `EvaluationController.closeFolder`
    * requires `annual_folders:evaluate` and the folder's local field in the
@@ -2330,6 +2421,14 @@ export class AnnualFoldersService {
         select: {
           annual_folder_id: true,
           hierarchy_context_id: true,
+          status: true,
+          folder_template: { select: { closing_date: true } },
+          evaluations: {
+            select: {
+              status: true,
+              section: { select: { required: true } },
+            },
+          },
           club_enrollment: {
             select: {
               club_section: {
@@ -2353,6 +2452,19 @@ export class AnnualFoldersService {
       }
 
       const closedAt = new Date();
+      if (
+        !isFolderClosable({
+          folderStatus: folder.status,
+          sections: folder.evaluations.map((evaluation) => ({
+            status: evaluation.status,
+            required: evaluation.section?.required ?? true,
+          })),
+          closingDate: folder.folder_template?.closing_date ?? null,
+          now: closedAt,
+        })
+      ) {
+        throw new AppConflictException(ErrorCode.ANNUAL_FOLDER_NOT_CLOSABLE);
+      }
       const clubId =
         folder.club_enrollment?.club_section?.clubs?.club_id ?? null;
       let hierarchyContextId: string | undefined =
@@ -2365,13 +2477,13 @@ export class AnnualFoldersService {
         hierarchyContextId = snapshot?.hierarchy_context_id ?? undefined;
       }
 
-      // Atomic transition: only succeeds when status is still 'submitted' or
-      // 'evaluated'. A concurrent close attempt that already flipped the status
-      // will yield count === 0, surfacing a ConflictException.
+      // Atomic transition: only succeeds while the folder is not closed. A
+      // concurrent close attempt that already flipped the status will yield
+      // count === 0, surfacing a ConflictException.
       const result = await tx.annual_folders.updateMany({
         where: {
           annual_folder_id: folderId,
-          status: { in: ['submitted', 'evaluated'] },
+          status: { not: 'closed' },
         },
         data: {
           status: 'closed',
@@ -3061,10 +3173,51 @@ export class AnnualFoldersService {
       });
     }
 
+    // History per section (only loaded by GET /annual-folders/:folderId).
+    const historyBySection = new Map<string, any[]>();
+    for (const review of folder.section_reviews ?? []) {
+      if (!historyBySection.has(review.section_id)) {
+        historyBySection.set(review.section_id, []);
+      }
+      historyBySection.get(review.section_id)!.push({
+        event: review.event,
+        level: review.level,
+        actor: review.actor
+          ? {
+              user_id: review.actor.user_id,
+              name: this.formatUserName(review.actor),
+            }
+          : null,
+        earned_points: review.earned_points ?? null,
+        reason: review.reason ?? null,
+        created_at: review.created_at,
+      });
+    }
+
+    // Situation and closable read the folder's own evaluation rows, with the
+    // same rule as the queue.
+    const requiredBySection = new Map<string, boolean>(
+      folder.folder_template.sections.map((section: any) => [
+        section.section_id,
+        section.required,
+      ]),
+    );
+    const situationSections = (folder.evaluations ?? []).map(
+      (evaluation: any) => ({
+        status: evaluation.status,
+        required: requiredBySection.get(evaluation.section_id) ?? true,
+      }),
+    );
+    const closingDate: Date | null =
+      folder.folder_template.closing_date ?? null;
+
     // Build sections with their evidences, evaluation, and submission status
     const sections = folder.folder_template.sections.map((section: any) => {
       const submission = submissionBySection.get(section.section_id) ?? null;
       return {
+        ...(folder.section_reviews !== undefined && {
+          history: historyBySection.get(section.section_id) ?? [],
+        }),
         section_id: section.section_id,
         name: section.name,
         description: section.description,
@@ -3093,6 +3246,14 @@ export class AnnualFoldersService {
       local_camporee_id: folder.local_camporee_id ?? null,
       union_camporee_id: folder.union_camporee_id ?? null,
       requires_union_confirmation: folder.requires_union_confirmation ?? false,
+      situation: computeFolderSituation(folder.status, situationSections),
+      closable: isFolderClosable({
+        folderStatus: folder.status,
+        sections: situationSections,
+        closingDate,
+      }),
+      closing_date: closingDate ? closingDate.toISOString() : null,
+      minimum_points: folder.folder_template.minimum_points ?? 0,
       club_enrollment: this.formatClubEnrollment(folder.club_enrollment),
       template: {
         folder_template_id: folder.folder_template.folder_template_id,
@@ -3217,6 +3378,74 @@ export class AnnualFoldersService {
     }
 
     return { OR: scopedWhere };
+  }
+
+  /**
+   * One `where` per exclusive situation (D3). Precedence is encoded by
+   * excluding what the higher situations look for:
+   *   cerrada > por_evaluar > en_union > con_el_club > lista_para_cerrar
+   *
+   * "A required section is PENDING" is read from the folder's own evaluation
+   * rows (`evaluations.some.section.required`): they are created eagerly with
+   * the folder (T-B2-1 plus the 20260415100400 backfill), so a folder with
+   * nothing sent has them all in PENDING and lands in `con_el_club`.
+   */
+  private buildEvaluationQueueSituationWhere(
+    situation: FolderSituation,
+  ): Prisma.annual_foldersWhereInput {
+    const S = annual_folder_section_status_enum;
+    const open: Prisma.annual_foldersWhereInput = { status: { not: 'closed' } };
+    const requiredPending: Prisma.annual_folder_section_evaluationsWhereInput =
+      { status: S.PENDING, section: { required: true } };
+
+    switch (situation) {
+      case 'cerrada':
+        return { status: 'closed' };
+      case 'por_evaluar':
+        return { ...open, evaluations: { some: { status: S.SUBMITTED } } };
+      case 'en_union':
+        return {
+          ...open,
+          evaluations: {
+            none: { status: S.SUBMITTED },
+            some: { status: S.PREAPPROVED_LF },
+          },
+        };
+      case 'con_el_club':
+        return {
+          ...open,
+          AND: [
+            {
+              evaluations: {
+                none: { status: { in: [S.SUBMITTED, S.PREAPPROVED_LF] } },
+              },
+            },
+            {
+              OR: [
+                { evaluations: { some: { status: S.REJECTED } } },
+                { evaluations: { some: requiredPending } },
+              ],
+            },
+          ],
+        };
+      case 'lista_para_cerrar':
+      default:
+        return {
+          ...open,
+          evaluations: {
+            none: {
+              OR: [
+                {
+                  status: {
+                    in: [S.SUBMITTED, S.PREAPPROVED_LF, S.REJECTED],
+                  },
+                },
+                requiredPending,
+              ],
+            },
+          },
+        };
+    }
   }
 
   private buildEvaluationQueueStatusWhere(
@@ -3436,6 +3665,16 @@ export class AnnualFoldersService {
     return { AND: activeFilters };
   }
 
+  private assertFolderSituation(value: string): FolderSituation {
+    if (!isFolderSituation(value)) {
+      throw new AppBadRequestException(
+        ErrorCode.ANNUAL_FOLDER_QUEUE_SITUATION_INVALID,
+        { situation: value },
+      );
+    }
+    return value;
+  }
+
   private formatEvaluationQueueItem(folder: any) {
     const enrollment = this.formatClubEnrollment(folder.club_enrollment);
     const clubName = enrollment?.club_section?.club?.name ?? 'Club sin nombre';
@@ -3466,6 +3705,46 @@ export class AnnualFoldersService {
     const queueSections = [...submittedSections, ...preapprovedSections]
       .map((evaluation: any) => evaluation.section?.name)
       .filter(Boolean);
+    const situationSections = folder.evaluations.map((evaluation: any) => ({
+      status: evaluation.status,
+      required: evaluation.section?.required ?? true,
+    }));
+    const closingDate: Date | null =
+      folder.folder_template?.closing_date ?? null;
+    // Oldest submission among the sections still waiting on a reviewer:
+    // SUBMITTED (field) or PREAPPROVED_LF (union). Submissions are ordered
+    // newest first.
+    const waitingSectionIds = new Set<string>(
+      [...submittedSections, ...preapprovedSections].map(
+        (evaluation: any) => evaluation.section_id,
+      ),
+    );
+    let oldestSubmittedAt: Date | null = null;
+    for (const submission of folder.section_submissions ?? []) {
+      if (!waitingSectionIds.has(submission.section_id)) continue;
+      if (!oldestSubmittedAt || submission.submitted_at < oldestSubmittedAt) {
+        oldestSubmittedAt = submission.submitted_at;
+      }
+    }
+
+    // Required template sections the club has not sent yet: no evaluation row
+    // or a PENDING one. Computed from the template so it needs no extra query.
+    const evaluationStatusBySection = new Map<string, string>(
+      folder.evaluations.map((evaluation: any) => [
+        evaluation.section_id,
+        evaluation.status,
+      ]),
+    );
+    const missingRequiredSectionsCount = (
+      folder.folder_template?.sections ?? []
+    ).filter((templateSection: any) => {
+      if (!templateSection.required) return false;
+      const status = evaluationStatusBySection.get(templateSection.section_id);
+      return (
+        status === undefined ||
+        status === annual_folder_section_status_enum.PENDING
+      );
+    }).length;
 
     return {
       annual_folder_id: folder.annual_folder_id,
@@ -3483,6 +3762,22 @@ export class AnnualFoldersService {
       template_name: templateName,
       year_label: yearLabel,
       folder_status: folder.status,
+      situation: computeFolderSituation(folder.status, situationSections),
+      closable: isFolderClosable({
+        folderStatus: folder.status,
+        sections: situationSections,
+        closingDate,
+      }),
+      closing_date: closingDate ? closingDate.toISOString() : null,
+      minimum_points: folder.folder_template?.minimum_points ?? 0,
+      total_earned_points: folder.total_earned_points ?? 0,
+      total_max_points: folder.total_max_points ?? 0,
+      decided_sections_count:
+        validatedSections.length +
+        preapprovedSections.length +
+        rejectedSections.length,
+      requires_union_confirmation: folder.requires_union_confirmation ?? false,
+      oldest_submitted_at: oldestSubmittedAt,
       total_sections: folder.folder_template?.sections?.length ?? 0,
       total_evidences: folder._count?.evidences ?? 0,
       submitted_sections_count: submittedSections.length,
@@ -3490,6 +3785,8 @@ export class AnnualFoldersService {
       validated_sections_count: validatedSections.length,
       rejected_sections_count: rejectedSections.length,
       pending_section_names: queueSections.slice(0, 4),
+      missing_required_sections_count: missingRequiredSectionsCount,
+      closed_at: folder.closed_at ?? null,
       latest_submitted_at:
         folder.section_submissions?.[0]?.submitted_at ?? null,
       created_at: folder.created_at,

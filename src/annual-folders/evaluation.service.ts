@@ -5,6 +5,12 @@ import {
 } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { ConfirmUnionDto, EvaluateSectionDto } from './dto';
+import { EvaluateSectionDecision } from './dto/evaluate-section.dto';
+import { recalcAnnualFolderTotals } from './folder-totals';
+import {
+  recordSectionReview,
+  type SectionReviewLevel,
+} from './section-review-history';
 import {
   AppBadRequestException,
   AppForbiddenException,
@@ -38,6 +44,10 @@ export class EvaluationService {
    * pre-existing row instead of creating one.  Status transitions:
    *   SUBMITTED → PREAPPROVED_LF  (when requires_union_confirmation=true)
    *   SUBMITTED → VALIDATED       (shortcut: requires_union_confirmation=false)
+   * The field can also reject (`decision: REJECTED`): only from SUBMITTED, the
+   * section goes to REJECTED with 0 points and the reason as `notes`; the
+   * `lf_approved_*` columns are NOT written (nobody approved it).
+   * Every decision appends an event to annual_folder_section_reviews.
    * Recalculates folder totals after each evaluation.
    * Transitions folder status to "under_evaluation" on first LF action,
    * "evaluated" when all sections reach a terminal state (VALIDATED/REJECTED).
@@ -53,6 +63,8 @@ export class EvaluationService {
       evaluatorUserId,
       'folder',
     );
+    const isRejection = dto.decision === EvaluateSectionDecision.REJECTED;
+    const reviewLevel = await this.resolveReviewLevel(evaluatorUserId);
 
     return this.prisma.$transaction(async (tx) => {
       // Fetch folder with template sections
@@ -123,11 +135,13 @@ export class EvaluationService {
       }
 
       // Validate earned_points does not exceed section max_points
-      if (dto.earned_points > section.max_points) {
+      // (a rejection carries no points: the section is worth 0).
+      const earnedPoints = dto.earned_points ?? 0;
+      if (!isRejection && earnedPoints > section.max_points) {
         throw new AppBadRequestException(
           ErrorCode.ANNUAL_FOLDER_EARNED_POINTS_EXCEED_MAX,
           {
-            earnedPoints: dto.earned_points,
+            earnedPoints,
             maxPoints: section.max_points,
           },
         );
@@ -151,7 +165,9 @@ export class EvaluationService {
         );
       }
 
-      // Guard: only SUBMITTED and PREAPPROVED_LF rows may be evaluated by LF
+      // Guard: SUBMITTED rows may be validated or rejected. A PREAPPROVED_LF row
+      // may be validated again before the union decides (the app offers
+      // "evaluate again"), but only the union rejects it.
       if (existingEval.status === annual_folder_section_status_enum.PENDING) {
         throw new AppBadRequestException(
           ErrorCode.ANNUAL_FOLDER_SECTION_PENDING,
@@ -159,10 +175,12 @@ export class EvaluationService {
         );
       }
 
-      if (
-        existingEval.status === annual_folder_section_status_enum.VALIDATED ||
-        existingEval.status === annual_folder_section_status_enum.REJECTED
-      ) {
+      const evaluable =
+        existingEval.status === annual_folder_section_status_enum.SUBMITTED ||
+        (!isRejection &&
+          existingEval.status ===
+            annual_folder_section_status_enum.PREAPPROVED_LF);
+      if (!evaluable) {
         throw new AppBadRequestException(
           ErrorCode.ANNUAL_FOLDER_SECTION_TERMINAL,
           {
@@ -174,22 +192,33 @@ export class EvaluationService {
 
       // Compute new status based on union confirmation requirement
       const requiresUnion = folder.requires_union_confirmation;
-      const newEvalStatus = requiresUnion
-        ? annual_folder_section_status_enum.PREAPPROVED_LF
-        : annual_folder_section_status_enum.VALIDATED;
+      const newEvalStatus = isRejection
+        ? annual_folder_section_status_enum.REJECTED
+        : requiresUnion
+          ? annual_folder_section_status_enum.PREAPPROVED_LF
+          : annual_folder_section_status_enum.VALIDATED;
 
       // Build write payload; mirror union columns when shortcut path applies
       const now = new Date();
-      const updateData: Record<string, unknown> = {
-        earned_points: dto.earned_points,
-        max_points: section.max_points,
-        notes: dto.notes ?? null,
-        lf_approved_by: evaluatorUserId,
-        lf_approved_at: now,
-        status: newEvalStatus,
-      };
+      const rejectionReason = isRejection ? (dto.reason ?? '').trim() : null;
+      const updateData: Record<string, unknown> = isRejection
+        ? {
+            earned_points: 0,
+            max_points: section.max_points,
+            // The app of the club shows `notes` as the reason of a rejection.
+            notes: rejectionReason,
+            status: newEvalStatus,
+          }
+        : {
+            earned_points: earnedPoints,
+            max_points: section.max_points,
+            notes: dto.notes ?? null,
+            lf_approved_by: evaluatorUserId,
+            lf_approved_at: now,
+            status: newEvalStatus,
+          };
 
-      if (!requiresUnion) {
+      if (!isRejection && !requiresUnion) {
         // ADR-3 shortcut path: mirror union approval with the LF actor
         updateData.union_approved_by = evaluatorUserId;
         updateData.union_approved_at = now;
@@ -217,40 +246,29 @@ export class EvaluationService {
         },
       });
 
+      await recordSectionReview(tx, {
+        folderId,
+        sectionId,
+        event: isRejection ? 'rejected' : 'validated',
+        level: reviewLevel,
+        actorUserId: evaluatorUserId,
+        earnedPoints: isRejection ? 0 : earnedPoints,
+        reason: rejectionReason,
+      });
+
       // Recalculate folder totals
       await this.recalcFolderTotals(folderId, tx);
 
-      // Determine new folder status.
-      // Only terminal-decision rows (VALIDATED or REJECTED) count as "evaluated".
-      // PENDING / SUBMITTED / PREAPPROVED_LF rows are not yet decided and must NOT
-      // count — otherwise folders created with eager PENDING rows (T-B2-1) would
-      // auto-advance to `evaluated` immediately after the first real evaluation.
-      const decidedEvaluations =
-        await tx.annual_folder_section_evaluations.findMany({
-          where: {
-            annual_folder_id: folderId,
-            status: {
-              in: [
-                annual_folder_section_status_enum.VALIDATED,
-                annual_folder_section_status_enum.REJECTED,
-              ],
-            },
-          },
+      // Determine new folder status. A rejection sends the folder back to
+      // `open` so the club can fix and resubmit the section; the folder is
+      // `evaluated` only when every template section is VALIDATED.
+      const { newFolderStatus, evaluatedAt, clearEvaluatedAt } =
+        await this.resolveFolderStatusAfterDecision(tx, {
+          folderId,
+          currentStatus: folder.status,
+          totalSections: folder.folder_template.sections.length,
+          rejected: isRejection,
         });
-      const totalSections = folder.folder_template.sections.length;
-      const evaluatedSections = decidedEvaluations.length;
-
-      let newFolderStatus = folder.status;
-      let evaluatedAt: Date | undefined;
-
-      if (folder.status === 'submitted') {
-        newFolderStatus = 'under_evaluation';
-      }
-
-      if (evaluatedSections >= totalSections && totalSections > 0) {
-        newFolderStatus = 'evaluated';
-        evaluatedAt = new Date();
-      }
 
       const hierarchyContextId =
         newFolderStatus === 'evaluated'
@@ -269,6 +287,7 @@ export class EvaluationService {
         data: {
           status: newFolderStatus,
           ...(evaluatedAt !== undefined && { evaluated_at: evaluatedAt }),
+          ...(clearEvaluatedAt && { evaluated_at: null }),
           ...(hierarchyContextId !== undefined && {
             hierarchy_context_id: hierarchyContextId,
           }),
@@ -288,6 +307,68 @@ export class EvaluationService {
         folder_summary: updatedFolder,
       };
     });
+  }
+
+  /**
+   * Folder status after a section decision.
+   *   - Rejection: back to `open` (the club resubmits from the app) and
+   *     `evaluated_at` is cleared; a `closed` folder is left alone.
+   *   - Approval: `submitted` moves to `under_evaluation`; the folder becomes
+   *     `evaluated` only when every template section is VALIDATED (a REJECTED
+   *     row does not count, PENDING/SUBMITTED/PREAPPROVED_LF neither).
+   */
+  private async resolveFolderStatusAfterDecision(
+    tx: Parameters<Parameters<PrismaService['$transaction']>[0]>[0],
+    params: {
+      folderId: string;
+      currentStatus: string;
+      totalSections: number;
+      rejected: boolean;
+    },
+  ): Promise<{
+    newFolderStatus: string;
+    evaluatedAt: Date | undefined;
+    clearEvaluatedAt: boolean;
+  }> {
+    const { folderId, currentStatus, totalSections, rejected } = params;
+
+    if (currentStatus === 'closed') {
+      return {
+        newFolderStatus: currentStatus,
+        evaluatedAt: undefined,
+        clearEvaluatedAt: false,
+      };
+    }
+
+    if (rejected) {
+      return {
+        newFolderStatus: 'open',
+        evaluatedAt: undefined,
+        clearEvaluatedAt: true,
+      };
+    }
+
+    let newFolderStatus = currentStatus;
+    if (currentStatus === 'submitted') {
+      newFolderStatus = 'under_evaluation';
+    }
+
+    const validatedCount = await tx.annual_folder_section_evaluations.count({
+      where: {
+        annual_folder_id: folderId,
+        status: annual_folder_section_status_enum.VALIDATED,
+      },
+    });
+
+    if (totalSections > 0 && validatedCount >= totalSections) {
+      return {
+        newFolderStatus: 'evaluated',
+        evaluatedAt: new Date(),
+        clearEvaluatedAt: false,
+      };
+    }
+
+    return { newFolderStatus, evaluatedAt: undefined, clearEvaluatedAt: false };
   }
 
   // ========================================
@@ -464,34 +545,33 @@ export class EvaluationService {
         },
       });
 
-      // Recalculate folder totals. Only VALIDATED rows contribute points;
-      // REJECTED rows are terminal for workflow but contribute 0 to score.
+      const rejectedByUnion =
+        dto.decision === union_evaluation_decision_enum.REJECTED_OVERRIDE;
+      await recordSectionReview(tx, {
+        folderId,
+        sectionId,
+        event: rejectedByUnion ? 'rejected' : 'confirmed',
+        level: 'union',
+        actorUserId,
+        earnedPoints: rejectedByUnion ? 0 : existingEval.earned_points,
+        reason: rejectedByUnion
+          ? (dto.notes ?? existingEval.notes ?? null)
+          : null,
+      });
+
+      // Recalculate folder totals. VALIDATED and PREAPPROVED_LF rows count
+      // (the points count from the moment the field validates); a union
+      // rejection zeroes the row, so the total drops.
       await this.recalcFolderTotals(folderId, tx);
 
       // Determine new folder status (mirror evaluateSection logic)
-      const decidedEvaluations =
-        await tx.annual_folder_section_evaluations.findMany({
-          where: {
-            annual_folder_id: folderId,
-            status: {
-              in: [
-                annual_folder_section_status_enum.VALIDATED,
-                annual_folder_section_status_enum.REJECTED,
-              ],
-            },
-          },
+      const { newFolderStatus, evaluatedAt, clearEvaluatedAt } =
+        await this.resolveFolderStatusAfterDecision(tx, {
+          folderId,
+          currentStatus: folder.status,
+          totalSections: folder.folder_template.sections.length,
+          rejected: rejectedByUnion,
         });
-
-      const totalSections = folder.folder_template.sections.length;
-      const evaluatedSections = decidedEvaluations.length;
-
-      let newFolderStatus = folder.status;
-      let evaluatedAt: Date | undefined;
-
-      if (evaluatedSections >= totalSections && totalSections > 0) {
-        newFolderStatus = 'evaluated';
-        evaluatedAt = new Date();
-      }
 
       const hierarchyContextId =
         newFolderStatus === 'evaluated'
@@ -509,6 +589,7 @@ export class EvaluationService {
         data: {
           status: newFolderStatus,
           ...(evaluatedAt !== undefined && { evaluated_at: evaluatedAt }),
+          ...(clearEvaluatedAt && { evaluated_at: null }),
           ...(hierarchyContextId !== undefined && {
             hierarchy_context_id: hierarchyContextId,
           }),
@@ -548,6 +629,7 @@ export class EvaluationService {
       actorUserId,
       'folder',
     );
+    const reviewLevel = await this.resolveReviewLevel(actorUserId);
 
     return this.prisma.$transaction(async (tx) => {
       // Validate folder exists
@@ -627,6 +709,14 @@ export class EvaluationService {
           earned_points: 0,
           notes: null,
         },
+      });
+
+      await recordSectionReview(tx, {
+        folderId,
+        sectionId,
+        event: 'reopened',
+        level: reviewLevel,
+        actorUserId,
       });
 
       // Recalculate folder totals (section no longer contributes earned points)
@@ -811,58 +901,34 @@ export class EvaluationService {
     folderId: string,
     tx: Parameters<Parameters<PrismaService['$transaction']>[0]>[0],
   ) {
-    // Only sum earned_points from VALIDATED rows.
-    // REJECTED rows are terminal for workflow, but they must not inflate score.
-    // Rows in PENDING / SUBMITTED / PREAPPROVED_LF have no confirmed score yet
-    // and must not inflate the earned total once T-B2-1 creates eager PENDING rows.
-    const evaluations = await tx.annual_folder_section_evaluations.findMany({
-      where: {
-        annual_folder_id: folderId,
-        status: annual_folder_section_status_enum.VALIDATED,
-      },
-      select: { earned_points: true },
-    });
-
-    // Get all sections for the folder's template to compute total max_points
-    const folder = await tx.annual_folders.findUnique({
-      where: { annual_folder_id: folderId },
-      select: { folder_template_id: true },
-    });
-
-    if (!folder) {
-      throw new AppNotFoundException(ErrorCode.ANNUAL_FOLDER_NOT_FOUND, {
-        id: folderId,
-      });
-    }
-
-    const sections = await tx.folder_template_sections.findMany({
-      where: { folder_template_id: folder.folder_template_id },
-      select: { max_points: true },
-    });
-
-    const total_earned_points = evaluations.reduce(
-      (sum, e) => sum + e.earned_points,
-      0,
-    );
-    const total_max_points = sections.reduce((sum, s) => sum + s.max_points, 0);
-    const progress_percentage =
-      total_max_points > 0 ? (total_earned_points / total_max_points) * 100 : 0;
-
-    await tx.annual_folders.update({
-      where: { annual_folder_id: folderId },
-      data: {
-        total_earned_points,
-        total_max_points,
-        progress_percentage,
-      },
-    });
-
-    return { total_earned_points, total_max_points, progress_percentage };
+    return recalcAnnualFolderTotals(tx, folderId);
   }
 
   // ========================================
   // PRIVATE HELPERS
   // ========================================
+
+  /**
+   * Level recorded in the history for a reviewer: `union` when the actor holds
+   * a union role, `local_field` otherwise (field roles and platform admins).
+   */
+  private async resolveReviewLevel(
+    actorUserId: string,
+  ): Promise<SectionReviewLevel> {
+    const actorRoles = await this.prisma.users_roles.findMany({
+      where: { user_id: actorUserId, active: true },
+      include: { roles: { select: { role_name: true } } },
+    });
+    const names = new Set(actorRoles.map((ur) => ur.roles.role_name));
+    const isUnion =
+      (names.has(GlobalRole.DIRECTOR_UNION) ||
+        names.has(GlobalRole.ASSISTANT_UNION)) &&
+      !names.has(GlobalRole.DIRECTOR_LF) &&
+      !names.has(GlobalRole.ASSISTANT_LF) &&
+      !names.has(GlobalRole.ADMIN) &&
+      !names.has(GlobalRole.SUPER_ADMIN);
+    return isUnion ? 'union' : 'local_field';
+  }
 
   private async resolveSnapshotContextIdForFolder(input: {
     clubId: number | null;

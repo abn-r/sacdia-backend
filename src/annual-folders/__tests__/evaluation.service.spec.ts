@@ -22,9 +22,13 @@ describe('EvaluationService', () => {
       findMany: jest.fn(),
       findUnique: jest.fn(),
       delete: jest.fn(),
+      count: jest.fn().mockResolvedValue(0),
     },
     folder_template_sections: {
       findMany: jest.fn(),
+    },
+    annual_folder_section_reviews: {
+      create: jest.fn().mockResolvedValue({}),
     },
   });
 
@@ -71,6 +75,7 @@ describe('EvaluationService', () => {
     jest.clearAllMocks();
 
     txMock = createTxMock();
+    mockPrismaService.users_roles.findMany.mockResolvedValue([]);
     mockHierarchyService.snapshotForClub.mockResolvedValue({
       hierarchy_context_id: 'ctx-eval-1',
     });
@@ -378,6 +383,24 @@ describe('EvaluationService', () => {
       });
     });
 
+    it('should let the field validate a PREAPPROVED_LF row again before the union decides', async () => {
+      setupHappyPathMocks({ requires_union_confirmation: true });
+      txMock.annual_folder_section_evaluations.findUnique.mockResolvedValue({
+        ...existingEvalRow,
+        status: 'PREAPPROVED_LF',
+      });
+
+      await service.evaluateSection(folderId, sectionId, dto, evaluatorId);
+
+      expect(
+        txMock.annual_folder_section_evaluations.update,
+      ).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({ status: 'PREAPPROVED_LF' }),
+        }),
+      );
+    });
+
     it('should set status=PREAPPROVED_LF when requires_union_confirmation=true', async () => {
       setupHappyPathMocks({ requires_union_confirmation: true });
 
@@ -533,7 +556,8 @@ describe('EvaluationService', () => {
 
       txMock.annual_folder_section_evaluations.findMany
         .mockResolvedValueOnce([{ earned_points: 80 }, { earned_points: 40 }]) // recalcFolderTotals
-        .mockResolvedValueOnce(allDecidedEvaluations); // decidedEvaluations — 2 of 2 terminal
+        .mockResolvedValueOnce(allDecidedEvaluations);
+      txMock.annual_folder_section_evaluations.count.mockResolvedValue(2); // VALIDATED rows: 2 of 2
 
       txMock.folder_template_sections.findMany.mockResolvedValue([
         { max_points: 100 },
@@ -589,6 +613,7 @@ describe('EvaluationService', () => {
       txMock.annual_folder_section_evaluations.findMany
         .mockResolvedValueOnce([{ earned_points: 80 }, { earned_points: 40 }])
         .mockResolvedValueOnce(allDecidedEvaluations);
+      txMock.annual_folder_section_evaluations.count.mockResolvedValue(2);
       txMock.folder_template_sections.findMany.mockResolvedValue([
         { max_points: 100 },
         { max_points: 50 },
@@ -1019,6 +1044,7 @@ describe('EvaluationService', () => {
           { evaluation_id: 'e1', status: 'VALIDATED' },
           { evaluation_id: 'e2', status: 'VALIDATED' },
         ]);
+      txMock.annual_folder_section_evaluations.count.mockResolvedValue(2);
 
       txMock.folder_template_sections.findMany.mockResolvedValue([
         { max_points: 100 },
@@ -1479,7 +1505,20 @@ describe('EvaluationService', () => {
         expect.objectContaining({
           where: {
             annual_folder_id: folderId,
-            status: annual_folder_section_status_enum.VALIDATED,
+            OR: [
+              {
+                status: {
+                  in: [
+                    annual_folder_section_status_enum.VALIDATED,
+                    annual_folder_section_status_enum.PREAPPROVED_LF,
+                  ],
+                },
+              },
+              {
+                status: annual_folder_section_status_enum.CLOSED_YEAR,
+                lf_approved_at: { not: null },
+              },
+            ],
           },
         }),
       );
@@ -1667,6 +1706,432 @@ describe('EvaluationService', () => {
       const result = await service.getFolderEvaluations(folderId);
 
       expect(result[0].evaluator).toBeNull();
+    });
+  });
+
+  // ================================================================
+  // Carpetas de evidencias V1: field rejection, history, points rule
+  // ================================================================
+
+  describe('evidence folders V1', () => {
+    const folderId = 'folder-uuid-1';
+    const sectionId = 'section-uuid-1';
+    const actorId = 'user-uuid-eval';
+
+    const folder = (requiresUnion: boolean) => ({
+      annual_folder_id: folderId,
+      status: 'under_evaluation',
+      hierarchy_context_id: null,
+      requires_union_confirmation: requiresUnion,
+      club_enrollment: { club_section: { clubs: { club_id: 10 } } },
+      folder_template: {
+        sections: [
+          { section_id: sectionId, name: 'Actividades', max_points: 100 },
+          { section_id: 'section-uuid-2', name: 'Finanzas', max_points: 50 },
+        ],
+      },
+    });
+
+    const wire = (evalStatus: string, requiresUnion = true) => {
+      txMock.annual_folders.findUnique
+        .mockResolvedValueOnce(folder(requiresUnion))
+        .mockResolvedValueOnce({ folder_template_id: 'tmpl-1' });
+      txMock.annual_folder_section_evaluations.findUnique.mockResolvedValue({
+        evaluation_id: 'eval-1',
+        section_id: sectionId,
+        annual_folder_id: folderId,
+        status: evalStatus,
+        earned_points: 0,
+        notes: null,
+      });
+      txMock.annual_folder_section_evaluations.update.mockResolvedValue({
+        evaluation_id: 'eval-1',
+        section_id: sectionId,
+        earned_points: 0,
+        max_points: 100,
+        notes: null,
+        status: 'REJECTED',
+        section: { section_id: sectionId, name: 'Actividades' },
+        lf_approver: null,
+      });
+      txMock.annual_folder_section_evaluations.findMany
+        .mockResolvedValueOnce([]) // recalc
+        .mockResolvedValueOnce([]); // decided
+      txMock.folder_template_sections.findMany.mockResolvedValue([
+        { max_points: 100 },
+        { max_points: 50 },
+      ]);
+      txMock.annual_folders.update.mockResolvedValue({
+        annual_folder_id: folderId,
+        status: 'under_evaluation',
+      });
+    };
+
+    it('the field rejects a SUBMITTED section: REJECTED, 0 points, notes = reason, no lf_approved_*', async () => {
+      wire('SUBMITTED');
+
+      await service.evaluateSection(
+        folderId,
+        sectionId,
+        { decision: 'REJECTED', reason: 'Falta la foto del acta' } as any,
+        actorId,
+      );
+
+      const data =
+        txMock.annual_folder_section_evaluations.update.mock.calls[0][0].data;
+      expect(data).toMatchObject({
+        status: 'REJECTED',
+        earned_points: 0,
+        notes: 'Falta la foto del acta',
+      });
+      expect(data).not.toHaveProperty('lf_approved_by');
+      expect(data).not.toHaveProperty('lf_approved_at');
+      expect(data).not.toHaveProperty('union_approved_by');
+      expect(txMock.annual_folder_section_reviews.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          annual_folder_id: folderId,
+          section_id: sectionId,
+          event: 'rejected',
+          level: 'local_field',
+          actor_user_id: actorId,
+          earned_points: 0,
+          reason: 'Falta la foto del acta',
+        }),
+      });
+    });
+
+    it('a field rejection does not need earned_points and ignores max_points', async () => {
+      wire('SUBMITTED');
+
+      await expect(
+        service.evaluateSection(
+          folderId,
+          sectionId,
+          { decision: 'REJECTED', reason: 'Motivo suficiente' } as any,
+          actorId,
+        ),
+      ).resolves.toBeDefined();
+    });
+
+    it('a field rejection is only valid from SUBMITTED (PREAPPROVED_LF is refused)', async () => {
+      wire('PREAPPROVED_LF');
+
+      await expect(
+        service.evaluateSection(
+          folderId,
+          sectionId,
+          { decision: 'REJECTED', reason: 'Motivo suficiente' } as any,
+          actorId,
+        ),
+      ).rejects.toMatchObject({
+        code: ErrorCode.ANNUAL_FOLDER_SECTION_TERMINAL,
+      });
+      expect(
+        txMock.annual_folder_section_reviews.create,
+      ).not.toHaveBeenCalled();
+    });
+
+    it('a field rejection sends the folder back to open and clears evaluated_at (never evaluated)', async () => {
+      wire('SUBMITTED');
+      // Even if every other section were VALIDATED, a rejection must not evaluate.
+      txMock.annual_folder_section_evaluations.count.mockResolvedValue(1);
+
+      await service.evaluateSection(
+        folderId,
+        sectionId,
+        { decision: 'REJECTED', reason: 'Falta la foto del acta' } as any,
+        actorId,
+      );
+
+      const data = txMock.annual_folders.update.mock.calls.at(-1)?.[0].data;
+      expect(data).toMatchObject({ status: 'open', evaluated_at: null });
+      expect(mockHierarchyService.snapshotForClub).not.toHaveBeenCalled();
+    });
+
+    it('a folder with one REJECTED and the rest VALIDATED is not evaluated', async () => {
+      wire('SUBMITTED', false);
+      // Only 1 of 2 sections VALIDATED (the other is REJECTED).
+      txMock.annual_folder_section_evaluations.count.mockResolvedValue(1);
+      txMock.annual_folder_section_evaluations.update.mockResolvedValue({
+        evaluation_id: 'eval-1',
+        section_id: sectionId,
+        status: 'VALIDATED',
+        section: { section_id: sectionId, name: 'Actividades' },
+        lf_approver: null,
+      });
+
+      await service.evaluateSection(
+        folderId,
+        sectionId,
+        { earned_points: 50 },
+        actorId,
+      );
+
+      const data = txMock.annual_folders.update.mock.calls.at(-1)?.[0].data;
+      expect(data.status).toBe('under_evaluation');
+      expect(data).not.toHaveProperty('evaluated_at');
+    });
+
+    it('validating writes a validated/local_field event with the points', async () => {
+      wire('SUBMITTED');
+      txMock.annual_folder_section_evaluations.update.mockResolvedValue({
+        evaluation_id: 'eval-1',
+        section_id: sectionId,
+        earned_points: 80,
+        max_points: 100,
+        status: 'PREAPPROVED_LF',
+        section: { section_id: sectionId, name: 'Actividades' },
+        lf_approver: null,
+      });
+
+      await service.evaluateSection(
+        folderId,
+        sectionId,
+        { earned_points: 80, notes: 'ok' },
+        actorId,
+      );
+
+      expect(txMock.annual_folder_section_reviews.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          event: 'validated',
+          level: 'local_field',
+          earned_points: 80,
+          reason: null,
+        }),
+      });
+    });
+
+    it('a union actor who validates is recorded at the union level', async () => {
+      mockPrismaService.users_roles.findMany.mockResolvedValue([
+        { roles: { role_name: 'director-union' } },
+      ]);
+      wire('SUBMITTED');
+
+      await service.evaluateSection(
+        folderId,
+        sectionId,
+        { earned_points: 10 },
+        actorId,
+      );
+
+      expect(txMock.annual_folder_section_reviews.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({ event: 'validated', level: 'union' }),
+      });
+    });
+
+    it('confirming writes confirmed/union; rejecting writes rejected/union with the reason', async () => {
+      mockPrismaService.users_roles.findMany.mockResolvedValue([
+        { roles: { role_name: 'director-union' } },
+      ]);
+      const preapproved = {
+        evaluation_id: 'eval-1',
+        section_id: sectionId,
+        status: 'PREAPPROVED_LF',
+        earned_points: 70,
+        notes: 'nota del campo',
+        lf_approved_by: 'lf-user',
+        lf_approved_at: new Date(),
+      };
+      const wireUnion = () => {
+        txMock.annual_folders.findUnique
+          .mockResolvedValueOnce(folder(true))
+          .mockResolvedValueOnce({ folder_template_id: 'tmpl-1' });
+        txMock.annual_folder_section_evaluations.findUnique.mockResolvedValue(
+          preapproved,
+        );
+        txMock.annual_folder_section_evaluations.update.mockResolvedValue({
+          ...preapproved,
+          max_points: 100,
+          section: { section_id: sectionId, name: 'Actividades' },
+          lf_approver: null,
+        });
+        txMock.annual_folder_section_evaluations.findMany
+          .mockResolvedValueOnce([])
+          .mockResolvedValueOnce([]);
+        txMock.folder_template_sections.findMany.mockResolvedValue([
+          { max_points: 100 },
+        ]);
+        txMock.annual_folders.update.mockResolvedValue({});
+      };
+
+      wireUnion();
+      await service.confirmUnion(
+        folderId,
+        sectionId,
+        { decision: 'APPROVED' } as any,
+        'union-user',
+      );
+      expect(
+        txMock.annual_folder_section_reviews.create,
+      ).toHaveBeenLastCalledWith({
+        data: expect.objectContaining({
+          event: 'confirmed',
+          level: 'union',
+          earned_points: 70,
+          reason: null,
+        }),
+      });
+
+      wireUnion();
+      await service.confirmUnion(
+        folderId,
+        sectionId,
+        {
+          decision: 'REJECTED_OVERRIDE',
+          notes: 'No cumple el requisito',
+        } as any,
+        'union-user',
+      );
+      expect(
+        txMock.annual_folder_section_reviews.create,
+      ).toHaveBeenLastCalledWith({
+        data: expect.objectContaining({
+          event: 'rejected',
+          level: 'union',
+          earned_points: 0,
+          reason: 'No cumple el requisito',
+        }),
+      });
+    });
+
+    describe('confirmUnion folder status', () => {
+      const wireUnion = (folderStatus: string) => {
+        mockPrismaService.users_roles.findMany.mockResolvedValue([
+          { roles: { role_name: 'director-union' } },
+        ]);
+        txMock.annual_folders.findUnique
+          .mockResolvedValueOnce({ ...folder(true), status: folderStatus })
+          .mockResolvedValueOnce({ folder_template_id: 'tmpl-1' });
+        txMock.annual_folder_section_evaluations.findUnique.mockResolvedValue({
+          evaluation_id: 'eval-1',
+          section_id: sectionId,
+          status: 'PREAPPROVED_LF',
+          earned_points: 70,
+          notes: null,
+          lf_approved_by: 'lf-user',
+          lf_approved_at: new Date(),
+        });
+        txMock.annual_folder_section_evaluations.update.mockResolvedValue({
+          evaluation_id: 'eval-1',
+          section_id: sectionId,
+          max_points: 100,
+          section: { section_id: sectionId, name: 'Actividades' },
+          lf_approver: null,
+        });
+        txMock.annual_folder_section_evaluations.findMany.mockResolvedValue([]);
+        txMock.folder_template_sections.findMany.mockResolvedValue([
+          { max_points: 100 },
+        ]);
+        txMock.annual_folders.update.mockResolvedValue({});
+      };
+
+      it('a union rejection sends the folder back to open and clears evaluated_at', async () => {
+        wireUnion('under_evaluation');
+        txMock.annual_folder_section_evaluations.count.mockResolvedValue(1);
+
+        await service.confirmUnion(
+          folderId,
+          sectionId,
+          { decision: 'REJECTED_OVERRIDE', notes: 'No cumple' } as any,
+          'union-user',
+        );
+
+        const data = txMock.annual_folders.update.mock.calls.at(-1)?.[0].data;
+        expect(data).toMatchObject({ status: 'open', evaluated_at: null });
+        expect(mockHierarchyService.snapshotForClub).not.toHaveBeenCalled();
+      });
+
+      it('a union rejection leaves a closed folder untouched', async () => {
+        wireUnion('closed');
+
+        await service.confirmUnion(
+          folderId,
+          sectionId,
+          { decision: 'REJECTED_OVERRIDE', notes: 'No cumple' } as any,
+          'union-user',
+        );
+
+        const data = txMock.annual_folders.update.mock.calls.at(-1)?.[0].data;
+        expect(data.status).toBe('closed');
+        expect(data).not.toHaveProperty('evaluated_at');
+      });
+
+      it('a union confirmation does not evaluate the folder while a section is REJECTED', async () => {
+        wireUnion('open');
+        // 1 VALIDATED of 2 template sections: the other one is REJECTED.
+        txMock.annual_folder_section_evaluations.count.mockResolvedValue(1);
+
+        await service.confirmUnion(
+          folderId,
+          sectionId,
+          { decision: 'APPROVED' } as any,
+          'union-user',
+        );
+
+        const data = txMock.annual_folders.update.mock.calls.at(-1)?.[0].data;
+        expect(data.status).toBe('open');
+        expect(data).not.toHaveProperty('evaluated_at');
+      });
+    });
+
+    it('reopening writes a reopened event', async () => {
+      txMock.annual_folders.findUnique
+        .mockResolvedValueOnce({
+          annual_folder_id: folderId,
+          status: 'under_evaluation',
+          hierarchy_context_id: null,
+        })
+        .mockResolvedValueOnce({ folder_template_id: 'tmpl-1' });
+      txMock.annual_folder_section_evaluations.findUnique.mockResolvedValue({
+        status: 'VALIDATED',
+      });
+      txMock.annual_folder_section_evaluations.update.mockResolvedValue({});
+      txMock.annual_folder_section_evaluations.findMany.mockResolvedValue([]);
+      txMock.folder_template_sections.findMany.mockResolvedValue([
+        { max_points: 100 },
+      ]);
+      txMock.annual_folders.update.mockResolvedValue({});
+
+      await service.reopenSection(folderId, sectionId, actorId);
+
+      expect(txMock.annual_folder_section_reviews.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          event: 'reopened',
+          level: 'local_field',
+          actor_user_id: actorId,
+        }),
+      });
+    });
+
+    it('the total counts PREAPPROVED_LF, VALIDATED and CLOSED_YEAR with lf_approved_at (and nothing else)', async () => {
+      txMock.annual_folder_section_evaluations.findMany.mockResolvedValue([
+        { earned_points: 80 },
+        { earned_points: 40 },
+      ]);
+      txMock.annual_folders.findUnique.mockResolvedValue({
+        folder_template_id: 'tmpl-1',
+      });
+      txMock.folder_template_sections.findMany.mockResolvedValue([
+        { max_points: 100 },
+        { max_points: 100 },
+      ]);
+      txMock.annual_folders.update.mockResolvedValue({});
+
+      const result = await service.recalcFolderTotals(folderId, txMock as any);
+
+      const where =
+        txMock.annual_folder_section_evaluations.findMany.mock.calls[0][0]
+          .where;
+      expect(where.OR[0].status.in).toEqual(
+        expect.arrayContaining(['VALIDATED', 'PREAPPROVED_LF']),
+      );
+      expect(where.OR[0].status.in).not.toContain('REJECTED');
+      expect(where.OR[1]).toEqual({
+        status: 'CLOSED_YEAR',
+        lf_approved_at: { not: null },
+      });
+      expect(result.total_earned_points).toBe(120);
+      expect(result.progress_percentage).toBe(60);
     });
   });
 });

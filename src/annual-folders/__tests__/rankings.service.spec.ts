@@ -255,6 +255,54 @@ describe('RankingsService', () => {
   });
 
   // ================================================================
+  // getBreakdown: folder points follow the same rule as recalcFolderTotals
+  // ================================================================
+  describe('getBreakdown (folder detail SQL)', () => {
+    it('sums VALIDATED, PREAPPROVED_LF and CLOSED_YEAR rows the field validated', async () => {
+      const prisma = mockPrismaService as any;
+      prisma.club_enrollments.findUniqueOrThrow = jest.fn().mockResolvedValue({
+        club_section: {
+          club_section_id: 20,
+          club_type_id: 2,
+          clubs: { club_id: 10 },
+        },
+      });
+      prisma.club_annual_rankings.findFirst = jest.fn().mockResolvedValue(null);
+      prisma.ecclesiastical_years.findUnique.mockResolvedValue({
+        start_date: new Date('2026-01-01'),
+        end_date: new Date('2026-12-31'),
+      });
+      prisma.$queryRaw = jest.fn().mockResolvedValue([]);
+      prisma.$queryRaw.mockResolvedValueOnce([
+        { earned: 310n, max: 500n, sections: 6n },
+      ]);
+      (service as any).financeScore.getMonthsStatus = jest
+        .fn()
+        .mockResolvedValue({ monthsWithMovements: [], missedMonths: [] });
+      evidenceScore.counts = jest
+        .fn()
+        .mockResolvedValue({ validated: 0, rejected: 0, pending: 0 });
+
+      const result = await service.getBreakdown('enroll-1', 2026);
+
+      expect(result.components.folder).toMatchObject({
+        earned_points: 310,
+        max_points: 500,
+        sections_evaluated: 6,
+      });
+      const [strings] = prisma.$queryRaw.mock.calls[0] as [
+        TemplateStringsArray,
+      ];
+      const sql = strings.join('?').replace(/\s+/g, ' ');
+      expect(sql).toContain("'VALIDATED'::annual_folder_section_status_enum");
+      expect(sql).toContain(
+        "'PREAPPROVED_LF'::annual_folder_section_status_enum",
+      );
+      expect(sql).toMatch(/CLOSED_YEAR.*e\.lf_approved_at IS NOT NULL/);
+    });
+  });
+
+  // ================================================================
   // recalculateRankings
   // ================================================================
 

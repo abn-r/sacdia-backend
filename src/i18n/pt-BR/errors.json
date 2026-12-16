@@ -29,6 +29,8 @@
   "ANNUAL_FOLDER_STATUS_INVALID_FOR_MUTATION": "Não é possível modificar a evidência em uma pasta com status \"{status}\". A pasta deve estar com status \"open\"",
   "ANNUAL_FOLDER_SECTION_NO_EVIDENCE": "Não é possível enviar a seção \"{sectionName}\": pelo menos um arquivo de evidência deve ser enviado primeiro",
   "ANNUAL_FOLDER_STATUS_CONFLICT": "A pasta não está no estado esperado. Uma atualização concorrente pode ter alterado o estado",
+  "ANNUAL_FOLDER_NOT_CLOSABLE": "A pasta ainda não pode ser encerrada. Não deve ter itens por avaliar nem aguardando a união, e todos os itens obrigatórios devem estar avaliados ou o prazo de encerramento deve ter passado",
+  "ANNUAL_FOLDER_QUEUE_SITUATION_INVALID": "Situação inválida \"{situation}\". Valores permitidos: por_evaluar, en_union, con_el_club, lista_para_cerrar, cerrada",
   "ANNUAL_FOLDER_CLUB_NO_PARENT": "A seção do clube para a inscrição {enrollmentId} não tem clube pai — não é possível resolver o proprietário do modelo",
   "ANNUAL_FOLDER_CLUB_NO_LOCAL_FIELD": "O clube {clubId} não tem campo local — não é possível resolver o proprietário do modelo",
   "ANNUAL_FOLDER_CAMPOREE_CLUB_TYPE_INVALID": "Tipo de clube {clubTypeId} não suportado para vinculação de acampamento",

@@ -31,6 +31,8 @@
   "ANNUAL_FOLDER_STATUS_INVALID_FOR_MUTATION": "Cannot modify evidence in a folder with status \"{status}\". Folder must be \"open\"",
   "ANNUAL_FOLDER_SECTION_NO_EVIDENCE": "Cannot submit section \"{sectionName}\": at least one evidence file must be uploaded first",
   "ANNUAL_FOLDER_STATUS_CONFLICT": "Folder is not in the expected state. A concurrent update may have already changed its status",
+  "ANNUAL_FOLDER_NOT_CLOSABLE": "The folder cannot be closed yet. It must have no pending or union-awaiting items, and every required item must be evaluated or the closing date must have passed",
+  "ANNUAL_FOLDER_QUEUE_SITUATION_INVALID": "Invalid situation \"{situation}\". Allowed values: por_evaluar, en_union, con_el_club, lista_para_cerrar, cerrada",
   "ANNUAL_FOLDER_CLUB_NO_PARENT": "Club section for enrollment {enrollmentId} has no parent club — cannot resolve template owner",
   "ANNUAL_FOLDER_CLUB_NO_LOCAL_FIELD": "Club {clubId} has no local field — cannot resolve template owner",
   "ANNUAL_FOLDER_CAMPOREE_CLUB_TYPE_INVALID": "Unsupported club type {clubTypeId} for camporee linkage",

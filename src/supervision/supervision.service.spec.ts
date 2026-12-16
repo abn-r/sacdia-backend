@@ -19,6 +19,13 @@ describe('SupervisionService.getPendingCounts', () => {
 
   const actAs = (roleName: string | null, ids = {}) => {
     const resolved = buildResolvedProfile(roleName, ids);
+    // Division holds annual_folders:read only; the other territorial roles
+    // evaluate (role-permissions seed).
+    resolved.authorization.effective.permissions =
+      roleName === GlobalRole.DIRECTOR_DIA ||
+      roleName === GlobalRole.ASSISTANT_DIA
+        ? ['annual_folders:read']
+        : ['annual_folders:evaluate'];
     authorizationContext.resolveUserAuthorization.mockResolvedValue(resolved);
     return resolved;
   };
@@ -58,14 +65,14 @@ describe('SupervisionService.getPendingCounts', () => {
     );
   });
 
-  it('leaves the camporee count null for a Division supervisor (capability false)', async () => {
+  it('leaves the camporee and folder counts null for a Division supervisor (capabilities false: it only reads folders)', async () => {
     actAs(GlobalRole.ASSISTANT_DIA, { division: 7 });
 
     await expect(service.getPendingCounts('dia-1')).resolves.toEqual({
       territory_level: 'division',
       counts: {
         club_enrollments: 3,
-        annual_folders: 4,
+        annual_folders: null,
         union_camporee_registrations: null,
         transfers: 5,
         role_assignments: 6,

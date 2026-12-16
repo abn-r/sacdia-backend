@@ -1482,6 +1482,7 @@ WHERE r.role_name = 'assistant-lf'
     'annual_folder_templates:update',
     'annual_folder_templates:delete',
     'annual_folders:evaluate',
+    'annual_folders:read',
     'award_categories:create',
     'award_categories:read',
     'award_categories:update',
@@ -1869,6 +1870,21 @@ WHERE rp.role_id = r.role_id
   AND r.role_name IN ('director-union', 'assistant-union', 'director-dia', 'assistant-dia')
   AND r.role_category = 'GLOBAL'
   AND p.permission_name IN ('activities:create', 'activities:update', 'activities:delete');
+
+-- ============================
+-- Division only reads annual evidence folders (decision 2026-12-15)
+-- ============================
+-- director-dia / assistant-dia copy every assistant-lf grant, which gave them
+-- annual_folders:evaluate. They keep annual_folders:read (copied above) and
+-- lose evaluate. Same rows as migration
+-- 20261215160000_annual_folders_read_permission.
+DELETE FROM role_permissions rp
+USING roles r, permissions p
+WHERE rp.role_id = r.role_id
+  AND rp.permission_id = p.permission_id
+  AND r.role_name IN ('director-dia', 'assistant-dia')
+  AND r.role_category = 'GLOBAL'
+  AND p.permission_name = 'annual_folders:evaluate';
 
 -- ============================
 -- units:create / units:delete — create is club management; delete is direction

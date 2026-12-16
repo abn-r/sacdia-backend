@@ -77,7 +77,7 @@ function localCamporee(overrides: Record<string, unknown> = {}) {
   return {
     orders_enabled: true,
     orders_opens_at: null,
-    orders_deadline: new Date('2026-12-31T06:00:00.000Z'),
+    orders_deadline: new Date('2099-12-31T06:00:00.000Z'),
     end_date: new Date(Date.UTC(2026, 7, 24)),
     timezone: 'America/Mexico_City',
     ...overrides,

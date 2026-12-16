@@ -2716,6 +2716,7 @@ model users {
   evaluation_lf_approvals              annual_folder_section_evaluations[]   @relation("evaluation_lf_approver")
   evaluation_union_approvals           annual_folder_section_evaluations[]   @relation("evaluation_union_approver")
   annual_folder_section_submissions    annual_folder_section_submissions[]   @relation("section_submission_submitter")
+  annual_folder_section_reviews        annual_folder_section_reviews[]       @relation("section_review_actor")
   monthly_reports_submitted            monthly_reports[]                     @relation("monthly_report_submitter")
   quarterly_reports_finalized          quarterly_reports[]                   @relation("quarterly_report_finalizer")
   annual_reports_finalized             annual_reports[]                      @relation("annual_report_finalizer")
@@ -4375,6 +4376,7 @@ model folder_template_sections {
   evidences           annual_folder_evidences[]
   evaluations         annual_folder_section_evaluations[]
   section_submissions annual_folder_section_submissions[]
+  section_reviews     annual_folder_section_reviews[]
 
   @@index([folder_template_id], map: "idx_folder_template_sections_template")
 }
@@ -4406,6 +4408,7 @@ model annual_folders {
   evidences           annual_folder_evidences[]
   evaluations         annual_folder_section_evaluations[]
   section_submissions annual_folder_section_submissions[]
+  section_reviews     annual_folder_section_reviews[]
 
   @@unique([club_enrollment_id])
   @@index([folder_template_id], map: "idx_annual_folders_template")
@@ -4495,6 +4498,32 @@ model annual_folder_section_submissions {
   @@unique([annual_folder_id, section_id])
   @@index([annual_folder_id], map: "idx_section_submissions_folder")
   @@index([section_id], map: "idx_section_submissions_section")
+}
+
+// ========================================
+// ANNUAL FOLDER SECTION REVIEWS (Carpetas de evidencias V1)
+// History of each section ("apartado") of a folder: who submitted, validated,
+// rejected, confirmed (union) or reopened it, with level, points and reason.
+// ========================================
+
+model annual_folder_section_reviews {
+  review_id        String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  annual_folder_id String   @db.Uuid
+  section_id       String   @db.Uuid
+  /// submitted | validated | rejected | confirmed | reopened
+  event            String   @db.VarChar(20)
+  /// club | local_field | union
+  level            String   @db.VarChar(20)
+  actor_user_id    String?  @db.Uuid
+  earned_points    Int?
+  reason           String?  @db.VarChar(500)
+  created_at       DateTime @default(now()) @db.Timestamptz(6)
+
+  annual_folder annual_folders           @relation(fields: [annual_folder_id], references: [annual_folder_id], onDelete: Cascade, onUpdate: NoAction)
+  section       folder_template_sections @relation(fields: [section_id], references: [section_id], onDelete: NoAction, onUpdate: NoAction)
+  actor         users?                   @relation("section_review_actor", fields: [actor_user_id], references: [user_id], onDelete: NoAction, onUpdate: NoAction)
+
+  @@index([annual_folder_id, section_id, created_at], map: "idx_annual_folder_section_reviews_folder_section")
 }
 
 model award_categories {

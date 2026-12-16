@@ -294,13 +294,32 @@ export class AnnualFoldersController {
     return { status: 'success', data };
   }
 
+  // Read-only roles (division) hold `annual_folders:read` instead of
+  // `annual_folders:evaluate`: they see the queue and cannot write.
   @Get('evaluation/queue')
-  @RequirePermissions('annual_folders:evaluate')
+  @RequirePermissions({
+    permissions: ['annual_folders:evaluate', 'annual_folders:read'],
+    mode: 'any',
+  })
   @AuthorizationResource({ type: 'global' })
   @ApiOperation({
     summary: 'List annual evidence folders available for evaluation',
     description:
-      'Returns a paginated, human-readable queue so evaluators can find folders by club, section, field, template, or year instead of by UUID.',
+      'Returns a paginated, human-readable queue so evaluators can find folders by club, section, field, template, or year instead of by UUID. ' +
+      'Each folder is in exactly one situation (cerrada > por_evaluar > en_union > con_el_club > lista_para_cerrar). ' +
+      'The response carries `counts` per situation, computed with every filter except `situation`.',
+  })
+  @ApiQuery({
+    name: 'situation',
+    required: false,
+    enum: [
+      'por_evaluar',
+      'en_union',
+      'con_el_club',
+      'lista_para_cerrar',
+      'cerrada',
+    ],
+    description: 'Exclusive situation of the folder. Default: por_evaluar',
   })
   @ApiQuery({
     name: 'search',
@@ -312,7 +331,8 @@ export class AnnualFoldersController {
     name: 'status',
     required: false,
     enum: ['needs_review', 'submitted', 'preapproved', 'evaluated', 'all'],
-    description: 'Queue filter. Default: needs_review',
+    description:
+      'Legacy queue filter, used only when `situation` is not sent. Default: needs_review',
   })
   @ApiQuery({
     name: 'folder_status',
@@ -342,14 +362,26 @@ export class AnnualFoldersController {
     type: Number,
     description: 'Results per page. Default: 25, max: 100',
   })
-  @ApiResponse({ status: 200, description: 'Evaluation queue' })
+  @ApiResponse({
+    status: 200,
+    description:
+      'Evaluation queue. Each item carries `oldest_submitted_at` (oldest submission among SUBMITTED and PREAPPROVED_LF sections), ' +
+      '`missing_required_sections_count` (required template sections still missing or PENDING) and `closed_at` (null unless closed).',
+  })
+  @ApiResponse({
+    status: 400,
+    description:
+      'Invalid `situation` value (ANNUAL_FOLDER_QUEUE_SITUATION_INVALID)',
+  })
   @ApiResponse({
     status: 403,
-    description: 'Missing annual_folders:evaluate permission',
+    description:
+      'Missing annual_folders:evaluate or annual_folders:read permission',
   })
   async getEvaluationQueue(
     @CurrentUser() user: CurrentUserPayload,
     @Query('search') search?: string,
+    @Query('situation') situation?: string,
     @Query('status')
     status?: 'needs_review' | 'submitted' | 'preapproved' | 'evaluated' | 'all',
     @Query('folder_status') folderStatus?: string,
@@ -372,6 +404,7 @@ export class AnnualFoldersController {
   ) {
     const data = await this.service.getEvaluationQueue(user.sub, {
       search,
+      situation: situation?.trim() || undefined,
       status,
       folder_status: folderStatus,
       union_id: unionId,

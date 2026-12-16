@@ -28913,7 +28913,7 @@
     },
     "/api/v1/annual-folders/evaluation/queue": {
       "get": {
-        "description": "Returns a paginated, human-readable queue so evaluators can find folders by club, section, field, template, or year instead of by UUID.",
+        "description": "Returns a paginated, human-readable queue so evaluators can find folders by club, section, field, template, or year instead of by UUID. Each folder is in exactly one situation (cerrada > por_evaluar > en_union > con_el_club > lista_para_cerrar). The response carries `counts` per situation, computed with every filter except `situation`.",
         "operationId": "AnnualFoldersController_getEvaluationQueue_v1",
         "parameters": [
           {
@@ -28926,10 +28926,26 @@
             }
           },
           {
+            "name": "situation",
+            "required": false,
+            "in": "query",
+            "description": "Exclusive situation of the folder. Default: por_evaluar",
+            "schema": {
+              "enum": [
+                "por_evaluar",
+                "en_union",
+                "con_el_club",
+                "lista_para_cerrar",
+                "cerrada"
+              ],
+              "type": "string"
+            }
+          },
+          {
             "name": "status",
             "required": false,
             "in": "query",
-            "description": "Queue filter. Default: needs_review",
+            "description": "Legacy queue filter, used only when `situation` is not sent. Default: needs_review",
             "schema": {
               "enum": [
                 "needs_review",
@@ -29058,10 +29074,13 @@
         ],
         "responses": {
           "200": {
-            "description": "Evaluation queue"
+            "description": "Evaluation queue. Each item carries `oldest_submitted_at` (oldest submission among SUBMITTED and PREAPPROVED_LF sections), `missing_required_sections_count` (required template sections still missing or PENDING) and `closed_at` (null unless closed)."
+          },
+          "400": {
+            "description": "Invalid `situation` value (ANNUAL_FOLDER_QUEUE_SITUATION_INVALID)"
           },
           "403": {
-            "description": "Missing annual_folders:evaluate permission"
+            "description": "Missing annual_folders:evaluate or annual_folders:read permission"
           }
         },
         "security": [
@@ -29817,6 +29836,7 @@
     },
     "/api/v1/annual-folders/{folderId}/sections/{templateSectionId}/evaluate": {
       "post": {
+        "description": "decision APPROVED (default) needs earned_points; REJECTED needs a reason (5-500 characters), only from SUBMITTED, and leaves the section at 0 points.",
         "operationId": "EvaluationController_evaluateSection_v1",
         "parameters": [
           {
@@ -29870,7 +29890,7 @@
             "bearer": []
           }
         ],
-        "summary": "Evaluate a section of an annual evidence folder",
+        "summary": "Validate or reject a section (apartado) of an annual evidence folder",
         "tags": [
           "Annual Evidence Folders - Evaluation"
         ]
@@ -29878,7 +29898,7 @@
     },
     "/api/v1/annual-folders/{folderId}/close": {
       "post": {
-        "description": "Closes an annual evidence folder in 'submitted' or 'evaluated' status. Requires annual_folders:evaluate and the folder local field inside the actor's territory; club roles cannot close their own folder.",
+        "description": "Closes an annual evidence folder that is not closed, has no section submitted or awaiting union confirmation, and is either ready to close (every required section evaluated) or past its closing date. What was not sent or was rejected stays at 0 points. Requires annual_folders:evaluate and the folder local field inside the actor's territory; club roles cannot close their own folder.",
         "operationId": "EvaluationController_closeFolder_v1",
         "parameters": [
           {
@@ -29895,14 +29915,14 @@
           "201": {
             "description": "Folder closed"
           },
-          "400": {
-            "description": "Folder is not in 'submitted' or 'evaluated' status"
-          },
           "403": {
             "description": "Missing annual_folders:evaluate, or folder outside the actor territory"
           },
           "404": {
             "description": "Folder not found"
+          },
+          "409": {
+            "description": "ANNUAL_FOLDER_NOT_CLOSABLE: the closing rule is not met"
           }
         },
         "security": [
@@ -52060,11 +52080,27 @@
       "EvaluateSectionDto": {
         "type": "object",
         "properties": {
+          "decision": {
+            "type": "string",
+            "enum": [
+              "APPROVED",
+              "REJECTED"
+            ],
+            "default": "APPROVED",
+            "description": "APPROVED validates the section (default); REJECTED returns it to the club with 0 points."
+          },
           "earned_points": {
             "type": "number",
-            "description": "Puntos obtenidos por la sección",
+            "description": "Puntos obtenidos por la sección. Obligatorio cuando la decisión es APPROVED; se ignora al rechazar.",
             "example": 85,
             "minimum": 0
+          },
+          "reason": {
+            "type": "string",
+            "description": "Motivo del rechazo. Obligatorio (5 a 500 caracteres) cuando la decisión es REJECTED.",
+            "example": "La evidencia no corresponde al apartado",
+            "minLength": 5,
+            "maxLength": 500
           },
           "notes": {
             "type": "string",
@@ -52072,10 +52108,7 @@
             "example": "Documentación completa y bien organizada",
             "maxLength": 500
           }
-        },
-        "required": [
-          "earned_points"
-        ]
+        }
       },
       "ConfirmUnionDto": {
         "type": "object",

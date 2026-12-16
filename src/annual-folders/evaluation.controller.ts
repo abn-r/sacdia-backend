@@ -63,7 +63,13 @@ export class EvaluationController {
   @Post(':folderId/sections/:templateSectionId/evaluate')
   @RequirePermissions('annual_folders:evaluate')
   @AuthorizationResource({ type: 'global' })
-  @ApiOperation({ summary: 'Evaluate a section of an annual evidence folder' })
+  @ApiOperation({
+    summary:
+      'Validate or reject a section (apartado) of an annual evidence folder',
+    description:
+      'decision APPROVED (default) needs earned_points; REJECTED needs a reason ' +
+      '(5-500 characters), only from SUBMITTED, and leaves the section at 0 points.',
+  })
   @ApiParam({ name: 'folderId', description: 'Annual Evidence Folder UUID' })
   @ApiParam({ name: 'templateSectionId', description: 'Template section UUID' })
   @ApiResponse({ status: 201, description: 'Section evaluated' })
@@ -102,15 +108,18 @@ export class EvaluationController {
   @ApiOperation({
     summary: 'Close folder (field-level action)',
     description:
-      "Closes an annual evidence folder in 'submitted' or 'evaluated' status. " +
+      'Closes an annual evidence folder that is not closed, has no section ' +
+      'submitted or awaiting union confirmation, and is either ready to close ' +
+      '(every required section evaluated) or past its closing date. What was ' +
+      'not sent or was rejected stays at 0 points. ' +
       'Requires annual_folders:evaluate and the folder local field inside the ' +
       "actor's territory; club roles cannot close their own folder.",
   })
   @ApiParam({ name: 'folderId', description: 'Annual Evidence Folder UUID' })
   @ApiResponse({ status: 201, description: 'Folder closed' })
   @ApiResponse({
-    status: 400,
-    description: "Folder is not in 'submitted' or 'evaluated' status",
+    status: 409,
+    description: 'ANNUAL_FOLDER_NOT_CLOSABLE: the closing rule is not met',
   })
   @ApiResponse({
     status: 403,

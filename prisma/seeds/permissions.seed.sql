@@ -337,6 +337,7 @@ ON CONFLICT (permission_name) DO UPDATE SET
 -- ============================
 INSERT INTO permissions (permission_name, description, active) VALUES
   ('annual_folders:evaluate', 'Evaluate annual folder sections (assign points)', true),
+  ('annual_folders:read', 'Consult the annual folder review queue and folders (read-only)', true),
   ('annual_folders:submit', 'Submit entire annual folder for review (club director/secretariat only)', true)
 ON CONFLICT (permission_name) DO UPDATE SET
   description = EXCLUDED.description,
