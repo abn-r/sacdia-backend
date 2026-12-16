@@ -267,7 +267,7 @@ describe('investiture result notices', () => {
     },
   ];
 
-  it('separates results and keeps the human reason private', () => {
+  it('separates results, carries the invest comment and keeps the rejection reason private', () => {
     const drafts = resultDrafts({
       requestId: REQUEST,
       sectionId: 4,
@@ -295,7 +295,16 @@ describe('investiture result notices', () => {
     const text = JSON.stringify(drafts);
 
     expect(text).not.toContain('motivo-humano-privado');
-    expect(text).not.toContain('comentario-privado');
+    // D1: the comment given when investing reaches the person and the board.
+    const board = drafts.filter((draft) => draft.audience === 'board');
+    expect(
+      board
+        .filter((draft) => draft.body.includes('buena noticia'))
+        .every((draft) => draft.body.includes('Ana: «comentario-privado»')),
+    ).toBe(true);
+    expect(drafts.find((draft) => draft.recipientUserId === ANA)?.body).toBe(
+      `${INVESTITURE_PERSON_INVESTED_TEXT} Comentario de Pastor Luis: «comentario-privado»`,
+    );
     expect(
       drafts.filter((draft) => draft.recipientUserId === DEPUTY),
     ).toHaveLength(0);
@@ -317,7 +326,7 @@ describe('investiture result notices', () => {
       ),
     ).toHaveLength(1);
     expect(drafts.find((draft) => draft.recipientUserId === ANA)?.body).toBe(
-      INVESTITURE_PERSON_INVESTED_TEXT,
+      `${INVESTITURE_PERSON_INVESTED_TEXT} Comentario de Pastor Luis: «comentario-privado»`,
     );
     expect(drafts.find((draft) => draft.recipientUserId === BRUNO)?.body).toBe(
       INVESTITURE_PERSON_REJECTED_TEXT,
@@ -1215,9 +1224,12 @@ describe('backend cierre reminders and results', () => {
     expect(rejected?.body).toContain('el sistema');
     expect(rejected?.body).toContain(INVESTITURE_SYSTEM_REJECTION_TEXT);
     expect(rejected?.body).not.toContain('motivo-humano-privado');
-    expect(JSON.stringify(board)).not.toContain('privado');
+    expect(JSON.stringify(board)).not.toContain('motivo-humano-privado');
+    expect(
+      board.find((draft) => draft.body.includes('buena noticia'))?.body,
+    ).toContain('Ana: «privado»');
     expect(drafts.find((draft) => draft.recipientUserId === ANA)?.body).toBe(
-      INVESTITURE_PERSON_INVESTED_TEXT,
+      `${INVESTITURE_PERSON_INVESTED_TEXT} Comentario de Pastor Luis: «privado»`,
     );
     expect(drafts.find((draft) => draft.recipientUserId === BRUNO)?.body).toBe(
       INVESTITURE_PERSON_REJECTED_TEXT,

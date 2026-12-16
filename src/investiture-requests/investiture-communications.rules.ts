@@ -335,7 +335,12 @@ export function resultDrafts(input: {
   const scope = `section:${input.sectionId}`;
   if (input.invested.length > 0) {
     const names = input.invested.map((person) => person.name).join(', ');
-    const body = `Llegó una buena noticia: la investidura fue autorizada. Celebramos con estas personas: ${names}. Autorizó: ${input.actorName}.`;
+    const comments = input.invested
+      .filter((person) => person.comment?.trim())
+      .map((person) => `${person.name}: «${person.comment?.trim()}»`);
+    const body = `Llegó una buena noticia: la investidura fue autorizada. Celebramos con estas personas: ${names}. Autorizó: ${input.actorName}.${
+      comments.length > 0 ? ` Comentario: ${comments.join('; ')}.` : ''
+    }`;
     const executionKey = `invested:${batchKey(input.invested.map((person) => person.personId))}`;
     for (const officer of officers) {
       drafts.push(
@@ -359,7 +364,9 @@ export function resultDrafts(input: {
         role: 'person',
         scopeKey: `user:${person.userId}`,
         title: 'Investidura autorizada',
-        body: INVESTITURE_PERSON_INVESTED_TEXT,
+        body: person.comment?.trim()
+          ? `${INVESTITURE_PERSON_INVESTED_TEXT} Comentario de ${input.actorName}: «${person.comment.trim()}»`
+          : INVESTITURE_PERSON_INVESTED_TEXT,
         source: INVESTITURE_RESULT_INVESTED_SOURCE,
         requestId: input.requestId,
         audience: 'person',

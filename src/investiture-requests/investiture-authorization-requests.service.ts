@@ -128,8 +128,30 @@ export type InvestitureRequestPersonView = {
   resolution_code: string | null;
   resolved_by_id: string | null;
   resolved_by_name: string | null;
+  /** Who left PENDING: a person, the system, or null while PENDING or on a year close. */
+  resolved_by_kind: 'person' | 'system' | null;
+  /** ISO instant the person left PENDING; null while PENDING. */
+  resolved_at: string | null;
   date_changed_by_id: string | null;
   date_changed_at: string | null;
+};
+
+export type InvestitureWindowState = 'open' | 'not_started' | 'closed';
+
+/** Effective window of the section's Field for the request's year. */
+export type InvestitureRequestWindowView = {
+  start_date: string | null;
+  end_date: string | null;
+  state: InvestitureWindowState;
+  /** false when the Field has no stored window and the default one applies. */
+  configured: boolean;
+  local_field_id: number;
+};
+
+export type InvestitureRequestAuthorizers = {
+  /** The Field always authorizes in its own Field. */
+  field: true;
+  pastors: Array<{ user_id: string; name: string }>;
 };
 
 export type InvestitureResolutionInput = {
@@ -162,7 +184,19 @@ export type InvestitureRequestView = {
   earliest_investiture_date?: string | null;
   created_at?: string;
   /** Who presented the request; null when the id is missing. */
-  created_by?: { user_id: string; name: string } | null;
+  created_by?: {
+    user_id: string;
+    name: string;
+    /** Club role of that person in the section (`director`, `secretary`, `secretary-treasurer`), or null. */
+    club_role: string | null;
+  } | null;
+  district_id?: number | null;
+  local_field_id?: number | null;
+  local_field_name?: string | null;
+  window?: InvestitureRequestWindowView | null;
+  authorizers?: InvestitureRequestAuthorizers;
+  /** Latest `resolved_at` among the people of this request, or null. */
+  last_resolved_at?: string | null;
   /** People of this request with status INVESTED. */
   invested_count?: number;
   /** People REJECTED_BY_PERSON or REJECTED_BY_SYSTEM. */
@@ -175,6 +209,21 @@ type SectionLabel = {
   clubId: number | null;
   clubName: string | null;
   districtName: string | null;
+  districtId: number | null;
+  localFieldId: number | null;
+  localFieldName: string | null;
+  timeZone: string;
+};
+
+/** Who is reading; lets `can_authorize` answer for that reader. */
+type RequestViewer = { authorization: AuthorizationSnapshot; actorId: string };
+
+type RequestExtras = {
+  /** Keyed `${localFieldId}:${yearId}`. */
+  windows: Map<string, InvestitureRequestWindowView>;
+  pastors: Map<number, Array<{ user_id: string; name: string }>>;
+  /** Keyed `${userId}:${sectionId}:${yearId}`. */
+  creatorRoles: Map<string, string>;
 };
 
 type RequestLabels = {
@@ -436,6 +485,7 @@ export class InvestitureAuthorizationRequestService {
         where: { person_id: personId },
         data: {
           status: 'REMOVED',
+          resolved_at: at,
           resolution_code: 'REMOVED',
           resolved_by_id: actorId,
         },
@@ -652,26 +702,58 @@ export class InvestitureAuthorizationRequestService {
     if (districtId == null) {
       return [];
     }
+    return (
+      (await this.districtsAuthorizers([districtId])).get(districtId) ?? []
+    );
+  }
+
+  /**
+   * Same rule for several districts at once (`pastorCanAuthorize` through
+   * `eligiblePastorUserIds`): three queries however many districts there are.
+   */
+  private async districtsAuthorizers(
+    districtIds: number[],
+  ): Promise<Map<number, Array<{ user_id: string; name: string }>>> {
+    const result = new Map<number, Array<{ user_id: string; name: string }>>();
+    if (districtIds.length === 0) {
+      return result;
+    }
     const rows = await this.prisma.district_investiture_pastors.findMany({
-      where: { districlub_type_id: districtId, active: true },
-      select: { user_id: true },
+      where: { districlub_type_id: { in: districtIds }, active: true },
+      select: { user_id: true, districlub_type_id: true },
     });
     if (rows.length === 0) {
-      return [];
+      return result;
     }
     const eligible = await eligiblePastorUserIds(
       this.prisma,
       rows.map((row) => row.user_id),
     );
-    const ids = rows.map((row) => row.user_id).filter((id) => eligible.has(id));
+    const ids = [...new Set(rows.map((row) => row.user_id))].filter((id) =>
+      eligible.has(id),
+    );
     const names = await this.userNames(this.prisma, ids);
-    return ids
-      .map((id) => ({ user_id: id, name: names.get(id) ?? '' }))
-      .sort(
-        (left, right) =>
-          compareNames(left.name, right.name) ||
-          left.user_id.localeCompare(right.user_id),
+    for (const districtId of districtIds) {
+      result.set(
+        districtId,
+        rows
+          .filter(
+            (row) =>
+              row.districlub_type_id === districtId &&
+              eligible.has(row.user_id),
+          )
+          .map((row) => ({
+            user_id: row.user_id,
+            name: names.get(row.user_id) ?? '',
+          }))
+          .sort(
+            (left, right) =>
+              compareNames(left.name, right.name) ||
+              left.user_id.localeCompare(right.user_id),
+          ),
       );
+    }
+    return result;
   }
 
   /**
@@ -852,12 +934,19 @@ export class InvestitureAuthorizationRequestService {
     authorization: AuthorizationSnapshot,
     actorId: string,
     ecclesiasticalYearId: number,
-    options: { includeResolved?: boolean } = {},
+    options: { includeResolved?: boolean; localFieldId?: number } = {},
   ): Promise<InvestitureRequestView[]> {
     // Super-admin decides investitures with no territory limit.
-    const sectionIds = isSuperAdminSnapshot(authorization)
+    let sectionIds = isSuperAdminSnapshot(authorization)
       ? null
       : await this.authorizerSectionIds(authorization, actorId);
+    if (options.localFieldId != null) {
+      sectionIds = await this.fieldSectionIds(
+        authorization,
+        options.localFieldId,
+        sectionIds,
+      );
+    }
     const rows = await this.prisma.investiture_authorization_requests.findMany({
       where: {
         ecclesiastical_year_id: ecclesiasticalYearId,
@@ -897,7 +986,34 @@ export class InvestitureAuthorizationRequestService {
       this.prisma,
       rows.map((row) => row.request_id),
       'authorizer',
+      { authorization, actorId },
     );
+  }
+
+  /**
+   * Sections of one Field for the `local_field_id` filter. Super-admin
+   * (`scope` null) may filter by any Field; everyone else only by a Field
+   * where they already authorize, or the filter is refused.
+   */
+  private async fieldSectionIds(
+    authorization: AuthorizationSnapshot,
+    localFieldId: number,
+    scope: Set<number> | null,
+  ): Promise<Set<number>> {
+    const rows = await this.prisma.club_sections.findMany({
+      where: { active: true, clubs: { local_field_id: localFieldId } },
+      select: { club_section_id: true },
+    });
+    const ids = new Set(
+      rows
+        .map((row) => row.club_section_id)
+        .filter((id) => scope === null || scope.has(id)),
+    );
+    const ownField = this.fieldAuthorizerFieldId(authorization);
+    if (scope !== null && ids.size === 0 && ownField !== localFieldId) {
+      throw new AppForbiddenException(ErrorCode.INVESTITURE_REQUEST_FORBIDDEN);
+    }
+    return ids;
   }
 
   /**
@@ -976,7 +1092,10 @@ export class InvestitureAuthorizationRequestService {
     );
     await this.assertAuthorizer(authorization, actorId, context);
     // BCR-7: super-admin gets the authorizer shape (no human rejection reason).
-    return this.readRequest(this.prisma, requestId, 'authorizer');
+    return this.readRequest(this.prisma, requestId, 'authorizer', {
+      authorization,
+      actorId,
+    });
   }
 
   async ownHistory(actorId: string): Promise<InvestitureHistoryEntry[]> {
@@ -1278,6 +1397,7 @@ export class InvestitureAuthorizationRequestService {
             where: { person_id: person.person_id, status: 'PENDING' },
             data: {
               status: 'REMOVED',
+              resolved_at: decidedAt,
               resolution_code: 'CLASS_NOT_ELIGIBLE',
             },
           });
@@ -1292,6 +1412,7 @@ export class InvestitureAuthorizationRequestService {
             this.personView({
               ...person,
               status: 'REMOVED',
+              resolved_at: decidedAt,
               resolution_code: 'CLASS_NOT_ELIGIBLE',
             }),
           );
@@ -1333,6 +1454,7 @@ export class InvestitureAuthorizationRequestService {
             where: { person_id: person.person_id, status: 'PENDING' },
             data: {
               status: 'REMOVED',
+              resolved_at: decidedAt,
               resolution_code: resolutionCode,
             },
           });
@@ -1347,6 +1469,7 @@ export class InvestitureAuthorizationRequestService {
             this.personView({
               ...person,
               status: 'REMOVED',
+              resolved_at: decidedAt,
               resolution_code: resolutionCode,
             }),
           );
@@ -1361,6 +1484,7 @@ export class InvestitureAuthorizationRequestService {
             where: { person_id: person.person_id, status: 'PENDING' },
             data: {
               status: 'REJECTED_BY_PERSON',
+              resolved_at: decidedAt,
               resolution_code: 'REJECTED_BY_PERSON',
               rejection_reason: reason,
               resolved_by_id: actorId,
@@ -1377,6 +1501,7 @@ export class InvestitureAuthorizationRequestService {
             this.personView({
               ...person,
               status: 'REJECTED_BY_PERSON',
+              resolved_at: decidedAt,
               rejection_reason: reason,
               resolved_by_id: actorId,
             }),
@@ -1389,6 +1514,7 @@ export class InvestitureAuthorizationRequestService {
             where: { person_id: person.person_id, status: 'PENDING' },
             data: {
               status: 'REJECTED_BY_SYSTEM',
+              resolved_at: decidedAt,
               resolution_code: 'REQUIREMENTS',
               system_reason: INVESTITURE_SYSTEM_REJECTION_TEXT,
             },
@@ -1404,6 +1530,7 @@ export class InvestitureAuthorizationRequestService {
             this.personView({
               ...person,
               status: 'REJECTED_BY_SYSTEM',
+              resolved_at: decidedAt,
               system_reason: INVESTITURE_SYSTEM_REJECTION_TEXT,
             }),
           );
@@ -1444,6 +1571,7 @@ export class InvestitureAuthorizationRequestService {
               where: { person_id: person.person_id, status: 'PENDING' },
               data: {
                 status: 'REMOVED',
+                resolved_at: decidedAt,
                 resolution_code: resolutionCode,
               },
             });
@@ -1452,6 +1580,7 @@ export class InvestitureAuthorizationRequestService {
               this.personView({
                 ...person,
                 status: 'REMOVED',
+                resolved_at: decidedAt,
                 resolution_code: resolutionCode,
               }),
             );
@@ -1467,6 +1596,7 @@ export class InvestitureAuthorizationRequestService {
           where: { person_id: person.person_id, status: 'PENDING' },
           data: {
             status: 'INVESTED',
+            resolved_at: decidedAt,
             resolution_code: 'INVESTED',
             authorization_comment: comment,
             resolved_by_id: actorId,
@@ -1484,6 +1614,7 @@ export class InvestitureAuthorizationRequestService {
           this.personView({
             ...person,
             status: 'INVESTED',
+            resolved_at: decidedAt,
             authorization_comment: comment,
             resolved_by_id: actorId,
           }),
@@ -1706,6 +1837,7 @@ export class InvestitureAuthorizationRequestService {
             },
             data: {
               status: 'REMOVED',
+              resolved_at: this.decisionInstant(now),
               resolution_code: 'ALREADY_INVESTED',
             },
           });
@@ -2242,6 +2374,7 @@ export class InvestitureAuthorizationRequestService {
     store: Prisma.TransactionClient | PrismaService,
     requestId: string,
     audience: 'board' | 'authorizer' = 'board',
+    viewer?: RequestViewer,
   ): Promise<InvestitureRequestView> {
     const request = await store.investiture_authorization_requests.findUnique({
       where: { request_id: requestId },
@@ -2260,7 +2393,8 @@ export class InvestitureAuthorizationRequestService {
       throw new AppNotFoundException(ErrorCode.INVESTITURE_REQUEST_NOT_FOUND);
     }
     const labels = await this.requestLabels(store, [request]);
-    return this.requestView(request, labels, audience);
+    const extras = await this.requestExtras(store, [request], labels);
+    return this.requestView(request, labels, audience, extras, viewer);
   }
 
   /** Same shape as `readRequest`, with one lookup per table for all requests. */
@@ -2268,6 +2402,7 @@ export class InvestitureAuthorizationRequestService {
     store: Prisma.TransactionClient | PrismaService,
     requestIds: string[],
     audience: 'board' | 'authorizer',
+    viewer?: RequestViewer,
   ): Promise<InvestitureRequestView[]> {
     if (requestIds.length === 0) {
       return [];
@@ -2287,8 +2422,9 @@ export class InvestitureAuthorizationRequestService {
       orderBy: { request_id: 'asc' },
     });
     const labels = await this.requestLabels(store, requests);
+    const extras = await this.requestExtras(store, requests, labels);
     return requests.map((request) =>
-      this.requestView(request, labels, audience),
+      this.requestView(request, labels, audience, extras, viewer),
     );
   }
 
@@ -2305,8 +2441,26 @@ export class InvestitureAuthorizationRequestService {
     },
     labels: RequestLabels,
     audience: 'board' | 'authorizer',
+    extras?: RequestExtras,
+    viewer?: RequestViewer,
   ): InvestitureRequestView {
     const section = labels.sections.get(request.club_section_id);
+    const localFieldId = section?.localFieldId ?? null;
+    const window =
+      localFieldId != null
+        ? (extras?.windows.get(
+            `${localFieldId}:${request.ecclesiastical_year_id}`,
+          ) ?? null)
+        : null;
+    const pastors =
+      section?.districtId != null
+        ? (extras?.pastors.get(section.districtId) ?? [])
+        : [];
+    // Without a viewer (the section board) the flag keeps its old meaning.
+    const canDecide = viewer
+      ? window?.state === 'open' &&
+        this.viewerAuthorizes(viewer, localFieldId, pastors)
+      : null;
     const personLabels = {
       users: labels.users,
       classes: labels.classes,
@@ -2331,8 +2485,24 @@ export class InvestitureAuthorizationRequestService {
         ? {
             user_id: request.created_by_id,
             name: labels.users.get(request.created_by_id) ?? '',
+            club_role:
+              extras?.creatorRoles.get(
+                `${request.created_by_id}:${request.club_section_id}:${request.ecclesiastical_year_id}`,
+              ) ?? null,
           }
         : null,
+      district_id: section?.districtId ?? null,
+      local_field_id: localFieldId,
+      local_field_name: section?.localFieldName ?? null,
+      window,
+      authorizers: { field: true, pastors },
+      last_resolved_at:
+        request.people
+          .flatMap((person) =>
+            person.resolved_at instanceof Date ? [person.resolved_at] : [],
+          )
+          .sort((left, right) => right.getTime() - left.getTime())[0]
+          ?.toISOString() ?? null,
       invested_count: request.people.filter(
         (person) => person.status === 'INVESTED',
       ).length,
@@ -2342,9 +2512,207 @@ export class InvestitureAuthorizationRequestService {
           person.status === 'REJECTED_BY_SYSTEM',
       ).length,
       people: request.people.map((person) =>
-        this.personView(person, audience, personLabels),
+        this.personView(
+          person,
+          audience,
+          personLabels,
+          canDecide === null
+            ? undefined
+            : person.status === 'PENDING' && canDecide,
+        ),
       ),
     };
+  }
+
+  /** Same rule as `authorizerMatches`, decided from data already loaded. */
+  private viewerAuthorizes(
+    viewer: RequestViewer,
+    localFieldId: number | null,
+    pastors: Array<{ user_id: string }>,
+  ): boolean {
+    const { authorization, actorId } = viewer;
+    if (isSuperAdminSnapshot(authorization)) {
+      return true;
+    }
+    const fieldId = this.fieldAuthorizerFieldId(authorization);
+    if (fieldId != null && fieldId === localFieldId) {
+      return true;
+    }
+    return (
+      this.hasGlobalRole(authorization, GlobalRole.PASTOR) &&
+      pastors.some((pastor) => pastor.user_id === actorId)
+    );
+  }
+
+  /**
+   * What a list needs beyond the labels: the Field window per Field and year
+   * (computed once for each pair), the pastors of each district and the club
+   * role of who presented. One query per table for all requests.
+   */
+  private async requestExtras(
+    store: Prisma.TransactionClient | PrismaService,
+    requests: Array<{
+      club_section_id: number;
+      ecclesiastical_year_id: number;
+      created_by_id?: string | null;
+    }>,
+    labels: RequestLabels,
+  ): Promise<RequestExtras> {
+    const pairs = new Map<
+      string,
+      { fieldId: number; yearId: number; timeZone: string }
+    >();
+    const districtIds = new Set<number>();
+    for (const request of requests) {
+      const section = labels.sections.get(request.club_section_id);
+      if (section?.districtId != null) {
+        districtIds.add(section.districtId);
+      }
+      if (section?.localFieldId != null) {
+        pairs.set(`${section.localFieldId}:${request.ecclesiastical_year_id}`, {
+          fieldId: section.localFieldId,
+          yearId: request.ecclesiastical_year_id,
+          timeZone: section.timeZone,
+        });
+      }
+    }
+    const windows = new Map<string, InvestitureRequestWindowView>();
+    if (pairs.size > 0) {
+      const years = await findManyIfAvailable<{
+        year_id: number;
+        start_date: Date;
+        end_date: Date;
+        active: boolean;
+      }>(store, 'ecclesiastical_years', {
+        where: {
+          year_id: {
+            in: [...new Set([...pairs.values()].map((p) => p.yearId))],
+          },
+        },
+        select: {
+          year_id: true,
+          start_date: true,
+          end_date: true,
+          active: true,
+        },
+      });
+      const stored = await findManyIfAvailable<{
+        local_field_id: number;
+        ecclesiastical_year_id: number;
+        start_date: Date;
+        end_date: Date;
+      }>(store, 'local_field_investiture_windows', {
+        where: {
+          local_field_id: {
+            in: [...new Set([...pairs.values()].map((p) => p.fieldId))],
+          },
+          ecclesiastical_year_id: {
+            in: [...new Set([...pairs.values()].map((p) => p.yearId))],
+          },
+        },
+        select: {
+          local_field_id: true,
+          ecclesiastical_year_id: true,
+          start_date: true,
+          end_date: true,
+        },
+      });
+      const now = this.clock.now();
+      for (const [key, pair] of pairs) {
+        const year = years.find((row) => row.year_id === pair.yearId);
+        if (!year) {
+          continue;
+        }
+        const yearStart = civilDate(year.start_date);
+        const yearEnd = civilDate(year.end_date);
+        const row = stored.find(
+          (item) =>
+            item.local_field_id === pair.fieldId &&
+            item.ecclesiastical_year_id === pair.yearId,
+        );
+        const explicit = row
+          ? explicitWindow(
+              civilDate(row.start_date),
+              civilDate(row.end_date),
+              yearStart,
+              yearEnd,
+            )
+          : null;
+        const effective =
+          explicit ?? defaultInvestitureWindow(yearStart, yearEnd);
+        const open = investitureWindowAllowsOperation({
+          now,
+          timeZone: pair.timeZone,
+          yearStart,
+          yearEnd,
+          yearActive: year.active,
+          windowStart: effective?.start_date ?? null,
+          windowEnd: effective?.end_date ?? null,
+        });
+        const state: InvestitureWindowState = open
+          ? 'open'
+          : effective && localDay(now, pair.timeZone) < effective.start_date
+            ? 'not_started'
+            : 'closed';
+        windows.set(key, {
+          start_date: effective?.start_date ?? null,
+          end_date: effective?.end_date ?? null,
+          state,
+          configured: explicit !== null,
+          local_field_id: pair.fieldId,
+        });
+      }
+    }
+    const pastors = await this.districtsAuthorizers([...districtIds]);
+    const creatorRoles = new Map<string, string>();
+    const creators = requests.flatMap((request) =>
+      request.created_by_id ? [request.created_by_id] : [],
+    );
+    if (creators.length > 0) {
+      const assignments = await findManyIfAvailable<{
+        user_id: string;
+        club_section_id: number | null;
+        ecclesiastical_year_id: number;
+        roles: { role_name: string } | null;
+      }>(store, 'club_role_assignments', {
+        where: {
+          user_id: { in: [...new Set(creators)] },
+          club_section_id: {
+            in: [...new Set(requests.map((r) => r.club_section_id))],
+          },
+          ecclesiastical_year_id: {
+            in: [...new Set(requests.map((r) => r.ecclesiastical_year_id))],
+          },
+          active: true,
+          status: 'active',
+          roles: { role_name: { in: [...MARK_ROLES] } },
+        },
+        select: {
+          user_id: true,
+          club_section_id: true,
+          ecclesiastical_year_id: true,
+          roles: { select: { role_name: true } },
+        },
+      });
+      // A person can hold two marker roles; the director wins.
+      const rank = [
+        ClubRole.DIRECTOR,
+        ClubRole.SECRETARY_TREASURER,
+        ClubRole.SECRETARY,
+      ] as string[];
+      for (const row of assignments) {
+        const role = row.roles?.role_name.trim().toLowerCase();
+        if (!role || row.club_section_id == null) {
+          continue;
+        }
+        const key = `${row.user_id}:${row.club_section_id}:${row.ecclesiastical_year_id}`;
+        const current = creatorRoles.get(key);
+        if (!current || rank.indexOf(role) < rank.indexOf(current)) {
+          creatorRoles.set(key, role);
+        }
+      }
+    }
+    return { windows, pastors, creatorRoles };
   }
 
   private async requestLabels(
@@ -2436,7 +2804,14 @@ export class InvestitureAuthorizationRequestService {
           select: {
             club_id: true,
             name: true,
-            churches: { select: { districts: { select: { name: true } } } },
+            local_field_id: true,
+            local_fields: { select: { name: true, timezone: true } },
+            churches: {
+              select: {
+                districlub_type_id: true,
+                districts: { select: { name: true } },
+              },
+            },
           },
         },
       },
@@ -2447,6 +2822,10 @@ export class InvestitureAuthorizationRequestService {
         clubId: row.clubs?.club_id ?? null,
         clubName: row.clubs?.name ?? null,
         districtName: row.clubs?.churches?.districts?.name ?? null,
+        districtId: row.clubs?.churches?.districlub_type_id ?? null,
+        localFieldId: row.clubs?.local_field_id ?? null,
+        localFieldName: row.clubs?.local_fields?.name ?? null,
+        timeZone: this.readTimeZone(row.clubs?.local_fields?.timezone).timeZone,
       });
     }
     return { users, classes, sections };
@@ -2465,6 +2844,7 @@ export class InvestitureAuthorizationRequestService {
       rejection_reason?: string | null;
       system_reason?: string | null;
       resolved_by_id?: string | null;
+      resolved_at?: Date | null;
       date_changed_by_id?: string | null;
       date_changed_at?: Date | null;
     },
@@ -2474,6 +2854,7 @@ export class InvestitureAuthorizationRequestService {
       classes: Map<number, string>;
       sectionName: string | null;
     },
+    canAuthorize?: boolean,
   ): InvestitureRequestPersonView {
     const changedAt = person.date_changed_at;
     return {
@@ -2486,7 +2867,7 @@ export class InvestitureAuthorizationRequestService {
       enrollment_id: person.enrollment_id,
       investiture_date: civilDate(person.investiture_date),
       status: person.status,
-      can_authorize: person.status === 'PENDING',
+      can_authorize: canAuthorize ?? person.status === 'PENDING',
       authorization_comment: person.authorization_comment ?? null,
       rejection_reason:
         audience === 'authorizer' ? null : (person.rejection_reason ?? null),
@@ -2497,6 +2878,11 @@ export class InvestitureAuthorizationRequestService {
         person.status === 'REJECTED_BY_SYSTEM'
           ? 'Sistema'
           : (labels?.users.get(person.resolved_by_id ?? '') ?? null),
+      resolved_by_kind: resolvedByKind(person),
+      resolved_at:
+        person.resolved_at instanceof Date
+          ? person.resolved_at.toISOString()
+          : null,
       date_changed_by_id: person.date_changed_by_id ?? null,
       date_changed_at:
         changedAt instanceof Date ? changedAt.toISOString() : null,
@@ -2831,6 +3217,38 @@ export class InvestitureAuthorizationRequestService {
       (grant) => grant.role_name.trim().toLowerCase() === roleName,
     );
   }
+}
+
+/** Rows of a table when the store has it; stores without it read as empty. */
+async function findManyIfAvailable<T>(
+  store: unknown,
+  table: string,
+  args: unknown,
+): Promise<T[]> {
+  const delegate = (
+    store as Record<
+      string,
+      { findMany?: (args: unknown) => Promise<T[]> } | undefined
+    >
+  )[table];
+  return delegate?.findMany ? delegate.findMany(args) : [];
+}
+
+/**
+ * Who took the person out of PENDING. A year close is the calendar, not a
+ * decision, so it has no resolver; a removal with no actor was the system.
+ */
+function resolvedByKind(person: {
+  status: PersonStatus;
+  resolved_by_id?: string | null;
+}): 'person' | 'system' | null {
+  if (person.status === 'PENDING' || person.status === 'CLOSED_YEAR') {
+    return null;
+  }
+  if (person.status === 'REJECTED_BY_SYSTEM') {
+    return 'system';
+  }
+  return person.resolved_by_id ? 'person' : 'system';
 }
 
 function compareNames(left: string | null, right: string | null): number {
