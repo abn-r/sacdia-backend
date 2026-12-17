@@ -23,10 +23,20 @@ export class ReviewQueueCountsDto {
   @ApiProperty({ type: Number, nullable: true, description: COUNT_DESCRIPTION })
   club_enrollments!: number | null;
 
-  @ApiProperty({ type: Number, nullable: true, description: COUNT_DESCRIPTION })
+  @ApiProperty({
+    type: Number,
+    nullable: true,
+    description:
+      'Honors in PENDING_REVIEW with submitted_at set, in the actor section scope: the same rule and scope as `honor.pending` of GET /evidence-review/summary and `type=honor` of GET /evidence-review/pending.',
+  })
   honors!: number | null;
 
-  @ApiProperty({ type: Number, nullable: true, description: COUNT_DESCRIPTION })
+  @ApiProperty({
+    type: Number,
+    nullable: true,
+    description:
+      'Class requirements in SUBMITTED only (honors are counted in `honors`, never twice): the same rule and scope as `class.pending` of GET /evidence-review/summary.',
+  })
   evidence!: number | null;
 
   @ApiProperty({ type: Number, nullable: true, description: COUNT_DESCRIPTION })

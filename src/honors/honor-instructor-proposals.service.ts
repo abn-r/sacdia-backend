@@ -24,6 +24,15 @@ import {
   toInstructorView,
 } from '../instructors/instructor-view';
 import { displayName } from '../investiture-requests/investiture-communications.rules';
+import {
+  memberAssignmentWhere,
+  normalizeReviewSearch,
+  resolveMemberClubs,
+  resolveSearchMatches,
+  NO_MEMBER_CLUB,
+  type MemberClub,
+  type ReviewQueueFilters,
+} from '../common/review-queue/review-queue-filters';
 import { PrismaService } from '../prisma/prisma.service';
 import {
   INSTRUCTOR_PROPOSAL_ACTIONS as ACTION,
@@ -48,7 +57,17 @@ const ADMIN_INCLUDE = {
       instructor_user_id: true,
       instructor_name: true,
       instructor: { select: instructorUserSelectNoPhoto },
-      honors: { select: { honor_id: true, name: true } },
+      validated_at: true,
+      honors: {
+        select: {
+          honor_id: true,
+          name: true,
+          honor_image: true,
+          honors_categories: {
+            select: { honor_category_id: true, name: true },
+          },
+        },
+      },
       users: {
         select: {
           user_id: true,
@@ -60,6 +79,7 @@ const ADMIN_INCLUDE = {
       },
     },
   },
+  reviewed_by: { select: instructorUserSelectNoPhoto },
 } satisfies Prisma.honor_instructor_proposalsInclude;
 
 type AdminProposalRow = Prisma.honor_instructor_proposalsGetPayload<{
@@ -210,7 +230,10 @@ export class HonorInstructorProposalsService {
    */
   private async buildQueueWhere(
     reviewerId: string,
-    status: HonorInstructorProposalQueueStatus,
+    status:
+      | HonorInstructorProposalQueueStatus
+      | { in: HonorInstructorProposalQueueStatus[] },
+    filters?: ReviewQueueFilters,
   ): Promise<Prisma.honor_instructor_proposalsWhereInput> {
     const access = await this.reviewerAccess(reviewerId);
     const effectiveAssignment = access.global
@@ -218,18 +241,117 @@ export class HonorInstructorProposalsService {
       : await this.memberScope.effectiveAssignmentForLocalField(
           access.localFieldId as number,
         );
+    const q = normalizeReviewSearch(filters?.q);
+    const memberFilters = memberAssignmentWhere(undefined, filters);
+    // Member and honor names ignore case and accents (ids matched in SQL).
+    const matched = (await resolveSearchMatches(this.prisma, q, ['honor']))
+      ?.honor;
+    const search: Prisma.honor_instructor_proposalsWhereInput[] = matched
+      ? [
+          {
+            user_honor: {
+              OR: [
+                { user_id: { in: matched.userIds } },
+                { honor_id: { in: matched.honorIds } },
+              ],
+            },
+          },
+        ]
+      : [];
+    const clauses: Prisma.honor_instructor_proposalsWhereInput[] = [
+      ...(effectiveAssignment
+        ? [
+            {
+              user_honor: {
+                users: memberInLocalFieldWhere(
+                  access.localFieldId as number,
+                  effectiveAssignment,
+                ),
+              },
+            },
+          ]
+        : []),
+      ...(memberFilters.users
+        ? [{ user_honor: { users: memberFilters.users } }]
+        : []),
+      ...search,
+    ];
     return {
       status,
-      ...(effectiveAssignment
-        ? {
-            user_honor: {
-              users: memberInLocalFieldWhere(
-                access.localFieldId as number,
-                effectiveAssignment,
-              ),
-            },
-          }
-        : {}),
+      ...(clauses.length === 1 ? clauses[0] : {}),
+      ...(clauses.length > 1 ? { AND: clauses } : {}),
+    };
+  }
+
+  /**
+   * `true` when the actor passes the rules of the proposals queue (a Campo
+   * Local reviewer or a super-admin). Never throws: the evidence review
+   * summary and resolved list show the proposals block only to them.
+   */
+  async isReviewer(reviewerId: string): Promise<boolean> {
+    try {
+      await this.reviewerAccess(reviewerId);
+      return true;
+    } catch (error) {
+      if (error instanceof AppForbiddenException) return false;
+      throw error;
+    }
+  }
+
+  /**
+   * Decisions already taken on proposals (APPROVED/REJECTED) since `since`,
+   * newest first, in the reviewer's scope and filters. Batched: one page of
+   * rows, one club lookup.
+   */
+  async listResolved(
+    reviewerId: string,
+    options: {
+      since: Date;
+      filters?: ReviewQueueFilters;
+      skip: number;
+      take: number;
+    },
+  ) {
+    const base = await this.buildQueueWhere(
+      reviewerId,
+      {
+        in: [
+          HonorInstructorProposalQueueStatus.APPROVED,
+          HonorInstructorProposalQueueStatus.REJECTED,
+        ],
+      },
+      options.filters,
+    );
+    const where: Prisma.honor_instructor_proposalsWhereInput = {
+      ...base,
+      reviewed_at: { gte: options.since },
+      reviewed_by_id: { not: null },
+    };
+    const [rows, total] = await Promise.all([
+      this.prisma.honor_instructor_proposals.findMany({
+        where,
+        include: ADMIN_INCLUDE,
+        orderBy: [{ reviewed_at: 'desc' }, { proposal_id: 'asc' }],
+        take: options.take,
+        ...(options.skip > 0 ? { skip: options.skip } : {}),
+      }),
+      this.prisma.honor_instructor_proposals.count({ where }),
+    ]);
+    const clubs = await resolveMemberClubs(
+      this.prisma,
+      rows.map((row) => row.user_honor.user_id),
+      undefined,
+      options.filters,
+    );
+    return {
+      total,
+      items: rows.map((row) => ({
+        row,
+        item: this.toAdminItem(
+          row,
+          clubs.get(row.user_honor.user_id) ?? NO_MEMBER_CLUB,
+        ),
+      })),
     };
   }
 
@@ -240,6 +362,13 @@ export class HonorInstructorProposalsService {
       HonorInstructorProposalQueueStatus.PENDING,
     );
     return this.prisma.honor_instructor_proposals.count({ where });
+  }
+
+  /** `countPending`, or `null` when the actor is not a proposals reviewer. */
+  async countPendingOrNull(reviewerId: string): Promise<number | null> {
+    return (await this.isReviewer(reviewerId))
+      ? this.countPending(reviewerId)
+      : null;
   }
 
   /** Oldest of `countPending`: same `where`, one aggregate. */
@@ -261,6 +390,7 @@ export class HonorInstructorProposalsService {
     const where = await this.buildQueueWhere(
       reviewerId,
       query.status ?? HonorInstructorProposalQueueStatus.PENDING,
+      { q: query.q },
     );
     const [rows, total] = await Promise.all([
       this.prisma.honor_instructor_proposals.findMany({
@@ -272,8 +402,14 @@ export class HonorInstructorProposalsService {
       }),
       this.prisma.honor_instructor_proposals.count({ where }),
     ]);
+    const clubs = await resolveMemberClubs(
+      this.prisma,
+      rows.map((row) => row.user_honor.user_id),
+    );
     return {
-      items: rows.map((row) => this.toAdminItem(row)),
+      items: rows.map((row) =>
+        this.toAdminItem(row, clubs.get(row.user_honor.user_id)),
+      ),
       total,
       page,
       limit,
@@ -434,7 +570,10 @@ export class HonorInstructorProposalsService {
       where: { proposal_id: proposalId },
       include: ADMIN_INCLUDE,
     });
-    return this.toAdminItem(row);
+    const clubs = await resolveMemberClubs(this.prisma, [
+      row.user_honor.user_id,
+    ]);
+    return this.toAdminItem(row, clubs.get(row.user_honor.user_id));
   }
 
   private reviewerAccess(reviewerId: string): Promise<ReviewerAccess> {
@@ -509,15 +648,41 @@ export class HonorInstructorProposalsService {
   }
 
   /** Elemento de la cola: sin correo ni foto firmada. */
-  private toAdminItem(row: AdminProposalRow) {
+  private toAdminItem(
+    row: AdminProposalRow,
+    club: MemberClub = NO_MEMBER_CLUB,
+  ) {
+    const { honors } = row.user_honor;
+    const approvedAt =
+      row.user_honor.validation_status === 'APPROVED'
+        ? row.user_honor.validated_at
+        : null;
     return {
       proposal_id: row.proposal_id,
       status: row.status,
       created_at: row.created_at,
-      honor: row.user_honor.honors,
+      honor: {
+        honor_id: honors.honor_id,
+        name: honors.name,
+        honor_image: honors.honor_image,
+        category: honors.honors_categories
+          ? {
+              honor_category_id: honors.honors_categories.honor_category_id,
+              name: honors.honors_categories.name,
+            }
+          : null,
+        approved_at: approvedAt,
+      },
+      honor_approved_at: approvedAt,
       member: {
         user_id: row.user_honor.users.user_id,
         display_name: displayName(row.user_honor.users),
+        club:
+          club.club_id !== null
+            ? { id: club.club_id, name: club.club_name }
+            : null,
+        club_type: club.club_type,
+        local_field: club.local_field,
       },
       current_instructor: toInstructorView(row.user_honor),
       proposed_instructor: toInstructorView(row),

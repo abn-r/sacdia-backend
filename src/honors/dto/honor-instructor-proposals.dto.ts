@@ -1,5 +1,5 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { IsEnum, IsOptional } from 'class-validator';
+import { IsEnum, IsOptional, IsString, MaxLength } from 'class-validator';
 import {
   REVIEW_REASON_MAX,
   REVIEW_REASON_MIN,
@@ -53,4 +53,15 @@ export class ListHonorInstructorProposalsDto extends PaginationDto {
   @IsOptional()
   @IsEnum(HonorInstructorProposalQueueStatus)
   status?: HonorInstructorProposalQueueStatus;
+
+  @ApiPropertyOptional({
+    description:
+      'Búsqueda (sin distinguir mayúsculas ni tildes) por nombre del miembro o de la especialidad.',
+    maxLength: 100,
+    example: 'primeros auxilios',
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  q?: string;
 }
