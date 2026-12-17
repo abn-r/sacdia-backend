@@ -75,6 +75,8 @@ export const NOTIFICATION_SOURCE_MAP: Readonly<
   'membership_requests:new_request': 'approvals',
   // Annual club enrollment approved / rejected (to the director and the submitter)
   'club-enrollments:reviewed': 'approvals',
+  // Certificate import review (summary or returned item, to the member)
+  'certificate-imports:reviewed': 'approvals',
   // Family profiles (guardian-facing; never re-fanned-out by the dependent
   // push router, which skips the whole `family:` prefix)
   'family:custody_transferred': 'approvals',

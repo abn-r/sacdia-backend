@@ -875,13 +875,70 @@ export class CertificateBulkImportsService {
         data: { status: 'SUBMITTED' },
       });
 
+      const changedFields = this.changedFields(existingItem, item);
       await this.recordEvent(tx, batchId, itemId, 'ITEM_RESUBMITTED', userId, {
-        changed_fields: this.changedFields(existingItem, item),
+        changed_fields: changedFields,
+        previous: await this.previousValues(tx, existingItem, changedFields),
       });
 
       return item;
     });
     return this.presentItem(resubmitted);
+  }
+
+  /** Valores de antes de la corrección, solo de los campos que cambiaron. */
+  private async previousValues(
+    tx: Prisma.TransactionClient,
+    before: {
+      honor_id?: number | null;
+      class_id?: number | null;
+      completed_at?: Date | null;
+      instructor_user_id?: string | null;
+      instructor_name?: string | null;
+    },
+    changed: string[],
+  ) {
+    const previous: {
+      honor_name?: string;
+      class_name?: string;
+      completed_at?: string;
+      instructor_name?: string;
+    } = {};
+    if (changed.includes('honor_id') && before.honor_id) {
+      const honor = await tx.honors.findUnique({
+        where: { honor_id: before.honor_id },
+        select: { name: true },
+      });
+      if (honor?.name) previous.honor_name = honor.name;
+    }
+    if (changed.includes('class_id') && before.class_id) {
+      const klass = await tx.classes.findUnique({
+        where: { class_id: before.class_id },
+        select: { name: true },
+      });
+      if (klass?.name) previous.class_name = klass.name;
+    }
+    if (changed.includes('completed_at') && before.completed_at) {
+      previous.completed_at = this.civilDate(before.completed_at);
+    }
+    if (
+      changed.includes('instructor_user_id') ||
+      changed.includes('instructor_name')
+    ) {
+      if (before.instructor_name) {
+        previous.instructor_name = before.instructor_name;
+      } else if (before.instructor_user_id) {
+        const user = await tx.users.findUnique({
+          where: { user_id: before.instructor_user_id },
+          select: { name: true, paternal_last_name: true },
+        });
+        const name = [user?.name, user?.paternal_last_name]
+          .filter(Boolean)
+          .join(' ');
+        if (name) previous.instructor_name = name;
+      }
+    }
+    return previous;
   }
 
   private async findOwnedBatch(
