@@ -4,10 +4,8 @@ import { AdminCertificateBulkImportsService } from './admin-certificate-bulk-imp
 import { JwtAuthGuard, GlobalRolesGuard } from '../common/guards';
 
 const service = {
-  listPending: jest.fn(),
+  list: jest.fn(),
   getDetail: jest.fn(),
-  approveBatch: jest.fn(),
-  rejectBatch: jest.fn(),
   approveItem: jest.fn(),
   rejectItem: jest.fn(),
 };
@@ -34,25 +32,32 @@ describe('AdminCertificateBulkImportsController', () => {
     jest.clearAllMocks();
   });
 
-  it('lists pending batches for the authenticated reviewer', async () => {
-    service.listPending.mockResolvedValue({ items: [], total: 0 });
+  it('lists batches of a tab for the authenticated reviewer', async () => {
+    service.list.mockResolvedValue({ items: [], meta: {} });
+    const query = { tab: 'member', page: 1, limit: 20 } as any;
 
-    await controller.listPending(req, 1, 20);
+    await controller.list(req, query);
 
-    expect(service.listPending).toHaveBeenCalledWith('reviewer-1', {
-      page: 1,
-      limit: 20,
-    });
+    expect(service.list).toHaveBeenCalledWith('reviewer-1', query);
   });
 
-  it('approves a batch', async () => {
-    service.approveBatch.mockResolvedValue({ status: 'APPROVED' });
-
-    await controller.approveBatch(req, 'batch-1', { comment: 'ok' });
-
-    expect(service.approveBatch).toHaveBeenCalledWith('reviewer-1', 'batch-1', {
-      comment: 'ok',
-    });
+  it('no longer routes the pending list nor batch-wide decisions', () => {
+    expect((controller as any).listPending).toBeUndefined();
+    expect((controller as any).approveBatch).toBeUndefined();
+    expect((controller as any).rejectBatch).toBeUndefined();
+    const paths = ['list', 'getDetail', 'approveItem', 'rejectItem'].map(
+      (name) =>
+        Reflect.getMetadata(
+          'path',
+          (AdminCertificateBulkImportsController.prototype as any)[name],
+        ),
+    );
+    expect(paths).toEqual([
+      '/',
+      ':batchId',
+      ':batchId/items/:itemId/approve',
+      ':batchId/items/:itemId/reject',
+    ]);
   });
 
   it('rejects an item with reason', async () => {

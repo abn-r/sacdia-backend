@@ -48,6 +48,8 @@ describe('notification-source-map', () => {
         'requests:assignment_created',
         'requests:assignment_approved',
         'requests:assignment_rejected',
+        // approvals — certificate imports
+        'certificate-imports:reviewed',
         // approvals — membership requests
         'membership_requests:new_request',
         // approvals — family profiles
@@ -101,6 +103,7 @@ describe('notification-source-map', () => {
       ['requests:assignment_approved', 'approvals'],
       ['requests:assignment_rejected', 'approvals'],
       ['membership_requests:new_request', 'approvals'],
+      ['certificate-imports:reviewed', 'approvals'],
       ['master_honors:awarded', 'achievements'],
       ['master_honors:recovered', 'achievements'],
       ['master_honors:not_current', 'achievements'],

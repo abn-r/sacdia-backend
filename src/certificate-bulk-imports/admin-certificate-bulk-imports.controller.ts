@@ -1,10 +1,8 @@
 import {
   Body,
   Controller,
-  DefaultValuePipe,
   Get,
   Param,
-  ParseIntPipe,
   Post,
   Query,
   Request,
@@ -14,14 +12,17 @@ import {
   ApiBearerAuth,
   ApiOperation,
   ApiParam,
-  ApiQuery,
   ApiTags,
 } from '@nestjs/swagger';
 import { JwtAuthGuard, GlobalRolesGuard } from '../common/guards';
 import { ExactGlobalRoles } from '../common/decorators';
 import { SkipPermissions } from '../common/decorators/skip-permissions.decorator';
 import { AdminCertificateBulkImportsService } from './admin-certificate-bulk-imports.service';
-import { ApproveCertificateImportDto, RejectCertificateImportDto } from './dto';
+import {
+  ApproveCertificateImportDto,
+  ListCertificateImportsQueryDto,
+  RejectCertificateImportDto,
+} from './dto';
 import { GlobalRole } from '../common/authorization/roles';
 
 interface AuthenticatedRequest {
@@ -43,16 +44,16 @@ interface AuthenticatedRequest {
 export class AdminCertificateBulkImportsController {
   constructor(private readonly service: AdminCertificateBulkImportsService) {}
 
-  @Get('pending')
-  @ApiOperation({ summary: 'Listar cargas por certificado pendientes' })
-  @ApiQuery({ name: 'page', required: false, type: Number })
-  @ApiQuery({ name: 'limit', required: false, type: Number })
-  async listPending(
+  @Get()
+  @ApiOperation({
+    summary:
+      'Listar cargas por certificado por pestaña (decide, member, done) con conteos',
+  })
+  async list(
     @Request() req: AuthenticatedRequest,
-    @Query('page', new DefaultValuePipe(1), ParseIntPipe) page = 1,
-    @Query('limit', new DefaultValuePipe(20), ParseIntPipe) limit = 20,
+    @Query() query: ListCertificateImportsQueryDto,
   ) {
-    const data = await this.service.listPending(req.user.sub, { page, limit });
+    const data = await this.service.list(req.user.sub, query);
     return { status: 'success', data };
   }
 
@@ -64,32 +65,6 @@ export class AdminCertificateBulkImportsController {
     @Param('batchId') batchId: string,
   ) {
     const data = await this.service.getDetail(req.user.sub, batchId);
-    return { status: 'success', data };
-  }
-
-  @Post(':batchId/approve')
-  @ApiOperation({
-    summary: 'Rechaza decidir el lote entero; cada fila se aprueba sola',
-  })
-  async approveBatch(
-    @Request() req: AuthenticatedRequest,
-    @Param('batchId') batchId: string,
-    @Body() dto: ApproveCertificateImportDto,
-  ) {
-    const data = await this.service.approveBatch(req.user.sub, batchId, dto);
-    return { status: 'success', data };
-  }
-
-  @Post(':batchId/reject')
-  @ApiOperation({
-    summary: 'Rechaza decidir el lote entero; cada fila se rechaza sola',
-  })
-  async rejectBatch(
-    @Request() req: AuthenticatedRequest,
-    @Param('batchId') batchId: string,
-    @Body() dto: RejectCertificateImportDto,
-  ) {
-    const data = await this.service.rejectBatch(req.user.sub, batchId, dto);
     return { status: 'success', data };
   }
 

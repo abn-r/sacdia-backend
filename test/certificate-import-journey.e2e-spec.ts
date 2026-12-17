@@ -986,7 +986,9 @@ describe('certificate import journey', () => {
     await expect(
       admin.getDetail(superAdmin.user_id, batch.batch_id),
     ).rejects.toThrow('CERTIFICATE_IMPORT_BATCH_NOT_FOUND');
-    const commonList = await admin.listPending(genericAdmin!.userId);
+    const commonList = await admin.list(genericAdmin!.userId, {
+      tab: 'decide',
+    });
     expect(commonList.items.map((entry) => entry.batch_id)).not.toContain(
       batch.batch_id,
     );
@@ -1619,15 +1621,6 @@ describe('certificate import journey', () => {
       expected_revision: 1,
     });
     await imports.submit(owner.user_id, batch.batch_id);
-
-    await expect(
-      admin.approveBatch(reviewer.user_id, batch.batch_id, {}),
-    ).rejects.toThrow('CERTIFICATE_IMPORT_ITEM_DECISION_REQUIRED');
-    await expect(
-      admin.rejectBatch(reviewer.user_id, batch.batch_id, {
-        reason: 'No corresponde',
-      }),
-    ).rejects.toThrow('CERTIFICATE_IMPORT_ITEM_DECISION_REQUIRED');
 
     await admin.rejectItem(
       reviewer.user_id,
