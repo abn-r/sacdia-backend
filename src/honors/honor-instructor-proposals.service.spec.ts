@@ -73,6 +73,8 @@ function createFakePrisma() {
       },
     } as Record<string, Row>,
     reviewers: {} as Record<string, Row>,
+    // Filas devueltas por `club_role_assignments.findMany` (club del miembro).
+    clubAssignments: [] as Row[],
     // Roles de club por usuario: { active, status, local_field_id del club }.
     assignments: {} as Record<string, Row[]>,
     seq: 0,
@@ -86,7 +88,12 @@ function createFakePrisma() {
       : null,
     user_honor: {
       ...state.honor,
-      honors: { honor_id: state.honor.honor_id, name: 'Primeros auxilios' },
+      honors: {
+        honor_id: state.honor.honor_id,
+        name: 'Primeros auxilios',
+        honor_image: 'https://cdn.example/pa.png',
+        honors_categories: { honor_category_id: 3, name: 'Salud' },
+      },
       users: state.users[state.honor.user_id],
       instructor: state.honor.instructor_user_id
         ? state.users[state.honor.instructor_user_id]
@@ -235,6 +242,9 @@ function createFakePrisma() {
           }
           return { count: found.length };
         }),
+      },
+      club_role_assignments: {
+        findMany: jest.fn(async () => state.clubAssignments),
       },
       validation_logs: {
         create: jest.fn(async ({ data }: Row) => {
@@ -1076,8 +1086,21 @@ describe('HonorInstructorProposalsService (B9, D11)', () => {
             proposal_id: 'seed-0',
             status: 'PENDING',
             created_at: new Date('2026-10-12T10:00:00.000Z'),
-            honor: { honor_id: 15, name: 'Primeros auxilios' },
-            member: { user_id: OWNER, display_name: 'Marta Díaz' },
+            honor: {
+              honor_id: 15,
+              name: 'Primeros auxilios',
+              honor_image: 'https://cdn.example/pa.png',
+              category: { honor_category_id: 3, name: 'Salud' },
+              approved_at: new Date('2026-05-01T00:00:00.000Z'),
+            },
+            honor_approved_at: new Date('2026-05-01T00:00:00.000Z'),
+            member: {
+              user_id: OWNER,
+              display_name: 'Marta Díaz',
+              club: null,
+              club_type: null,
+              local_field: null,
+            },
             current_instructor: { kind: 'EXTERNAL', display_name: FREE_NAME },
             proposed_instructor: {
               kind: 'USER',
@@ -1097,6 +1120,101 @@ describe('HonorInstructorProposalsService (B9, D11)', () => {
       );
     });
 
+    it('fills the member club and club type in one batched lookup (B4)', async () => {
+      pendingProposal();
+      pendingProposal({ proposal_id: 'seed-b', proposed_by_id: OWNER });
+      fake.state.clubAssignments = [
+        {
+          user_id: OWNER,
+          club_section_id: 4,
+          club_sections: {
+            club_type_id: 2,
+            club_types: { name: 'Conquistadores' },
+            clubs: {
+              club_id: 9,
+              name: 'Club Orión',
+              local_field_id: LOCAL_FIELD,
+              local_fields: { name: 'Campo Norte' },
+            },
+          },
+        },
+      ];
+
+      const result = await service.list(REVIEWER, { page: 1, limit: 20 });
+
+      expect(result.items[0].member).toEqual({
+        user_id: OWNER,
+        display_name: 'Marta Díaz',
+        club: { id: 9, name: 'Club Orión' },
+        club_type: { id: 2, name: 'Conquistadores' },
+        local_field: { id: LOCAL_FIELD, name: 'Campo Norte' },
+      });
+      expect(
+        fake.prisma.club_role_assignments.findMany as jest.Mock,
+      ).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not show an approved date when the honor is not APPROVED', async () => {
+      fake.state.honor.validation_status = 'REJECTED';
+      pendingProposal();
+
+      const result = await service.list(REVIEWER, { page: 1, limit: 20 });
+
+      expect(result.items[0].honor.approved_at).toBeNull();
+      expect(result.items[0].honor_approved_at).toBeNull();
+    });
+
+    it('searches member and honor name with q ignoring accents, combined with the reviewer scope', async () => {
+      const queries: Array<{ sql: string; values: unknown[] }> = [];
+      (fake.prisma as unknown as Row).$queryRaw = jest.fn(
+        async (query: { sql: string; values: unknown[] }) => {
+          queries.push(query);
+          return query.sql.includes('FROM users u')
+            ? [{ id: OWNER }]
+            : [{ id: 15 }];
+        },
+      );
+
+      await service.list(REVIEWER, { page: 1, limit: 20, q: '  María díaz ' });
+
+      const { where } = (
+        fake.prisma.honor_instructor_proposals.findMany as jest.Mock
+      ).mock.calls[0][0];
+      expect(where.status).toBe('PENDING');
+      expect(where.AND).toHaveLength(2);
+      expect(where.AND[0].user_honor.users).toEqual(
+        memberInLocalFieldWhere(LOCAL_FIELD, EFFECTIVE),
+      );
+      expect(where.AND[1]).toEqual({
+        user_honor: {
+          OR: [{ user_id: { in: [OWNER] } }, { honor_id: { in: [15] } }],
+        },
+      });
+      // Database-side fold: «María díaz» and «maria diaz» give the same terms.
+      expect(queries).toHaveLength(2);
+      for (const query of queries) {
+        expect(query.sql).toContain('translate(');
+        expect(query.values).toEqual(
+          expect.arrayContaining(['%Maria%', '%diaz%']),
+        );
+      }
+    });
+
+    it('a global reviewer with q gets only the search clause', async () => {
+      reviewer(['super-admin'], null);
+      (fake.prisma as unknown as Row).$queryRaw = jest.fn(async () => []);
+
+      await service.list(REVIEWER, { page: 1, limit: 20, q: 'auxilios' });
+
+      const { where } = (
+        fake.prisma.honor_instructor_proposals.findMany as jest.Mock
+      ).mock.calls[0][0];
+      expect(where.AND).toBeUndefined();
+      expect(where.user_honor).toEqual({
+        OR: [{ user_id: { in: [] } }, { honor_id: { in: [] } }],
+      });
+    });
+
     it('filters by the requested status and caps limit at 100', async () => {
       await service.list(REVIEWER, {
         status: 'REJECTED' as never,
@@ -1109,6 +1227,106 @@ describe('HonorInstructorProposalsService (B9, D11)', () => {
       ).mock.calls[0][0];
       expect(args.where.status).toBe('REJECTED');
       expect(args).toMatchObject({ skip: 100, take: 100 });
+    });
+  });
+
+  describe('reviewer detection and resolved decisions (B2/B3)', () => {
+    it('isReviewer is true for Campo Local reviewers and super-admin', async () => {
+      await expect(service.isReviewer(REVIEWER)).resolves.toBe(true);
+      reviewer(['super-admin'], null);
+      await expect(service.isReviewer(REVIEWER)).resolves.toBe(true);
+    });
+
+    it('isReviewer is false (never throws) for a coordinator or a role without scope', async () => {
+      reviewer(['coordinator'], LOCAL_FIELD);
+      await expect(service.isReviewer(REVIEWER)).resolves.toBe(false);
+      reviewer(['admin'], null);
+      await expect(service.isReviewer(REVIEWER)).resolves.toBe(false);
+      await expect(service.isReviewer('unknown-user')).resolves.toBe(false);
+    });
+
+    it('countPendingOrNull is null for non reviewers and the scoped count for reviewers', async () => {
+      pendingProposal();
+      await expect(service.countPendingOrNull(REVIEWER)).resolves.toBe(1);
+      reviewer(['coordinator'], LOCAL_FIELD);
+      await expect(service.countPendingOrNull(REVIEWER)).resolves.toBeNull();
+    });
+
+    it('listResolved reads APPROVED/REJECTED reviewed since the window, newest first, in scope', async () => {
+      const since = new Date('2026-11-01T00:00:00.000Z');
+      const row = {
+        ...pendingProposal({
+          status: 'REJECTED',
+          rejection_reason: 'No firmó',
+          reviewed_by_id: REVIEWER,
+          reviewed_at: new Date('2026-11-20T10:00:00.000Z'),
+        }),
+        instructor: null,
+        reviewed_by: { name: 'Rosa', paternal_last_name: 'Vega' },
+        user_honor: {
+          ...fake.state.honor,
+          honors: {
+            honor_id: 15,
+            name: 'Primeros auxilios',
+            honor_image: 'img.png',
+            honors_categories: { honor_category_id: 3, name: 'Salud' },
+          },
+          users: fake.state.users[OWNER],
+          instructor: null,
+        },
+      };
+      (
+        fake.prisma.honor_instructor_proposals.findMany as jest.Mock
+      ).mockResolvedValueOnce([row]);
+      (
+        fake.prisma.honor_instructor_proposals.count as jest.Mock
+      ).mockResolvedValueOnce(4);
+
+      const result = await service.listResolved(REVIEWER, {
+        since,
+        filters: { club_type_id: 2 },
+        skip: 0,
+        take: 10,
+      });
+
+      const args = (
+        fake.prisma.honor_instructor_proposals.findMany as jest.Mock
+      ).mock.calls[0][0];
+      expect(args.where.status).toEqual({ in: ['APPROVED', 'REJECTED'] });
+      expect(args.where.reviewed_at).toEqual({ gte: since });
+      expect(args.where.reviewed_by_id).toEqual({ not: null });
+      expect(args.where.AND[0].user_honor.users).toEqual(
+        memberInLocalFieldWhere(LOCAL_FIELD, EFFECTIVE),
+      );
+      expect(args.where.AND[1].user_honor.users.club_role_assignments).toEqual({
+        some: expect.objectContaining({
+          club_sections: { club_type_id: 2 },
+        }),
+      });
+      expect(args.orderBy).toEqual([
+        { reviewed_at: 'desc' },
+        { proposal_id: 'asc' },
+      ]);
+      expect(args.take).toBe(10);
+      expect(result.total).toBe(4);
+      expect(result.items[0].row.reviewed_by).toEqual({
+        name: 'Rosa',
+        paternal_last_name: 'Vega',
+      });
+      expect(result.items[0].item.rejection_reason).toBe('No firmó');
+    });
+
+    it('listResolved is forbidden for a non reviewer', async () => {
+      reviewer(['coordinator'], LOCAL_FIELD);
+      await expectCode(
+        service.listResolved(REVIEWER, {
+          since: new Date(),
+          skip: 0,
+          take: 5,
+        }),
+        ErrorCode.HONOR_INSTRUCTOR_PROPOSAL_FORBIDDEN,
+        403,
+      );
     });
   });
 

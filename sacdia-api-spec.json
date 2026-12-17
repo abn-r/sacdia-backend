@@ -10422,6 +10422,17 @@
                 "REJECTED"
               ]
             }
+          },
+          {
+            "name": "q",
+            "required": false,
+            "in": "query",
+            "description": "Búsqueda (sin distinguir mayúsculas ni tildes) por nombre del miembro o de la especialidad.",
+            "schema": {
+              "maxLength": 100,
+              "example": "primeros auxilios",
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -33724,28 +33735,55 @@
     },
     "/api/v1/evidence-review/pending": {
       "get": {
-        "description": "Devuelve una lista paginada de evidencias (clases y honores) en estado pendiente de validación. Filtrable por tipo.",
+        "description": "Devuelve una lista paginada de evidencias (clases y honores) en estado pendiente de validación, la más antigua primero. Filtrable por tipo, texto (`q`: miembro, especialidad, clase o módulo), campo local, club y tipo de club. Cada ítem trae `due_at` / `is_late` (plazo de 7 días desde `submitted_at`) y, según el tipo, los datos de la insignia. `late_total` cuenta todo el conjunto filtrado.",
         "operationId": "EvidenceReviewController_getPending_v1",
         "parameters": [
           {
-            "name": "type",
+            "name": "q",
             "required": false,
             "in": "query",
-            "description": "Filtrar por tipo de evidencia",
+            "description": "Búsqueda (sin distinguir mayúsculas ni tildes) por nombre del miembro, nombre de la especialidad, clase o módulo.",
             "schema": {
-              "enum": [
-                "class",
-                "honor"
-              ],
+              "maxLength": 100,
+              "example": "nudos",
               "type": "string"
+            }
+          },
+          {
+            "name": "local_field_id",
+            "required": false,
+            "in": "query",
+            "description": "Campo local del club del miembro",
+            "schema": {
+              "type": "number"
+            }
+          },
+          {
+            "name": "club_id",
+            "required": false,
+            "in": "query",
+            "description": "Club del miembro",
+            "schema": {
+              "type": "number"
+            }
+          },
+          {
+            "name": "club_type_id",
+            "required": false,
+            "in": "query",
+            "description": "Tipo de club (sección) del miembro",
+            "schema": {
+              "type": "number"
             }
           },
           {
             "name": "page",
             "required": false,
             "in": "query",
-            "description": "Página (default: 1)",
+            "description": "Página",
             "schema": {
+              "minimum": 1,
+              "default": 1,
               "type": "number"
             }
           },
@@ -33753,15 +33791,34 @@
             "name": "limit",
             "required": false,
             "in": "query",
-            "description": "Resultados por página (default: 20)",
+            "description": "Resultados por página",
             "schema": {
+              "minimum": 1,
+              "maximum": 100,
+              "default": 20,
               "type": "number"
+            }
+          },
+          {
+            "name": "type",
+            "required": false,
+            "in": "query",
+            "description": "Tipo de evidencia. Sin tipo, mezcla clases y especialidades (más antigua primero). Un valor desconocido devuelve una página vacía.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "class",
+                "honor"
+              ]
             }
           }
         ],
         "responses": {
           "200": {
             "description": "Lista paginada de evidencias pendientes"
+          },
+          "400": {
+            "description": "Query inválida"
           },
           "403": {
             "description": "Sin rol de admin o coordinador"
@@ -33773,6 +33830,147 @@
           }
         ],
         "summary": "Listar evidencias pendientes de revisión",
+        "tags": [
+          "evidence-review"
+        ]
+      }
+    },
+    "/api/v1/evidence-review/summary": {
+      "get": {
+        "description": "Conteos por pestaña (`honor`, `class`: pendientes, atrasadas y la fecha de envío más antigua), pendientes de propuestas de instructor (`null` si el actor no es revisor de campo local) y las opciones de filtro (campos locales y clubes con algo pendiente). Limitado al alcance del actor.",
+        "operationId": "EvidenceReviewController_getSummary_v1",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "Resumen de la cola",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EvidenceReviewSummaryResponseDto"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Sin rol de admin o coordinador"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Resumen de la cola de revisión",
+        "tags": [
+          "evidence-review"
+        ]
+      }
+    },
+    "/api/v1/evidence-review/resolved": {
+      "get": {
+        "description": "Especialidades, requisitos de clase y (solo para revisores de campo local) propuestas de instructor ya decididas, la más reciente primero. Filtros como en `pending` y `type` opcional.",
+        "operationId": "EvidenceReviewController_getResolved_v1",
+        "parameters": [
+          {
+            "name": "q",
+            "required": false,
+            "in": "query",
+            "description": "Búsqueda (sin distinguir mayúsculas ni tildes) por nombre del miembro, nombre de la especialidad, clase o módulo.",
+            "schema": {
+              "maxLength": 100,
+              "example": "nudos",
+              "type": "string"
+            }
+          },
+          {
+            "name": "local_field_id",
+            "required": false,
+            "in": "query",
+            "description": "Campo local del club del miembro",
+            "schema": {
+              "type": "number"
+            }
+          },
+          {
+            "name": "club_id",
+            "required": false,
+            "in": "query",
+            "description": "Club del miembro",
+            "schema": {
+              "type": "number"
+            }
+          },
+          {
+            "name": "club_type_id",
+            "required": false,
+            "in": "query",
+            "description": "Tipo de club (sección) del miembro",
+            "schema": {
+              "type": "number"
+            }
+          },
+          {
+            "name": "page",
+            "required": false,
+            "in": "query",
+            "description": "Página",
+            "schema": {
+              "minimum": 1,
+              "default": 1,
+              "type": "number"
+            }
+          },
+          {
+            "name": "limit",
+            "required": false,
+            "in": "query",
+            "description": "Resultados por página",
+            "schema": {
+              "minimum": 1,
+              "maximum": 100,
+              "default": 20,
+              "type": "number"
+            }
+          },
+          {
+            "name": "type",
+            "required": false,
+            "in": "query",
+            "description": "Tipo de decisión: especialidad, requisito de clase o propuesta de instructor.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "honor",
+                "class",
+                "proposal"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Lista paginada de decisiones",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResolvedDecisionsResponseDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Query inválida"
+          },
+          "403": {
+            "description": "Sin rol de admin o coordinador"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Decisiones de los últimos 30 días",
         "tags": [
           "evidence-review"
         ]
@@ -51668,7 +51866,7 @@
         "properties": {
           "action": {
             "type": "string",
-            "description": "Accion de revision",
+            "description": "Accion de revision. Se acepta en cualquier combinacion de mayusculas y minusculas; se normaliza a minusculas.",
             "enum": [
               "approved",
               "rejected"
@@ -53511,12 +53709,12 @@
           "honors": {
             "type": "number",
             "nullable": true,
-            "description": "Pending items of this queue for the actor, equal to what its list endpoint returns in the pending state. null when the actor cannot open the queue (or the count failed)."
+            "description": "Honors in PENDING_REVIEW with submitted_at set, in the actor section scope: the same rule and scope as `honor.pending` of GET /evidence-review/summary and `type=honor` of GET /evidence-review/pending."
           },
           "evidence": {
             "type": "number",
             "nullable": true,
-            "description": "Pending items of this queue for the actor, equal to what its list endpoint returns in the pending state. null when the actor cannot open the queue (or the count failed)."
+            "description": "Class requirements in SUBMITTED only (honors are counted in `honors`, never twice): the same rule and scope as `class.pending` of GET /evidence-review/summary."
           },
           "instructor_proposals": {
             "type": "number",
@@ -59017,6 +59215,336 @@
         },
         "required": [
           "items"
+        ]
+      },
+      "SummaryTabDto": {
+        "type": "object",
+        "properties": {
+          "pending": {
+            "type": "number",
+            "description": "Pendientes en el alcance del actor"
+          },
+          "late": {
+            "type": "number",
+            "description": "Pendientes con 7 o más días desde `submitted_at`"
+          },
+          "oldest_submitted_at": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          }
+        },
+        "required": [
+          "pending",
+          "late",
+          "oldest_submitted_at"
+        ]
+      },
+      "SummaryProposalsDto": {
+        "type": "object",
+        "properties": {
+          "pending": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "pending"
+        ]
+      },
+      "IdNameDto": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "number"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name"
+        ]
+      },
+      "SummaryClubOptionDto": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "number"
+          },
+          "name": {
+            "type": "string"
+          },
+          "local_field_id": {
+            "type": "number"
+          },
+          "club_type_ids": {
+            "type": "array",
+            "items": {
+              "type": "number"
+            }
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "local_field_id",
+          "club_type_ids"
+        ]
+      },
+      "SummaryFiltersDto": {
+        "type": "object",
+        "properties": {
+          "local_fields": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/IdNameDto"
+            }
+          },
+          "clubs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SummaryClubOptionDto"
+            }
+          }
+        },
+        "required": [
+          "local_fields",
+          "clubs"
+        ]
+      },
+      "EvidenceReviewSummaryDto": {
+        "type": "object",
+        "properties": {
+          "honor": {
+            "$ref": "#/components/schemas/SummaryTabDto"
+          },
+          "class": {
+            "$ref": "#/components/schemas/SummaryTabDto"
+          },
+          "instructor_proposals": {
+            "nullable": true,
+            "description": "`null` si el actor no es revisor de campo local.",
+            "type": "object",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/SummaryProposalsDto"
+              }
+            ]
+          },
+          "filters": {
+            "$ref": "#/components/schemas/SummaryFiltersDto"
+          }
+        },
+        "required": [
+          "honor",
+          "class",
+          "instructor_proposals",
+          "filters"
+        ]
+      },
+      "EvidenceReviewSummaryResponseDto": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string",
+            "example": "success"
+          },
+          "data": {
+            "$ref": "#/components/schemas/EvidenceReviewSummaryDto"
+          }
+        },
+        "required": [
+          "status",
+          "data"
+        ]
+      },
+      "ResolvedMemberDto": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name"
+        ]
+      },
+      "ResolvedDecisionDto": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "honor",
+              "class",
+              "proposal"
+            ]
+          },
+          "id": {
+            "oneOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "string"
+              }
+            ],
+            "description": "user_honor_id, section_progress_id o uuid de la propuesta"
+          },
+          "member": {
+            "$ref": "#/components/schemas/ResolvedMemberDto"
+          },
+          "club": {
+            "nullable": true,
+            "type": "object",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/IdNameDto"
+              }
+            ]
+          },
+          "club_type": {
+            "nullable": true,
+            "type": "object",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/IdNameDto"
+              }
+            ]
+          },
+          "local_field": {
+            "nullable": true,
+            "type": "object",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/IdNameDto"
+              }
+            ]
+          },
+          "what": {
+            "type": "string",
+            "description": "Nombre de la especialidad, o «Clase · Módulo»"
+          },
+          "honor_id": {
+            "type": "number",
+            "nullable": true
+          },
+          "honor_image": {
+            "type": "string",
+            "nullable": true
+          },
+          "honor_category": {
+            "nullable": true,
+            "type": "object",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/IdNameDto"
+              }
+            ]
+          },
+          "class_id": {
+            "type": "number",
+            "nullable": true
+          },
+          "class_name": {
+            "type": "string",
+            "nullable": true
+          },
+          "class_asset_code": {
+            "type": "string",
+            "nullable": true
+          },
+          "module_name": {
+            "type": "string",
+            "nullable": true
+          },
+          "decision": {
+            "type": "string",
+            "enum": [
+              "APPROVED",
+              "REJECTED"
+            ]
+          },
+          "decided_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "decided_by_name": {
+            "type": "string",
+            "nullable": true
+          },
+          "reason": {
+            "type": "string",
+            "nullable": true,
+            "description": "Motivo del rechazo; null en las aprobaciones"
+          }
+        },
+        "required": [
+          "kind",
+          "id",
+          "member",
+          "club",
+          "club_type",
+          "local_field",
+          "what",
+          "honor_id",
+          "honor_image",
+          "honor_category",
+          "class_id",
+          "class_name",
+          "class_asset_code",
+          "module_name",
+          "decision",
+          "decided_at",
+          "decided_by_name",
+          "reason"
+        ]
+      },
+      "ResolvedDecisionsPageDto": {
+        "type": "object",
+        "properties": {
+          "data": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ResolvedDecisionDto"
+            }
+          },
+          "total": {
+            "type": "number"
+          },
+          "page": {
+            "type": "number"
+          },
+          "limit": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "data",
+          "total",
+          "page",
+          "limit"
+        ]
+      },
+      "ResolvedDecisionsResponseDto": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string",
+            "example": "success"
+          },
+          "data": {
+            "$ref": "#/components/schemas/ResolvedDecisionsPageDto"
+          }
+        },
+        "required": [
+          "status",
+          "data"
         ]
       }
     }

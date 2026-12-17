@@ -14,3 +14,16 @@ const MS_PER_DAY = 24 * 60 * 60 * 1000;
 export function evidenceOverdueCutoff(now: Date): Date {
   return new Date(now.getTime() - EVIDENCE_REVIEW_OVERDUE_DAYS * MS_PER_DAY);
 }
+
+/** Moment a submission becomes overdue: `submitted_at` + the SLA (null while not submitted). */
+export function evidenceDueAt(submittedAt: Date | null): Date | null {
+  if (!submittedAt) return null;
+  return new Date(
+    submittedAt.getTime() + EVIDENCE_REVIEW_OVERDUE_DAYS * MS_PER_DAY,
+  );
+}
+
+/** Same rule as `evidenceOverdueCutoff`: `submitted_at <= now - SLA`. */
+export function isEvidenceLate(submittedAt: Date | null, now: Date): boolean {
+  return submittedAt !== null && submittedAt <= evidenceOverdueCutoff(now);
+}

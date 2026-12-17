@@ -28,6 +28,7 @@ export const KNOWN_ACCESS_DECISION_FILES: readonly string[] = [
   'classes/class-requirement-eligibility.service.ts',
   'classes/district-investiture-pastors.service.ts',
   'clubs/clubs.service.ts',
+  'common/review-queue/review-queue-filters.ts',
   'common/services/authorization-context.service.ts',
   'coordination/actor-section-scope.service.ts',
   'coordination/coordination.service.ts',

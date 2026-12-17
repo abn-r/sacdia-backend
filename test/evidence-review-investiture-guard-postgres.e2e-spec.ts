@@ -140,6 +140,7 @@ describe('BCR-2 evidence review and submitSection guard on isolated PostgreSQL',
           getEffectiveCoordinatorSectionIds: jest.fn().mockResolvedValue([]),
         } as never,
         { getSignedDownloadUrl: jest.fn() } as never,
+        {} as never,
       );
       classes = new ClassesService(
         prisma as never,

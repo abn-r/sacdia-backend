@@ -12,7 +12,6 @@ import {
 import { ErrorCode } from '../common/errors/error-codes';
 import {
   assertEnrollmentNotTerminalInTransaction,
-  NOT_TERMINAL_ENROLLMENT_SQL,
   NOT_TERMINAL_ENROLLMENT_WHERE,
 } from '../classes/class-progress-mutable';
 import { PrismaService } from '../prisma/prisma.service';
@@ -36,6 +35,23 @@ import {
 import type { FileStorageService } from '../common/services/file-storage.service';
 import { isDeletedAccountSnapshot } from '../common/utils/deleted-account';
 import { CoordinationService } from '../coordination/coordination.service';
+import { HonorInstructorProposalsService } from '../honors/honor-instructor-proposals.service';
+import {
+  memberAssignmentWhere,
+  normalizeReviewSearch,
+  resolveMemberClubs,
+  resolveSearchMatches,
+  type SearchKind,
+  type SearchMatches,
+  type MemberClub,
+  type ReviewQueueFilters,
+} from '../common/review-queue/review-queue-filters';
+import {
+  evidenceDueAt,
+  evidenceOverdueCutoff,
+  isEvidenceLate,
+} from './evidence-review-sla';
+import type { ResolvedDecisionKind } from './dto/evidence-review-query.dto';
 import {
   assertNoPendingInvestitureAuthorization,
   lockInvestitureAuthorizationEnrollment,
@@ -55,6 +71,12 @@ const CLASS_STATUS_VALIDATED = evidence_validation_enum.VALIDATED;
 const CLASS_STATUS_REJECTED = evidence_validation_enum.REJECTED;
 
 const HONOR_STATUS_PENDING = honor_validation_status_enum.PENDING_REVIEW;
+
+type ResolvedSource = { total: number; items: ResolvedDecisionItem[] };
+const EMPTY_RESOLVED: Promise<ResolvedSource> = Promise.resolve({
+  total: 0,
+  items: [],
+});
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -96,16 +118,136 @@ export type EvidenceItem = {
 /** Club section where the member holds an active assignment (within scope). */
 export type MemberClubSection = {
   club_section_id: number | null;
+  club_id: number | null;
   club_name: string | null;
-  /** Club type of the section (e.g. "Conquistadores"). */
+  /** Club type name of the section (e.g. "Conquistadores"). */
   club_section_name: string | null;
+  club_type: { id: number; name: string } | null;
+  local_field: { id: number; name: string } | null;
 };
 
 const NO_CLUB_SECTION: MemberClubSection = {
   club_section_id: null,
+  club_id: null,
   club_name: null,
   club_section_name: null,
+  club_type: null,
+  local_field: null,
 };
+
+function toMemberClubSection(club: MemberClub): MemberClubSection {
+  return {
+    club_section_id: club.club_section_id,
+    club_id: club.club_id,
+    club_name: club.club_name,
+    club_section_name: club.club_type?.name ?? null,
+    club_type: club.club_type,
+    local_field: club.local_field,
+  };
+}
+
+/** Review SLA fields of a queue item (B1/B7). */
+type PendingSlaFields = {
+  /** `submitted_at` + `EVIDENCE_REVIEW_OVERDUE_DAYS`; null while not submitted. */
+  due_at: Date | null;
+  is_late: boolean;
+};
+
+export type PendingClassItem = EvidenceItem &
+  PendingSlaFields & {
+    class_id: number;
+    /** Key of the class insignia asset (`CQ-01`...); null when the class has none. */
+    class_asset_code: string | null;
+  };
+
+export type PendingHonorItem = EvidenceItem &
+  PendingSlaFields & {
+    honor_id: number;
+    honor_image: string | null;
+    honor_category: { id: number; name: string } | null;
+    requirements_total: number;
+    requirements_completed: number;
+    completion_mode: string;
+    instructor: { kind: 'USER' | 'EXTERNAL'; display_name: string } | null;
+    has_completed_format: boolean;
+  };
+
+export type PendingEvidenceItem = PendingClassItem | PendingHonorItem;
+
+export type PendingEvidencePage = {
+  data: PendingEvidenceItem[];
+  total: number;
+  page: number;
+  limit: number;
+  /** Overdue items of the WHOLE filtered set (not only of this page). */
+  late_total: number;
+};
+
+/** Filters of a request plus what the class search needs from the catalog. */
+type QueueFilterContext = {
+  filters: ReviewQueueFilters;
+  /** Ids matched by `q`, ignoring case and accents (see resolveSearchMatches). */
+  search?: SearchMatches;
+};
+
+export type EvidenceSummaryTab = {
+  pending: number;
+  late: number;
+  oldest_submitted_at: Date | null;
+};
+
+export type EvidenceReviewSummary = {
+  honor: EvidenceSummaryTab;
+  class: EvidenceSummaryTab;
+  /** `null` when the actor does not review instructor proposals. */
+  instructor_proposals: { pending: number } | null;
+  filters: {
+    local_fields: Array<{ id: number; name: string }>;
+    clubs: Array<{
+      id: number;
+      name: string;
+      local_field_id: number;
+      club_type_ids: number[];
+    }>;
+  };
+};
+
+export type ResolvedDecisionItem = {
+  kind: ResolvedDecisionKind;
+  /** user_honor_id / section_progress_id; proposal uuid for `proposal`. */
+  id: number | string;
+  member: { id: string; name: string };
+  club: { id: number; name: string } | null;
+  club_type: { id: number; name: string } | null;
+  local_field: { id: number; name: string } | null;
+  /** Honor name, "Class · Module", or the honor of a proposal. */
+  what: string;
+  honor_id: number | null;
+  honor_image: string | null;
+  honor_category: { id: number; name: string } | null;
+  class_id: number | null;
+  class_name: string | null;
+  class_asset_code: string | null;
+  module_name: string | null;
+  /** Only `proposal`. */
+  current_instructor: unknown;
+  proposed_instructor: unknown;
+  decision: 'APPROVED' | 'REJECTED';
+  decided_at: Date;
+  decided_by_name: string | null;
+  /** Rejection reason; null for approvals (their comment is not stored on the row). */
+  reason: string | null;
+};
+
+export type ResolvedDecisionsPage = {
+  data: ResolvedDecisionItem[];
+  total: number;
+  page: number;
+  limit: number;
+};
+
+/** Window of `GET /evidence-review/resolved` (D4). */
+export const RESOLVED_WINDOW_DAYS = 30;
 
 export type EvidenceFile = {
   evidence_file_id: number;
@@ -129,6 +271,10 @@ export type HonorRequirementReviewItem = {
   requirement_id: number;
   requirement_number: string;
   display_label: string | null;
+  /** Id del requisito padre; `null` si es de primer nivel. */
+  parent_id: number | null;
+  /** Etiqueta completa para mostrar, p. ej. «4e» para el subrequisito «e» del «4». */
+  full_label: string;
   requirement_text: string;
   requires_evidence: boolean;
   completed: boolean;
@@ -160,6 +306,8 @@ type PendingIdentifierRow = {
   item_type: 'class' | 'honor';
   submitted_at: Date;
 };
+
+const MS_PER_DAY = 24 * 60 * 60 * 1000;
 
 export type BulkOperationResult = {
   succeeded: number[];
@@ -261,6 +409,7 @@ export class EvidenceReviewService {
     private readonly coordinationService: CoordinationService,
     @Inject(FILE_STORAGE_SERVICE)
     private readonly fileStorage: FileStorageService,
+    private readonly honorInstructorProposals: HonorInstructorProposalsService,
   ) {}
 
   // ============================================================
@@ -272,56 +421,87 @@ export class EvidenceReviewService {
     type?: EvidenceType,
     page = 1,
     limit = 20,
-  ): Promise<{
-    data: EvidenceItem[];
-    total: number;
-    page: number;
-    limit: number;
-  }> {
+    filters?: ReviewQueueFilters,
+  ): Promise<PendingEvidencePage> {
     const skip = (page - 1) * limit;
     const scopedClubSectionIds =
       await this.resolveCoordinatorSectionScope(actorId);
     if (scopedClubSectionIds?.length === 0) {
-      return { data: [], total: 0, page, limit };
+      return { data: [], total: 0, page, limit, late_total: 0 };
+    }
+    if (type !== undefined && type !== 'class' && type !== 'honor') {
+      return { data: [], total: 0, page, limit, late_total: 0 };
     }
 
+    const ctx = await this.buildFilterContext(
+      filters,
+      type ? [type] : undefined,
+    );
+    const now = new Date();
+    const lateCutoff = evidenceOverdueCutoff(now);
+
     if (type === 'class') {
-      const where = this.buildClassPendingWhere(scopedClubSectionIds);
-      const [total, data] = await Promise.all([
+      const where = this.buildClassPendingWhere(scopedClubSectionIds, ctx);
+      const [total, lateTotal, data] = await Promise.all([
         this.prisma.class_section_progress.count({ where }),
+        this.prisma.class_section_progress.count({
+          where: this.buildClassPendingWhere(
+            scopedClubSectionIds,
+            ctx,
+            lateCutoff,
+          ),
+        }),
         this.getClassPending(scopedClubSectionIds, {
           skip,
           take: limit,
+          ctx,
+          now,
         }),
       ]);
 
-      return { data, total, page, limit };
+      return { data, total, page, limit, late_total: lateTotal };
     }
 
     if (type === 'honor') {
-      const where = this.buildHonorPendingWhere(scopedClubSectionIds);
-      const [total, data] = await Promise.all([
+      const where = this.buildHonorPendingWhere(scopedClubSectionIds, ctx);
+      const [total, lateTotal, data] = await Promise.all([
         this.prisma.users_honors.count({ where }),
+        this.prisma.users_honors.count({
+          where: this.buildHonorPendingWhere(
+            scopedClubSectionIds,
+            ctx,
+            lateCutoff,
+          ),
+        }),
         this.getHonorPending(scopedClubSectionIds, {
           skip,
           take: limit,
+          ctx,
+          now,
         }),
       ]);
 
-      return { data, total, page, limit };
+      return { data, total, page, limit, late_total: lateTotal };
     }
 
-    if (type !== undefined) {
-      return { data: [], total: 0, page, limit };
-    }
-
-    const [identifiers, total] = await Promise.all([
-      this.getCombinedPendingIdentifiers(scopedClubSectionIds, skip, limit),
-      this.getCombinedPendingCount(scopedClubSectionIds),
+    const [identifiers, counts] = await Promise.all([
+      this.getCombinedPendingIdentifiers(
+        scopedClubSectionIds,
+        ctx,
+        skip,
+        limit,
+      ),
+      this.getCombinedPendingCounts(scopedClubSectionIds, ctx, lateCutoff),
     ]);
 
     if (identifiers.length === 0) {
-      return { data: [], total, page, limit };
+      return {
+        data: [],
+        total: counts.total,
+        page,
+        limit,
+        late_total: counts.late,
+      };
     }
 
     const classIds = identifiers
@@ -335,29 +515,55 @@ export class EvidenceReviewService {
       classIds.length > 0
         ? this.getClassPending(scopedClubSectionIds, {
             ids: classIds,
+            ctx,
+            now,
           })
-        : Promise.resolve([] as EvidenceItem[]),
+        : Promise.resolve([] as PendingClassItem[]),
       honorIds.length > 0
         ? this.getHonorPending(scopedClubSectionIds, {
             ids: honorIds,
+            ctx,
+            now,
           })
-        : Promise.resolve([] as EvidenceItem[]),
+        : Promise.resolve([] as PendingHonorItem[]),
     ]);
 
-    const byIdentifier = new Map<string, EvidenceItem>();
+    const byIdentifier = new Map<string, PendingEvidenceItem>();
     for (const item of [...classItems, ...honorItems]) {
       byIdentifier.set(`${item.type}-${item.id}`, item);
     }
 
     const data = identifiers
       .map((item) => byIdentifier.get(`${item.item_type}-${item.id}`))
-      .filter((item): item is EvidenceItem => Boolean(item));
+      .filter((item): item is PendingEvidenceItem => Boolean(item));
 
     return {
       data,
-      total,
+      total: counts.total,
       page,
       limit,
+      late_total: counts.late,
+    };
+  }
+
+  /** Normalizes the request filters and resolves what `q` needs from catalogs. */
+  private async buildFilterContext(
+    filters?: ReviewQueueFilters,
+    kinds: readonly SearchKind[] = ['honor', 'class'],
+  ): Promise<QueueFilterContext> {
+    const q = normalizeReviewSearch(filters?.q);
+    return {
+      filters: {
+        ...(q ? { q } : {}),
+        ...(filters?.local_field_id !== undefined
+          ? { local_field_id: filters.local_field_id }
+          : {}),
+        ...(filters?.club_id !== undefined ? { club_id: filters.club_id } : {}),
+        ...(filters?.club_type_id !== undefined
+          ? { club_type_id: filters.club_type_id }
+          : {}),
+      },
+      search: await resolveSearchMatches(this.prisma, q, kinds),
     };
   }
 
@@ -367,14 +573,17 @@ export class EvidenceReviewService {
       skip?: number;
       take?: number;
       ids?: number[];
+      ctx?: QueueFilterContext;
+      now?: Date;
     },
-  ): Promise<EvidenceItem[]> {
+  ): Promise<PendingClassItem[]> {
     if (scopedClubSectionIds?.length === 0) return [];
     if (options?.ids?.length === 0) return [];
 
+    const now = options?.now ?? new Date();
     const query = {
       where: {
-        ...this.buildClassPendingWhere(scopedClubSectionIds),
+        ...this.buildClassPendingWhere(scopedClubSectionIds, options?.ctx),
         ...(options?.ids
           ? {
               section_progress_id: {
@@ -388,27 +597,33 @@ export class EvidenceReviewService {
           select: USER_NAME_SELECT,
         },
         classes: {
-          select: { name: true, description: true },
+          select: {
+            name: true,
+            description: true,
+            class_id: true,
+            asset_code: true,
+          },
         },
         evidence_files: {
           where: { active: true },
           select: { evidence_file_id: true },
         },
       },
-      orderBy: { submitted_at: 'asc' },
+      orderBy: [{ submitted_at: 'asc' }, { section_progress_id: 'asc' }],
       ...(options?.skip !== undefined ? { skip: options.skip } : {}),
       ...(options?.take !== undefined ? { take: options.take } : {}),
     } satisfies Prisma.class_section_progressFindManyArgs;
 
     const records = await this.prisma.class_section_progress.findMany(query);
-    const [{ sectionsById, modulesById }, clubSectionsByUser] =
-      await Promise.all([
-        this.resolveClassCatalogs(records),
-        this.resolveMemberClubSections(
-          records.map((r) => r.user_id),
-          scopedClubSectionIds,
-        ),
-      ]);
+    const [{ sectionsById, modulesById }, clubsByUser] = await Promise.all([
+      this.resolveClassCatalogs(records),
+      resolveMemberClubs(
+        this.prisma,
+        records.map((r) => r.user_id),
+        scopedClubSectionIds,
+        options?.ctx?.filters,
+      ),
+    ]);
 
     const photosByUser = await this.resolveMemberPhotoUrls(
       records.map((r) => r.users),
@@ -434,7 +649,11 @@ export class EvidenceReviewService {
         submitted_at: r.submitted_at,
         validated_at: r.validated_at,
         rejection_reason: r.rejection_reason,
-        ...(clubSectionsByUser.get(r.user_id) ?? NO_CLUB_SECTION),
+        ...this.memberClubFields(clubsByUser.get(r.user_id)),
+        due_at: evidenceDueAt(r.submitted_at),
+        is_late: isEvidenceLate(r.submitted_at, now),
+        class_id: r.class_id,
+        class_asset_code: r.classes?.asset_code ?? null,
       };
     });
   }
@@ -445,14 +664,17 @@ export class EvidenceReviewService {
       skip?: number;
       take?: number;
       ids?: number[];
+      ctx?: QueueFilterContext;
+      now?: Date;
     },
-  ): Promise<EvidenceItem[]> {
+  ): Promise<PendingHonorItem[]> {
     if (scopedClubSectionIds?.length === 0) return [];
     if (options?.ids?.length === 0) return [];
 
+    const now = options?.now ?? new Date();
     const query = {
       where: {
-        ...this.buildHonorPendingWhere(scopedClubSectionIds),
+        ...this.buildHonorPendingWhere(scopedClubSectionIds, options?.ctx),
         ...(options?.ids
           ? {
               user_honor_id: {
@@ -466,8 +688,17 @@ export class EvidenceReviewService {
           select: USER_NAME_SELECT,
         },
         honors: {
-          select: { honor_id: true, name: true, description: true },
+          select: {
+            honor_id: true,
+            name: true,
+            description: true,
+            honor_image: true,
+            honors_categories: {
+              select: { honor_category_id: true, name: true },
+            },
+          },
         },
+        instructor: { select: instructorUserSelectNoPhoto },
         // Same sources as the detail, so file_count matches its `files`.
         evidence_files: {
           where: { active: true },
@@ -476,6 +707,8 @@ export class EvidenceReviewService {
         user_honor_requirement_progress: {
           where: { active: true, honor_requirements: { active: true } },
           select: {
+            requirement_id: true,
+            completed: true,
             honor_requirements: { select: { honor_id: true } },
             requirement_evidence: {
               where: { active: true },
@@ -484,23 +717,33 @@ export class EvidenceReviewService {
           },
         },
       },
-      orderBy: { submitted_at: 'asc' },
+      orderBy: [{ submitted_at: 'asc' }, { user_honor_id: 'asc' }],
       ...(options?.skip !== undefined ? { skip: options.skip } : {}),
       ...(options?.take !== undefined ? { take: options.take } : {}),
     } satisfies Prisma.users_honorsFindManyArgs;
 
     const records = await this.prisma.users_honors.findMany(query);
-    const clubSectionsByUser = await this.resolveMemberClubSections(
-      records.map((r) => r.user_id),
-      scopedClubSectionIds,
-    );
-
-    const photosByUser = await this.resolveMemberPhotoUrls(
-      records.map((r) => r.users),
-    );
+    const [clubsByUser, leafRequirementsByHonor, photosByUser] =
+      await Promise.all([
+        resolveMemberClubs(
+          this.prisma,
+          records.map((r) => r.user_id),
+          scopedClubSectionIds,
+          options?.ctx?.filters,
+        ),
+        this.resolveLeafRequirementIds(records.map((r) => r.honor_id)),
+        this.resolveMemberPhotoUrls(records.map((r) => r.users)),
+      ]);
 
     return records.map((r) => {
       const fileCount = countHonorEvidenceFiles(r);
+      const leafIds = leafRequirementsByHonor.get(r.honor_id) ?? new Set();
+      const completedLeaves = new Set(
+        r.user_honor_requirement_progress
+          .filter((p) => p.completed && leafIds.has(p.requirement_id))
+          .map((p) => p.requirement_id),
+      );
+      const instructor = toInstructorView(r);
 
       return {
         id: r.user_honor_id,
@@ -518,9 +761,60 @@ export class EvidenceReviewService {
         submitted_at: r.submitted_at,
         validated_at: r.validated_at,
         rejection_reason: r.rejection_reason,
-        ...(clubSectionsByUser.get(r.user_id) ?? NO_CLUB_SECTION),
+        ...this.memberClubFields(clubsByUser.get(r.user_id)),
+        due_at: evidenceDueAt(r.submitted_at),
+        is_late: isEvidenceLate(r.submitted_at, now),
+        honor_id: r.honor_id,
+        honor_image: r.honors?.honor_image ?? null,
+        honor_category: r.honors?.honors_categories
+          ? {
+              id: r.honors.honors_categories.honor_category_id,
+              name: r.honors.honors_categories.name,
+            }
+          : null,
+        requirements_total: leafIds.size,
+        requirements_completed: completedLeaves.size,
+        completion_mode: r.completion_mode ?? 'UNDECIDED',
+        instructor: instructor
+          ? { kind: instructor.kind, display_name: instructor.display_name }
+          : null,
+        has_completed_format:
+          typeof r.document === 'string' && r.document.length > 0,
       };
     });
+  }
+
+  private memberClubFields(club?: MemberClub): MemberClubSection {
+    return club ? toMemberClubSection(club) : NO_CLUB_SECTION;
+  }
+
+  /**
+   * Leaf requirements (the ones that count for progress) of each honor, in
+   * one read for the whole page. Same rule as the review packet: a requirement
+   * that is the parent of another is not counted.
+   */
+  private async resolveLeafRequirementIds(
+    honorIds: number[],
+  ): Promise<Map<number, Set<number>>> {
+    const unique = [...new Set(honorIds)];
+    if (unique.length === 0) return new Map();
+    const requirements = await this.prisma.honor_requirements.findMany({
+      where: { honor_id: { in: unique }, active: true },
+      select: { requirement_id: true, honor_id: true, parent_id: true },
+    });
+    const parents = new Set(
+      requirements
+        .map((requirement) => requirement.parent_id)
+        .filter((id): id is number => id !== null),
+    );
+    const byHonor = new Map<number, Set<number>>();
+    for (const requirement of requirements) {
+      if (parents.has(requirement.requirement_id)) continue;
+      const leaves = byHonor.get(requirement.honor_id) ?? new Set<number>();
+      leaves.add(requirement.requirement_id);
+      byHonor.set(requirement.honor_id, leaves);
+    }
+    return byHonor;
   }
 
   private async resolveClassCatalogs(
@@ -557,161 +851,684 @@ export class EvidenceReviewService {
     };
   }
 
+  /**
+   * Pending class sections. `lateBefore` keeps only the overdue ones
+   * (`submitted_at <= lateBefore`), for `late_total` and the summary.
+   */
   private buildClassPendingWhere(
     scopedClubSectionIds?: number[],
+    ctx?: QueueFilterContext,
+    lateBefore?: Date,
   ): Prisma.class_section_progressWhereInput {
+    const q = ctx?.filters.q;
     return {
       status: CLASS_STATUS_SUBMITTED,
       active: true,
-      submitted_at: { not: null },
+      submitted_at: lateBefore ? { not: null, lte: lateBefore } : { not: null },
       ...NOT_TERMINAL_ENROLLMENT_WHERE,
-      ...this.buildUserSectionScopeWhere(scopedClubSectionIds),
+      ...this.buildUserSectionScopeWhere(scopedClubSectionIds, ctx?.filters),
+      ...(q ? { AND: [this.classSearchWhere(ctx?.search)] } : {}),
     };
   }
 
   private buildHonorPendingWhere(
     scopedClubSectionIds?: number[],
+    ctx?: QueueFilterContext,
+    lateBefore?: Date,
   ): Prisma.users_honorsWhereInput {
+    const q = ctx?.filters.q;
     return {
       validation_status: HONOR_STATUS_PENDING,
       active: true,
-      submitted_at: { not: null },
-      ...this.buildUserSectionScopeWhere(scopedClubSectionIds),
+      submitted_at: lateBefore ? { not: null, lte: lateBefore } : { not: null },
+      ...this.buildUserSectionScopeWhere(scopedClubSectionIds, ctx?.filters),
+      ...(q ? { AND: [this.honorSearchWhere(ctx?.search)] } : {}),
     };
   }
 
+  /** Member name, class name or module name (ids already matched, accent-insensitive). */
+  private classSearchWhere(
+    search?: SearchMatches,
+  ): Prisma.class_section_progressWhereInput {
+    const matched = search?.class;
+    return {
+      OR: [
+        { user_id: { in: matched?.userIds ?? [] } },
+        { class_id: { in: matched?.classIds ?? [] } },
+        { module_id: { in: matched?.moduleIds ?? [] } },
+      ],
+    };
+  }
+
+  /** Member name or honor name (ids already matched, accent-insensitive). */
+  private honorSearchWhere(
+    search?: SearchMatches,
+  ): Prisma.users_honorsWhereInput {
+    const matched = search?.honor;
+    return {
+      OR: [
+        { user_id: { in: matched?.userIds ?? [] } },
+        { honor_id: { in: matched?.honorIds ?? [] } },
+      ],
+    };
+  }
+
+  /**
+   * Oldest-first page of identifiers across both kinds, read with the same
+   * `where` as the counts. Each table gives its first `skip + limit` rows
+   * (id and date only) and the page is cut from the merge: no raw SQL, no
+   * full scan, and the order is the one the counts and the lists use.
+   */
   private async getCombinedPendingIdentifiers(
     scopedClubSectionIds: number[] | undefined,
+    ctx: QueueFilterContext,
     skip: number,
     limit: number,
   ): Promise<PendingIdentifierRow[]> {
     if (scopedClubSectionIds?.length === 0) return [];
 
-    const classScopeFilter = this.buildScopeExistsFilter(
-      scopedClubSectionIds,
-      'csp',
-    );
-    const honorScopeFilter = this.buildScopeExistsFilter(
-      scopedClubSectionIds,
-      'uh',
-    );
-
-    const rows = await this.prisma.$queryRawUnsafe<PendingIdentifierRow[]>(`
-      SELECT
-        ids.id,
-        ids.item_type,
-        ids.submitted_at
-      FROM (
-        SELECT
-          csp.section_progress_id AS id,
-          'class'::text AS item_type,
-          csp.submitted_at AS submitted_at
-        FROM class_section_progress csp
-        WHERE csp.status = '${CLASS_STATUS_SUBMITTED}'
-          AND csp.active = true
-          AND csp.submitted_at IS NOT NULL
-          ${NOT_TERMINAL_ENROLLMENT_SQL}
-          ${classScopeFilter}
-        UNION ALL
-        SELECT
-          uh.user_honor_id AS id,
-          'honor'::text AS item_type,
-          uh.submitted_at AS submitted_at
-        FROM users_honors uh
-        WHERE uh.validation_status = '${HONOR_STATUS_PENDING}'
-          AND uh.active = true
-          AND uh.submitted_at IS NOT NULL
-          ${honorScopeFilter}
-      ) AS ids
-      ORDER BY
-        ids.submitted_at ASC,
-        CASE WHEN ids.item_type = 'class' THEN 0 ELSE 1 END,
-        ids.id ASC
-      LIMIT ${Math.trunc(limit)}
-      OFFSET ${Math.trunc(skip)};
-    `);
-
-    return rows;
-  }
-
-  /**
-   * Pending class + honor evidence the actor sees in
-   * `GET /evidence-review/pending` (no type filter): same coordinator-like
-   * section scope, same combined count as the list total. Out-of-scope roles
-   * make the scope resolver throw a 403.
-   */
-  async countPending(actorId: string): Promise<number> {
-    const scopedClubSectionIds =
-      await this.resolveCoordinatorSectionScope(actorId);
-    if (scopedClubSectionIds?.length === 0) {
-      return 0;
-    }
-    return this.getCombinedPendingCount(scopedClubSectionIds);
-  }
-
-  /**
-   * Oldest of `countPending`: the earlier of the oldest class and honor
-   * submission, from the same two `where` builders and section scope.
-   */
-  async oldestPending(actorId: string): Promise<Date | null> {
-    const scopedClubSectionIds =
-      await this.resolveCoordinatorSectionScope(actorId);
-    if (scopedClubSectionIds?.length === 0) {
-      return null;
-    }
+    const take = skip + limit;
     const [classes, honors] = await Promise.all([
-      this.prisma.class_section_progress.aggregate({
-        where: this.buildClassPendingWhere(scopedClubSectionIds),
-        _min: { submitted_at: true },
+      this.prisma.class_section_progress.findMany({
+        where: this.buildClassPendingWhere(scopedClubSectionIds, ctx),
+        select: { section_progress_id: true, submitted_at: true },
+        orderBy: [{ submitted_at: 'asc' }, { section_progress_id: 'asc' }],
+        take,
       }),
-      this.prisma.users_honors.aggregate({
-        where: this.buildHonorPendingWhere(scopedClubSectionIds),
-        _min: { submitted_at: true },
+      this.prisma.users_honors.findMany({
+        where: this.buildHonorPendingWhere(scopedClubSectionIds, ctx),
+        select: { user_honor_id: true, submitted_at: true },
+        orderBy: [{ submitted_at: 'asc' }, { user_honor_id: 'asc' }],
+        take,
       }),
     ]);
-    const dates = [classes._min.submitted_at, honors._min.submitted_at].filter(
-      (date): date is Date => date !== null,
+
+    const rows: PendingIdentifierRow[] = [
+      ...classes.map((row) => ({
+        id: row.section_progress_id,
+        item_type: 'class' as const,
+        submitted_at: row.submitted_at as Date,
+      })),
+      ...honors.map((row) => ({
+        id: row.user_honor_id,
+        item_type: 'honor' as const,
+        submitted_at: row.submitted_at as Date,
+      })),
+    ];
+    rows.sort(
+      (a, b) =>
+        a.submitted_at.getTime() - b.submitted_at.getTime() ||
+        (a.item_type === b.item_type ? 0 : a.item_type === 'class' ? -1 : 1) ||
+        a.id - b.id,
     );
-    return dates.length === 0 ? null : dates.reduce((a, b) => (a < b ? a : b));
+    return rows.slice(skip, skip + limit);
   }
 
-  private async getCombinedPendingCount(
+  /** Honors waiting for review in the actor's scope (review-queue badge, B2). */
+  async countPendingHonors(actorId: string): Promise<number> {
+    const scopedClubSectionIds =
+      await this.resolveCoordinatorSectionScope(actorId);
+    if (scopedClubSectionIds?.length === 0) return 0;
+    return this.prisma.users_honors.count({
+      where: this.buildHonorPendingWhere(scopedClubSectionIds),
+    });
+  }
+
+  /** Oldest `submitted_at` of `countPendingHonors`: same `where`. */
+  async oldestPendingHonors(actorId: string): Promise<Date | null> {
+    const scopedClubSectionIds =
+      await this.resolveCoordinatorSectionScope(actorId);
+    if (scopedClubSectionIds?.length === 0) return null;
+    const { _min } = await this.prisma.users_honors.aggregate({
+      where: this.buildHonorPendingWhere(scopedClubSectionIds),
+      _min: { submitted_at: true },
+    });
+    return _min.submitted_at;
+  }
+
+  /** Class requirements waiting for review in the actor's scope. */
+  async countPendingClasses(actorId: string): Promise<number> {
+    const scopedClubSectionIds =
+      await this.resolveCoordinatorSectionScope(actorId);
+    if (scopedClubSectionIds?.length === 0) return 0;
+    return this.prisma.class_section_progress.count({
+      where: this.buildClassPendingWhere(scopedClubSectionIds),
+    });
+  }
+
+  /** Oldest `submitted_at` of `countPendingClasses`: same `where`. */
+  async oldestPendingClasses(actorId: string): Promise<Date | null> {
+    const scopedClubSectionIds =
+      await this.resolveCoordinatorSectionScope(actorId);
+    if (scopedClubSectionIds?.length === 0) return null;
+    const { _min } = await this.prisma.class_section_progress.aggregate({
+      where: this.buildClassPendingWhere(scopedClubSectionIds),
+      _min: { submitted_at: true },
+    });
+    return _min.submitted_at;
+  }
+
+  private async getCombinedPendingCounts(
     scopedClubSectionIds?: number[],
-  ): Promise<number> {
-    const [classCount, honorCount] = await Promise.all([
-      this.prisma.class_section_progress.count({
-        where: this.buildClassPendingWhere(scopedClubSectionIds),
-      }),
-      this.prisma.users_honors.count({
-        where: this.buildHonorPendingWhere(scopedClubSectionIds),
-      }),
+    ctx?: QueueFilterContext,
+    lateBefore?: Date,
+  ): Promise<{ total: number; late: number }> {
+    const [classCount, honorCount, lateClasses, lateHonors] = await Promise.all(
+      [
+        this.prisma.class_section_progress.count({
+          where: this.buildClassPendingWhere(scopedClubSectionIds, ctx),
+        }),
+        this.prisma.users_honors.count({
+          where: this.buildHonorPendingWhere(scopedClubSectionIds, ctx),
+        }),
+        lateBefore
+          ? this.prisma.class_section_progress.count({
+              where: this.buildClassPendingWhere(
+                scopedClubSectionIds,
+                ctx,
+                lateBefore,
+              ),
+            })
+          : Promise.resolve(0),
+        lateBefore
+          ? this.prisma.users_honors.count({
+              where: this.buildHonorPendingWhere(
+                scopedClubSectionIds,
+                ctx,
+                lateBefore,
+              ),
+            })
+          : Promise.resolve(0),
+      ],
+    );
+
+    return {
+      total: classCount + honorCount,
+      late: lateClasses + lateHonors,
+    };
+  }
+
+  // ============================================================
+  // GET /evidence-review/summary
+  // ============================================================
+
+  /**
+   * Counts per tab and the filter options, limited to the actor's scope.
+   * `late` uses the same SLA cutoff as the list (`EVIDENCE_REVIEW_OVERDUE_DAYS`).
+   * The proposals block is `null` for actors that are not Campo Local reviewers.
+   */
+  async getSummary(actorId: string): Promise<EvidenceReviewSummary> {
+    const scopedClubSectionIds =
+      await this.resolveCoordinatorSectionScope(actorId);
+    const proposals = await this.proposalsPendingOrNull(actorId);
+    if (scopedClubSectionIds?.length === 0) {
+      return {
+        honor: { pending: 0, late: 0, oldest_submitted_at: null },
+        class: { pending: 0, late: 0, oldest_submitted_at: null },
+        instructor_proposals: proposals,
+        filters: { local_fields: [], clubs: [] },
+      };
+    }
+
+    const lateCutoff = evidenceOverdueCutoff(new Date());
+    const honorWhere = this.buildHonorPendingWhere(scopedClubSectionIds);
+    const classWhere = this.buildClassPendingWhere(scopedClubSectionIds);
+    const [honorPending, honorLate, honorOldest, classPending, classLate] =
+      await Promise.all([
+        this.prisma.users_honors.count({ where: honorWhere }),
+        this.prisma.users_honors.count({
+          where: this.buildHonorPendingWhere(
+            scopedClubSectionIds,
+            undefined,
+            lateCutoff,
+          ),
+        }),
+        this.prisma.users_honors.aggregate({
+          where: honorWhere,
+          _min: { submitted_at: true },
+        }),
+        this.prisma.class_section_progress.count({ where: classWhere }),
+        this.prisma.class_section_progress.count({
+          where: this.buildClassPendingWhere(
+            scopedClubSectionIds,
+            undefined,
+            lateCutoff,
+          ),
+        }),
+      ]);
+    const classOldest = await this.prisma.class_section_progress.aggregate({
+      where: classWhere,
+      _min: { submitted_at: true },
+    });
+
+    return {
+      honor: {
+        pending: honorPending,
+        late: honorLate,
+        oldest_submitted_at: honorOldest._min.submitted_at,
+      },
+      class: {
+        pending: classPending,
+        late: classLate,
+        oldest_submitted_at: classOldest._min.submitted_at,
+      },
+      instructor_proposals: proposals,
+      filters: await this.buildSummaryFilters(scopedClubSectionIds),
+    };
+  }
+
+  private async proposalsPendingOrNull(
+    actorId: string,
+  ): Promise<{ pending: number } | null> {
+    const pending =
+      await this.honorInstructorProposals.countPendingOrNull(actorId);
+    return pending === null ? null : { pending };
+  }
+
+  /**
+   * Clubs (and their local fields) of the actor's scope that have something
+   * pending, in one query over sections: no id lists, no per-row reads.
+   */
+  private async buildSummaryFilters(
+    scopedClubSectionIds?: number[],
+  ): Promise<EvidenceReviewSummary['filters']> {
+    const pendingHonor: Prisma.users_honorsWhereInput = {
+      validation_status: HONOR_STATUS_PENDING,
+      active: true,
+      submitted_at: { not: null },
+    };
+    const pendingClass: Prisma.class_section_progressWhereInput = {
+      status: CLASS_STATUS_SUBMITTED,
+      active: true,
+      submitted_at: { not: null },
+      ...NOT_TERMINAL_ENROLLMENT_WHERE,
+    };
+    const sections = await this.prisma.club_sections.findMany({
+      where: {
+        ...(scopedClubSectionIds !== undefined
+          ? { club_section_id: { in: scopedClubSectionIds } }
+          : {}),
+        main_club_id: { not: null },
+        club_role_assignments: {
+          some: {
+            active: true,
+            status: 'active',
+            users: {
+              OR: [
+                { users_honors: { some: pendingHonor } },
+                { class_section_progress: { some: pendingClass } },
+              ],
+            },
+          },
+        },
+      },
+      select: {
+        club_type_id: true,
+        clubs: {
+          select: {
+            club_id: true,
+            name: true,
+            local_field_id: true,
+            local_fields: { select: { name: true } },
+          },
+        },
+      },
+    });
+
+    const localFields = new Map<number, string>();
+    const clubs = new Map<
+      number,
+      {
+        id: number;
+        name: string;
+        local_field_id: number;
+        club_type_ids: Set<number>;
+      }
+    >();
+    for (const section of sections) {
+      const club = section.clubs;
+      if (!club) continue;
+      localFields.set(club.local_field_id, club.local_fields.name);
+      const entry = clubs.get(club.club_id) ?? {
+        id: club.club_id,
+        name: club.name,
+        local_field_id: club.local_field_id,
+        club_type_ids: new Set<number>(),
+      };
+      entry.club_type_ids.add(section.club_type_id);
+      clubs.set(club.club_id, entry);
+    }
+
+    const byName = (a: { name: string }, b: { name: string }) =>
+      a.name.localeCompare(b.name);
+    return {
+      local_fields: [...localFields.entries()]
+        .map(([id, name]) => ({ id, name }))
+        .sort(byName),
+      clubs: [...clubs.values()]
+        .map((club) => ({
+          id: club.id,
+          name: club.name,
+          local_field_id: club.local_field_id,
+          club_type_ids: [...club.club_type_ids].sort((a, b) => a - b),
+        }))
+        .sort(byName),
+    };
+  }
+
+  // ============================================================
+  // GET /evidence-review/resolved
+  // ============================================================
+
+  /**
+   * Decisions of the last 30 days (D4), newest first: honors and class
+   * requirements from the row that records the decision (`validated_by_id` /
+   * `validated_at`, written by approve AND reject), and instructor proposals
+   * (`reviewed_by_id` / `reviewed_at`) only for proposals reviewers. Each
+   * source gives its newest `skip + limit` rows and the page is cut from the
+   * merge; every name is read in one batch per source.
+   */
+  async getResolved(
+    actorId: string,
+    options: {
+      type?: ResolvedDecisionKind;
+      page?: number;
+      limit?: number;
+      filters?: ReviewQueueFilters;
+    } = {},
+  ): Promise<ResolvedDecisionsPage> {
+    const page = options.page ?? 1;
+    const limit = options.limit ?? 20;
+    const skip = (page - 1) * limit;
+    const scopedClubSectionIds =
+      await this.resolveCoordinatorSectionScope(actorId);
+    const inScope = scopedClubSectionIds?.length !== 0;
+    const ctx = await this.buildFilterContext(
+      options.filters,
+      options.type === undefined
+        ? undefined
+        : [options.type === 'class' ? 'class' : 'honor'],
+    );
+    const since = new Date(Date.now() - RESOLVED_WINDOW_DAYS * MS_PER_DAY);
+    const take = skip + limit;
+    const wants = (kind: ResolvedDecisionKind) =>
+      options.type === undefined || options.type === kind;
+
+    const proposalsAllowed =
+      wants('proposal') &&
+      (await this.honorInstructorProposals.isReviewer(actorId));
+
+    const [honors, classes, proposals] = await Promise.all([
+      wants('honor') && inScope
+        ? this.getResolvedHonors(scopedClubSectionIds, ctx, since, take)
+        : EMPTY_RESOLVED,
+      wants('class') && inScope
+        ? this.getResolvedClasses(scopedClubSectionIds, ctx, since, take)
+        : EMPTY_RESOLVED,
+      proposalsAllowed
+        ? this.getResolvedProposals(actorId, ctx, since, take)
+        : EMPTY_RESOLVED,
     ]);
 
-    return classCount + honorCount;
+    const merged = [...honors.items, ...classes.items, ...proposals.items].sort(
+      (a, b) =>
+        b.decided_at.getTime() - a.decided_at.getTime() ||
+        a.kind.localeCompare(b.kind) ||
+        String(a.id).localeCompare(String(b.id)),
+    );
+
+    return {
+      data: merged.slice(skip, skip + limit),
+      total: honors.total + classes.total + proposals.total,
+      page,
+      limit,
+    };
   }
 
-  private buildScopeExistsFilter(
+  private async getResolvedHonors(
     scopedClubSectionIds: number[] | undefined,
-    tableAlias: 'csp' | 'uh',
-  ): string {
-    if (scopedClubSectionIds === undefined) return '';
+    ctx: QueueFilterContext,
+    since: Date,
+    take: number,
+  ): Promise<ResolvedSource> {
+    const q = ctx.filters.q;
+    const where: Prisma.users_honorsWhereInput = {
+      validation_status: {
+        in: [
+          honor_validation_status_enum.APPROVED,
+          honor_validation_status_enum.REJECTED,
+        ],
+      },
+      active: true,
+      validated_by_id: { not: null },
+      // Reviewed, not imported: certificate imports approve in the same
+      // instant they submit (`validated_at = submitted_at`).
+      validated_at: {
+        gte: since,
+        gt: this.prisma.users_honors.fields.submitted_at,
+      },
+      ...this.buildUserSectionScopeWhere(scopedClubSectionIds, ctx.filters),
+      ...(q ? { AND: [this.honorSearchWhere(ctx?.search)] } : {}),
+    };
+    const [records, total] = await Promise.all([
+      this.prisma.users_honors.findMany({
+        where,
+        include: {
+          users: { select: USER_NAME_SELECT },
+          honors: {
+            select: {
+              honor_id: true,
+              name: true,
+              honor_image: true,
+              honors_categories: {
+                select: { honor_category_id: true, name: true },
+              },
+            },
+          },
+          validator: { select: { name: true, paternal_last_name: true } },
+        },
+        orderBy: [{ validated_at: 'desc' }, { user_honor_id: 'asc' }],
+        take,
+      }),
+      this.prisma.users_honors.count({ where }),
+    ]);
+    const clubs = await resolveMemberClubs(
+      this.prisma,
+      records.map((r) => r.user_id),
+      scopedClubSectionIds,
+      ctx.filters,
+    );
 
-    const normalizedClubSectionIds = scopedClubSectionIds
-      .map((id) => Math.trunc(id))
-      .filter((id) => Number.isFinite(id));
+    return {
+      total,
+      items: records.map((r) => {
+        const name = r.honors?.name ?? `Especialidad #${r.honor_id}`;
+        return {
+          ...this.baseResolvedItem(
+            'honor',
+            r.user_honor_id,
+            r.users,
+            clubs.get(r.user_id),
+          ),
+          what: name,
+          honor_id: r.honor_id,
+          honor_image: r.honors?.honor_image ?? null,
+          honor_category: r.honors?.honors_categories
+            ? {
+                id: r.honors.honors_categories.honor_category_id,
+                name: r.honors.honors_categories.name,
+              }
+            : null,
+          decision:
+            r.validation_status === honor_validation_status_enum.APPROVED
+              ? 'APPROVED'
+              : 'REJECTED',
+          decided_at: r.validated_at as Date,
+          decided_by_name: r.validator ? buildMemberName(r.validator) : null,
+          reason: r.rejection_reason,
+        };
+      }),
+    };
+  }
 
-    if (normalizedClubSectionIds.length === 0) return '';
+  private async getResolvedClasses(
+    scopedClubSectionIds: number[] | undefined,
+    ctx: QueueFilterContext,
+    since: Date,
+    take: number,
+  ): Promise<ResolvedSource> {
+    const q = ctx.filters.q;
+    const where: Prisma.class_section_progressWhereInput = {
+      status: { in: [CLASS_STATUS_VALIDATED, CLASS_STATUS_REJECTED] },
+      active: true,
+      validated_by_id: { not: null },
+      validated_at: { gte: since },
+      ...this.buildUserSectionScopeWhere(scopedClubSectionIds, ctx.filters),
+      ...(q ? { AND: [this.classSearchWhere(ctx.search)] } : {}),
+    };
+    const [records, total] = await Promise.all([
+      this.prisma.class_section_progress.findMany({
+        where,
+        include: {
+          users: { select: USER_NAME_SELECT },
+          classes: { select: { class_id: true, name: true, asset_code: true } },
+          validated_by_user: {
+            select: { name: true, paternal_last_name: true },
+          },
+        },
+        orderBy: [{ validated_at: 'desc' }, { section_progress_id: 'asc' }],
+        take,
+      }),
+      this.prisma.class_section_progress.count({ where }),
+    ]);
+    const [{ modulesById }, clubs] = await Promise.all([
+      this.resolveClassCatalogs(records),
+      resolveMemberClubs(
+        this.prisma,
+        records.map((r) => r.user_id),
+        scopedClubSectionIds,
+        ctx.filters,
+      ),
+    ]);
 
-    return `
-      AND EXISTS (
-        SELECT 1
-        FROM club_role_assignments cra
-        WHERE cra.user_id = ${tableAlias}.user_id
-          AND cra.active = true
-          AND cra.status = 'active'
-          AND cra.club_section_id IN (${normalizedClubSectionIds.join(',')})
-      )
-    `;
+    return {
+      total,
+      items: records.map((r) => {
+        const className = r.classes?.name ?? `Clase #${r.class_id}`;
+        const moduleName = modulesById.get(r.module_id)?.name ?? null;
+        return {
+          ...this.baseResolvedItem(
+            'class',
+            r.section_progress_id,
+            r.users,
+            clubs.get(r.user_id),
+          ),
+          what: moduleName ? `${className} · ${moduleName}` : className,
+          class_id: r.class_id,
+          class_name: className,
+          class_asset_code: r.classes?.asset_code ?? null,
+          module_name: moduleName,
+          decision:
+            r.status === CLASS_STATUS_VALIDATED ? 'APPROVED' : 'REJECTED',
+          decided_at: r.validated_at as Date,
+          decided_by_name: r.validated_by_user
+            ? buildMemberName(r.validated_by_user)
+            : null,
+          reason: r.rejection_reason,
+        };
+      }),
+    };
+  }
+
+  private async getResolvedProposals(
+    actorId: string,
+    ctx: QueueFilterContext,
+    since: Date,
+    take: number,
+  ): Promise<ResolvedSource> {
+    const { items, total } = await this.honorInstructorProposals.listResolved(
+      actorId,
+      { since, filters: ctx.filters, skip: 0, take },
+    );
+    return {
+      total,
+      items: items.map(({ row, item }) => ({
+        ...this.baseResolvedItem(
+          'proposal',
+          row.proposal_id,
+          {
+            user_id: item.member.user_id,
+            display_name: item.member.display_name,
+          },
+          {
+            club_section_id: null,
+            club_id: item.member.club?.id ?? null,
+            club_name: item.member.club?.name ?? null,
+            club_type: item.member.club_type,
+            local_field: item.member.local_field,
+          },
+        ),
+        what: item.honor.name,
+        honor_id: item.honor.honor_id,
+        honor_image: item.honor.honor_image,
+        honor_category: item.honor.category
+          ? {
+              id: item.honor.category.honor_category_id,
+              name: item.honor.category.name,
+            }
+          : null,
+        current_instructor: item.current_instructor,
+        proposed_instructor: item.proposed_instructor,
+        decision: row.status === 'APPROVED' ? 'APPROVED' : 'REJECTED',
+        decided_at: row.reviewed_at as Date,
+        decided_by_name: row.reviewed_by
+          ? buildMemberName(row.reviewed_by)
+          : null,
+        reason: row.rejection_reason,
+      })),
+    };
+  }
+
+  /** Fields every resolved item carries; each source overrides what applies. */
+  private baseResolvedItem(
+    kind: ResolvedDecisionKind,
+    id: number | string,
+    member:
+      | {
+          user_id: string;
+          name?: string | null;
+          paternal_last_name?: string | null;
+        }
+      | { user_id: string; display_name: string },
+    club?: MemberClub,
+  ): ResolvedDecisionItem {
+    const name =
+      'display_name' in member ? member.display_name : buildMemberName(member);
+    return {
+      kind,
+      id,
+      member: { id: member.user_id, name },
+      club:
+        club?.club_id !== null && club?.club_id !== undefined
+          ? { id: club.club_id, name: club.club_name ?? '' }
+          : null,
+      club_type: club?.club_type ?? null,
+      local_field: club?.local_field ?? null,
+      what: '',
+      honor_id: null,
+      honor_image: null,
+      honor_category: null,
+      class_id: null,
+      class_name: null,
+      class_asset_code: null,
+      module_name: null,
+      current_instructor: null,
+      proposed_instructor: null,
+      decision: 'APPROVED',
+      decided_at: new Date(0),
+      decided_by_name: null,
+      reason: null,
+    };
   }
 
   // ============================================================
@@ -952,6 +1769,17 @@ export class EvidenceReviewService {
       progressRows.map((progress) => [progress.requirement_id, progress]),
     );
 
+    const ownLabel = (requirement: {
+      display_label: string | null;
+      requirement_number: number | string;
+    }) => requirement.display_label ?? String(requirement.requirement_number);
+    const requirementById = new Map(
+      requirements.map((requirement) => [
+        requirement.requirement_id,
+        requirement,
+      ]),
+    );
+
     const requirementsPacket: HonorRequirementReviewItem[] = await Promise.all(
       requirements.map(async (requirement) => {
         const progress = progressByRequirement.get(requirement.requirement_id);
@@ -969,6 +1797,12 @@ export class EvidenceReviewService {
           requirement_id: requirement.requirement_id,
           requirement_number: String(requirement.requirement_number),
           display_label: requirement.display_label,
+          parent_id: requirement.parent_id ?? null,
+          full_label:
+            requirement.parent_id !== null &&
+            requirementById.has(requirement.parent_id)
+              ? `${ownLabel(requirementById.get(requirement.parent_id)!)}${ownLabel(requirement)}`
+              : ownLabel(requirement),
           requirement_text: requirement.requirement_text,
           requires_evidence: requirement.requires_evidence,
           completed: progress?.completed ?? false,
@@ -1565,64 +2399,26 @@ export class EvidenceReviewService {
     userIds: string[],
     scopedClubSectionIds?: number[],
   ): Promise<Map<string, MemberClubSection>> {
-    const uniqueUserIds = [...new Set(userIds)];
-    if (uniqueUserIds.length === 0 || scopedClubSectionIds?.length === 0) {
-      return new Map();
-    }
-
-    const assignments = await this.prisma.club_role_assignments.findMany({
-      where: {
-        user_id: { in: uniqueUserIds },
-        active: true,
-        status: 'active',
-        club_section_id:
-          scopedClubSectionIds === undefined
-            ? { not: null }
-            : { in: scopedClubSectionIds },
-      },
-      orderBy: { start_date: 'desc' },
-      select: {
-        user_id: true,
-        club_section_id: true,
-        club_sections: {
-          select: {
-            club_types: { select: { name: true } },
-            clubs: { select: { name: true } },
-          },
-        },
-      },
-    });
-
-    const byUser = new Map<string, MemberClubSection>();
-    for (const assignment of assignments) {
-      if (byUser.has(assignment.user_id)) continue;
-      byUser.set(assignment.user_id, {
-        club_section_id: assignment.club_section_id,
-        club_name: assignment.club_sections?.clubs?.name ?? null,
-        club_section_name: assignment.club_sections?.club_types?.name ?? null,
-      });
-    }
-    return byUser;
+    const clubs = await resolveMemberClubs(
+      this.prisma,
+      userIds,
+      scopedClubSectionIds,
+    );
+    return new Map(
+      [...clubs.entries()].map(([userId, club]) => [
+        userId,
+        toMemberClubSection(club),
+      ]),
+    );
   }
 
   private buildUserSectionScopeWhere(
     scopedClubSectionIds?: number[],
+    filters?: ReviewQueueFilters,
   ):
     | Pick<Prisma.class_section_progressWhereInput, 'users'>
     | Pick<Prisma.users_honorsWhereInput, 'users'> {
-    if (scopedClubSectionIds === undefined) return {};
-
-    return {
-      users: {
-        club_role_assignments: {
-          some: {
-            club_section_id: { in: scopedClubSectionIds },
-            active: true,
-            status: 'active',
-          },
-        },
-      },
-    };
+    return memberAssignmentWhere(scopedClubSectionIds, filters);
   }
 
   private async lockClassProgress(

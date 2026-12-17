@@ -80,11 +80,12 @@ describe('ReviewQueueCountsService', () => {
     countPending: jest.fn(),
     oldestPending: jest.fn(),
   };
-  const validation = {
+  const evidenceReview = {
     countPendingHonors: jest.fn(),
     oldestPendingHonors: jest.fn(),
+    countPendingClasses: jest.fn(),
+    oldestPendingClasses: jest.fn(),
   };
-  const evidenceReview = { countPending: jest.fn(), oldestPending: jest.fn() };
   const instructorProposals = {
     countPending: jest.fn(),
     oldestPending: jest.fn(),
@@ -122,7 +123,6 @@ describe('ReviewQueueCountsService', () => {
     requests as never,
     membershipRequests as never,
     enrollmentReview as never,
-    validation as never,
     evidenceReview as never,
     instructorProposals as never,
     investitures as never,
@@ -158,8 +158,8 @@ describe('ReviewQueueCountsService', () => {
       oldest: day(30),
     });
     enrollmentReview.countPending.mockResolvedValue(4);
-    validation.countPendingHonors.mockResolvedValue(5);
-    evidenceReview.countPending.mockResolvedValue(6);
+    evidenceReview.countPendingHonors.mockResolvedValue(5);
+    evidenceReview.countPendingClasses.mockResolvedValue(6);
     instructorProposals.countPending.mockResolvedValue(7);
     ecclesiasticalYear.getCurrentYear.mockResolvedValue({ year_id: 2026 });
     investitures.countPendingPeople.mockResolvedValue(8);
@@ -174,8 +174,8 @@ describe('ReviewQueueCountsService', () => {
       role_assignments: day(2),
     });
     enrollmentReview.oldestPending.mockResolvedValue(day(4));
-    validation.oldestPendingHonors.mockResolvedValue(day(5));
-    evidenceReview.oldestPending.mockResolvedValue(day(6));
+    evidenceReview.oldestPendingHonors.mockResolvedValue(day(5));
+    evidenceReview.oldestPendingClasses.mockResolvedValue(day(6));
     instructorProposals.oldestPending.mockResolvedValue(day(7));
     investitures.oldestPendingRequest.mockResolvedValue(day(8));
     certificateImports.oldestPending.mockResolvedValue(day(9));
@@ -203,8 +203,8 @@ describe('ReviewQueueCountsService', () => {
     }
     expect(requests.countPendingVisible).not.toHaveBeenCalled();
     expect(enrollmentReview.countPending).not.toHaveBeenCalled();
-    expect(validation.countPendingHonors).not.toHaveBeenCalled();
-    expect(evidenceReview.countPending).not.toHaveBeenCalled();
+    expect(evidenceReview.countPendingHonors).not.toHaveBeenCalled();
+    expect(evidenceReview.countPendingClasses).not.toHaveBeenCalled();
     expect(instructorProposals.countPending).not.toHaveBeenCalled();
     expect(certificateImports.countPending).not.toHaveBeenCalled();
     expect(institutionalCertificates.countPendingReview).not.toHaveBeenCalled();
@@ -259,10 +259,10 @@ describe('ReviewQueueCountsService', () => {
 
   it('keeps a Forbidden queue as null and the others as numbers', async () => {
     superAdmin();
-    validation.countPendingHonors.mockRejectedValue(
+    evidenceReview.countPendingHonors.mockRejectedValue(
       new ForbiddenException('nope'),
     );
-    evidenceReview.countPending.mockRejectedValue(
+    evidenceReview.countPendingClasses.mockRejectedValue(
       new AppForbiddenException(ErrorCode.ADMIN_USER_SCOPE_MISSING),
     );
 
@@ -310,6 +310,39 @@ describe('ReviewQueueCountsService', () => {
     expect(counts.instructor_proposals).toBeNull();
     expect(counts.certificate_imports).toBeNull();
     expect(counts.institutional_certificates).toBeNull();
+  });
+
+  it('counts honors and class requirements apart, with the evidence-review guard (B5)', async () => {
+    authorizationContext.resolveUserAuthorization.mockResolvedValue(
+      profile(['coordinator'], ['validation:review']),
+    );
+    evidenceReview.countPendingHonors.mockResolvedValue(2);
+    evidenceReview.countPendingClasses.mockResolvedValue(9);
+
+    const counts = await service.getCounts('actor-1');
+
+    expect(counts.honors).toBe(2);
+    expect(counts.evidence).toBe(9);
+    expect(evidenceReview.countPendingHonors).toHaveBeenCalledWith('actor-1');
+    expect(evidenceReview.countPendingClasses).toHaveBeenCalledWith('actor-1');
+  });
+
+  it('does not show honors or evidence to who cannot open /evidence-review (validation:read alone, or a role outside the guard)', async () => {
+    authorizationContext.resolveUserAuthorization.mockResolvedValue(
+      profile(['user'], ['validation:read']),
+    );
+    let counts = await service.getCounts('actor-1');
+    expect(counts.honors).toBeNull();
+    expect(counts.evidence).toBeNull();
+
+    authorizationContext.resolveUserAuthorization.mockResolvedValue(
+      profile(['pastor'], ['validation:review']),
+    );
+    counts = await service.getCounts('actor-1');
+    expect(counts.honors).toBeNull();
+    expect(counts.evidence).toBeNull();
+    expect(evidenceReview.countPendingHonors).not.toHaveBeenCalled();
+    expect(evidenceReview.countPendingClasses).not.toHaveBeenCalled();
   });
 
   it('gives an admin anchored to a local field the field-scoped certification actor', async () => {
@@ -374,9 +407,13 @@ describe('ReviewQueueCountsService', () => {
 
     it('is null, and reads nothing, where the count is 0 or null', async () => {
       authorizationContext.resolveUserAuthorization.mockResolvedValue(
-        profile(['user'], ['validation:read', 'club_enrollments:validate']),
+        profile(
+          ['coordinator'],
+          ['validation:review', 'club_enrollments:validate'],
+        ),
       );
-      validation.countPendingHonors.mockResolvedValue(0);
+      evidenceReview.countPendingHonors.mockResolvedValue(0);
+      evidenceReview.countPendingClasses.mockResolvedValue(0);
       enrollmentReview.countPending.mockRejectedValue(
         new ForbiddenException('nope'),
       );
@@ -394,7 +431,7 @@ describe('ReviewQueueCountsService', () => {
       for (const key of ALL_KEYS) {
         expect(oldest[key]).toBeNull();
       }
-      expect(validation.oldestPendingHonors).not.toHaveBeenCalled();
+      expect(evidenceReview.oldestPendingHonors).not.toHaveBeenCalled();
       expect(enrollmentReview.oldestPending).not.toHaveBeenCalled();
       expect(requests.oldestPendingVisible).not.toHaveBeenCalled();
     });
@@ -417,7 +454,7 @@ describe('ReviewQueueCountsService', () => {
 
     it('treats a Forbidden oldest like a Forbidden count: null, not logged', async () => {
       superAdmin();
-      validation.oldestPendingHonors.mockRejectedValue(
+      evidenceReview.oldestPendingHonors.mockRejectedValue(
         new AppForbiddenException(ErrorCode.ADMIN_USER_SCOPE_MISSING),
       );
 

@@ -25,7 +25,6 @@ import { InvestitureAuthorizationRequestService } from '../investiture-requests/
 import { MembershipRequestsService } from '../membership-requests/membership-requests.service';
 import { RequestsService } from '../requests/requests.service';
 import { ServiceCredentialReviewService } from '../service-credentials/service-credential-review.service';
-import { ValidationService } from '../validation/validation.service';
 import type {
   MembershipPendingSectionDto,
   ReviewQueueCountsDto,
@@ -112,7 +111,6 @@ export class ReviewQueueCountsService {
     private readonly requests: RequestsService,
     private readonly membershipRequests: MembershipRequestsService,
     private readonly enrollmentReview: ClubEnrollmentReviewService,
-    private readonly validation: ValidationService,
     private readonly evidenceReview: EvidenceReviewService,
     private readonly instructorProposals: HonorInstructorProposalsService,
     private readonly investitures: InvestitureAuthorizationRequestService,
@@ -207,17 +205,20 @@ export class ReviewQueueCountsService {
         () => this.enrollmentReview.countPending(actorId),
         () => this.enrollmentReview.oldestPending(actorId),
       ],
+      // `honors` and `evidence` are the two tabs of the evidence review: the
+      // same guard, the same section scope and the same `where` as
+      // `GET /evidence-review/summary`. Honors are not counted in `evidence`.
       [
         'honors',
-        hasPermission('validation:read'),
-        () => this.validation.countPendingHonors(actorId),
-        () => this.validation.oldestPendingHonors(actorId),
+        hasPermission('validation:review') && hasRole(EVIDENCE_REVIEW_ROLES),
+        () => this.evidenceReview.countPendingHonors(actorId),
+        () => this.evidenceReview.oldestPendingHonors(actorId),
       ],
       [
         'evidence',
         hasPermission('validation:review') && hasRole(EVIDENCE_REVIEW_ROLES),
-        () => this.evidenceReview.countPending(actorId),
-        () => this.evidenceReview.oldestPending(actorId),
+        () => this.evidenceReview.countPendingClasses(actorId),
+        () => this.evidenceReview.oldestPendingClasses(actorId),
       ],
       [
         'instructor_proposals',
