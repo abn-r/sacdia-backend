@@ -4,7 +4,9 @@ import { IsIn, IsInt, IsOptional, IsString, Max, Min } from 'class-validator';
 import { MaxLengthIfString } from '../../common/validation/max-length-if-string.decorator';
 import {
   SERVICE_CREDENTIAL_REVIEW_STATUSES,
+  SERVICE_CREDENTIAL_VALIDITY_FILTERS,
   type ServiceCredentialReviewStatus,
+  type ServiceCredentialValidityFilter,
 } from '../service-credentials.constants';
 
 export class ReviewServiceCredentialsQueryDto {
@@ -28,6 +30,27 @@ export class ReviewServiceCredentialsQueryDto {
   @IsString()
   @MaxLengthIfString(100)
   search?: string;
+
+  @ApiPropertyOptional({
+    enum: SERVICE_CREDENTIAL_VALIDITY_FILTERS,
+    default: 'all',
+    description:
+      'Vigencia de las aprobadas: `expired` (vencieron antes de hoy) o `expiring` (vencen hoy o en los próximos 60 días). Solo aplica con `status=APPROVED`; con otro estado se ignora.',
+  })
+  @IsOptional()
+  @IsIn(SERVICE_CREDENTIAL_VALIDITY_FILTERS)
+  validity?: ServiceCredentialValidityFilter = 'all';
+
+  @ApiPropertyOptional({
+    minimum: 1,
+    description:
+      'Campo local del club de la persona. Un campo fuera de tu alcance devuelve una lista vacía, nunca 403.',
+  })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  local_field_id?: number;
 
   @ApiPropertyOptional({ minimum: 1, default: 1 })
   @IsOptional()

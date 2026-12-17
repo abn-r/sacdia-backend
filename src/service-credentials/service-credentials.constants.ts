@@ -77,3 +77,32 @@ export function parseDateOnly(value: string): Date | null {
 export function formatDateOnly(value: Date | null): string | null {
   return value ? value.toISOString().slice(0, 10) : null;
 }
+
+export const SERVICE_CREDENTIAL_VALIDITY_FILTERS = [
+  'all',
+  'expiring',
+  'expired',
+] as const;
+export type ServiceCredentialValidityFilter =
+  (typeof SERVICE_CREDENTIAL_VALIDITY_FILTERS)[number];
+
+/** An approved credential is «expiring» when it lapses within this many days. */
+export const SERVICE_CREDENTIAL_EXPIRING_DAYS = 60;
+
+/** A pending credential is «late» after waiting this many days (as Bandejas and Carpetas). */
+export const SERVICE_CREDENTIAL_LATE_DAYS = 10;
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+export function requireDateOnly(value: string): Date {
+  const date = parseDateOnly(value);
+  if (!date) throw new Error(`Invalid date-only value: ${value}`);
+  return date;
+}
+
+/** `YYYY-MM-DD` plus `days` calendar days, as `YYYY-MM-DD`. */
+export function addDaysToDateOnly(value: string, days: number): string {
+  return new Date(requireDateOnly(value).getTime() + days * DAY_MS)
+    .toISOString()
+    .slice(0, 10);
+}

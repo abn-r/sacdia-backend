@@ -99,6 +99,7 @@ export class RoleRequirementService {
           user_id: { in: userIds },
           credential_type: { in: types },
           active: true,
+          upload_status: 'CONFIRMED',
           status: { in: ['APPROVED', 'PENDING_REVIEW'] },
         },
         select: {

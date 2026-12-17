@@ -9,6 +9,12 @@ type Json = Record<string, unknown>;
 const isObject = (value: unknown): value is Json =>
   typeof value === 'object' && value !== null && !(value instanceof Date);
 
+function comparable(value: unknown): number | string | null {
+  if (value instanceof Date) return value.getTime();
+  if (typeof value === 'number' || typeof value === 'string') return value;
+  return null;
+}
+
 function matchesOperator(actual: unknown, filter: Json): boolean {
   return Object.entries(filter).every(([operator, expected]) => {
     switch (operator) {
@@ -30,8 +36,15 @@ function matchesOperator(actual: unknown, filter: Json): boolean {
       case 'lte':
       case 'gte':
       case 'gt':
-      case 'lt':
-        return true;
+      case 'lt': {
+        const a = comparable(actual);
+        const e = comparable(expected);
+        if (a === null || e === null) return false;
+        if (operator === 'lte') return a <= e;
+        if (operator === 'gte') return a >= e;
+        if (operator === 'gt') return a > e;
+        return a < e;
+      }
       default:
         throw new Error(`Unsupported operator in fake: ${operator}`);
     }
@@ -89,13 +102,16 @@ export type FakeAssignment = {
   ecclesiastical_year_id: number;
   start_date: Date;
   club_section_id: number;
+  roles: { role_name: string };
   club_sections: {
     club_section_id: number;
+    club_types: { name: string };
     clubs: {
       club_id: number;
       name: string;
       local_field_id: number;
       districlub_type_id: number;
+      local_fields: { name: string };
     };
   };
 };
@@ -131,6 +147,8 @@ export type FakeCredential = {
 
 export type FakeDb = {
   users: FakeUser[];
+  /** local_field_id -> name; fields with sections come from `assignments`. */
+  localFields: Map<number, string>;
   assignments: FakeAssignment[];
   credentials: FakeCredential[];
   /** user_id -> district ids */
@@ -142,6 +160,7 @@ export type FakeDb = {
 export function newFakeDb(): FakeDb {
   return {
     users: [],
+    localFields: new Map(),
     assignments: [],
     credentials: [],
     pastorDistricts: new Map(),
@@ -152,8 +171,12 @@ export function newFakeDb(): FakeDb {
 /** A credential as the services see it: owner + the owner's assignments joined in. */
 function hydrate(db: FakeDb, credential: FakeCredential): Json {
   const owner = db.users.find((u) => u.user_id === credential.user_id);
+  const reviewer = db.users.find(
+    (u) => u.user_id === credential.reviewed_by_id,
+  );
   return {
     ...credential,
+    reviewer: reviewer ?? null,
     owner: owner
       ? {
           ...owner,
@@ -233,9 +256,19 @@ export function newFakePrisma(db: FakeDb) {
         return rows.map((row) => project(row, args.select as Json));
       }),
       findFirst: jest.fn(async (args: Json = {}) => {
-        const row = db.credentials
+        const rows = db.credentials
           .map((c) => hydrate(db, c))
-          .find((r) => matches(r, args.where as Json));
+          .filter((r) => matches(r, args.where as Json));
+        const order = (args.orderBy as Json[] | undefined)?.[0];
+        if (order) {
+          const [field, dir] = Object.entries(order)[0] as [string, string];
+          rows.sort((a, b) => {
+            const av = (a[field] as Date | null)?.getTime() ?? 0;
+            const bv = (b[field] as Date | null)?.getTime() ?? 0;
+            return dir === 'asc' ? av - bv : bv - av;
+          });
+        }
+        const row = rows[0];
         return row ? project(row, args.select as Json) : null;
       }),
       count: jest.fn(
@@ -293,6 +326,34 @@ export function newFakePrisma(db: FakeDb) {
             matches(a as unknown as Json, args.where as Json),
           ).length,
       ),
+    },
+    local_fields: {
+      findMany: jest.fn(async (args: Json) => {
+        const fields = new Map<number, Json>();
+        for (const [id, name] of db.localFields) {
+          fields.set(id, { local_field_id: id, name, clubs: [] });
+        }
+        for (const a of db.assignments) {
+          const club = a.club_sections.clubs;
+          const field = fields.get(club.local_field_id) ?? {
+            local_field_id: club.local_field_id,
+            name: club.local_fields.name,
+            clubs: [],
+          };
+          const clubs = field.clubs as Json[];
+          let entry = clubs.find((c) => c.club_id === club.club_id);
+          if (!entry) {
+            entry = { club_id: club.club_id, club_sections: [] };
+            clubs.push(entry);
+          }
+          (entry.club_sections as Json[]).push(a.club_sections);
+          fields.set(club.local_field_id, field);
+        }
+        return [...fields.values()]
+          .filter((field) => matches(field, args.where as Json))
+          .sort((x, y) => String(x.name).localeCompare(String(y.name)))
+          .map((field) => project(field, args.select as Json));
+      }),
     },
     district_investiture_pastors: {
       findMany: jest.fn(async (args: { where: { user_id: string } }) =>
