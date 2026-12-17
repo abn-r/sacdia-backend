@@ -6,13 +6,16 @@ import { CriticalAuditWriterService } from '../audit-logs/critical-audit-writer.
 import { CLOCK, type Clock } from '../common/clock/clock';
 import { ZonedBusinessTimeService } from '../common/clock/zoned-business-time.service';
 import {
-  AppBadRequestException,
   AppConflictException,
   AppForbiddenException,
   AppNotFoundException,
 } from '../common/errors/app.exception';
 import { ErrorCode } from '../common/errors/error-codes';
-import { ECCLESIASTICAL_YEAR_TIMEZONE } from '../common/services/ecclesiastical-year.service';
+import {
+  ECCLESIASTICAL_YEAR_TIMEZONE,
+  EcclesiasticalYearService,
+  ecclesiasticalYearName,
+} from '../common/services/ecclesiastical-year.service';
 import {
   FILE_STORAGE_SERVICE,
   StorageBucketAlias,
@@ -33,7 +36,6 @@ import {
   SERVICE_CREDENTIAL_LATE_DAYS,
   addDaysToDateOnly,
   formatDateOnly,
-  parseDateOnly,
   requireDateOnly,
   type ServiceCredentialValidityFilter,
 } from './service-credentials.constants';
@@ -179,6 +181,7 @@ export class ServiceCredentialReviewService {
     private readonly notifications: NotificationsService,
     @Inject(CLOCK) private readonly clock: Clock,
     private readonly zonedTime: ZonedBusinessTimeService,
+    private readonly ecclesiasticalYears: EcclesiasticalYearService,
   ) {}
 
   /**
@@ -363,6 +366,7 @@ export class ServiceCredentialReviewService {
       }));
     return {
       ...item,
+      current_year: await this.currentYearView(),
       file_url: fileUrl,
       file_name: row.original_filename,
       mime_type: row.mime_type,
@@ -370,14 +374,16 @@ export class ServiceCredentialReviewService {
     };
   }
 
+  /**
+   * `input.expires_at` is accepted for installed app versions and ignored:
+   * the ecclesiastical year in force at approval sets the validity.
+   */
   approve(
     actorId: string,
     credentialId: string,
-    input: { expires_at?: string },
+    _input: { expires_at?: string } = {},
   ) {
-    return this.decide(actorId, credentialId, 'APPROVED', {
-      expiresAt: input.expires_at,
-    });
+    return this.decide(actorId, credentialId, 'APPROVED', {});
   }
 
   reject(actorId: string, credentialId: string, input: { reason: string }) {
@@ -390,7 +396,7 @@ export class ServiceCredentialReviewService {
     actorId: string,
     credentialId: string,
     decision: Decision,
-    input: { expiresAt?: string; reason?: string },
+    input: { reason?: string },
   ) {
     const row = await this.prisma.service_credentials.findFirst({
       where: {
@@ -423,15 +429,12 @@ export class ServiceCredentialReviewService {
       throw new AppConflictException(ErrorCode.SERVICE_CREDENTIAL_NOT_PENDING);
     }
 
-    let expiresAt: Date | null = null;
-    if (decision === 'APPROVED' && input.expiresAt !== undefined) {
-      expiresAt = parseDateOnly(input.expiresAt);
-      if (!expiresAt || input.expiresAt <= this.today()) {
-        throw new AppBadRequestException(
-          ErrorCode.SERVICE_CREDENTIAL_DATE_INVALID,
-        );
-      }
-    }
+    // The year in force at approval, whatever the course date; the service
+    // throws 404 (no year) or 409 (ambiguous).
+    const expiresAt: Date | null =
+      decision === 'APPROVED'
+        ? (await this.ecclesiasticalYears.getCurrentYear()).end_date
+        : null;
 
     const now = this.clock.now();
     await this.prisma.$transaction(async (tx) => {
@@ -497,6 +500,31 @@ export class ServiceCredentialReviewService {
 
     this.notifyOwner(row.user_id, credentialId, decision, input.reason);
     return this.getDetail(actorId, credentialId);
+  }
+
+  /**
+   * The year approval would use today; null when none or several cover today
+   * (approve fails with those two errors, the detail just reports no year).
+   */
+  private async currentYearView(): Promise<{
+    name: string;
+    ends_on: string;
+  } | null> {
+    try {
+      const year = await this.ecclesiasticalYears.getCurrentYear();
+      return {
+        name: ecclesiasticalYearName(year),
+        ends_on: formatDateOnly(year.end_date)!,
+      };
+    } catch (error) {
+      if (
+        error instanceof AppNotFoundException ||
+        error instanceof AppConflictException
+      ) {
+        return null;
+      }
+      throw error;
+    }
   }
 
   /** Fire-and-forget: the transport failing never breaks the review. */

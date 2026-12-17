@@ -11,7 +11,8 @@ import {
 export class ApproveServiceCredentialDto {
   @ApiPropertyOptional({
     example: '2028-12-31',
-    description: 'YYYY-MM-DD futura. Sin valor, la constancia no vence.',
+    description:
+      'Ignorado. La vigencia la fija el año eclesiástico en curso al aprobar (vence el último día de ese año). Se acepta solo para versiones instaladas de la app.',
   })
   @IsOptional()
   @IsString()

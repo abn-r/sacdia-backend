@@ -27,6 +27,7 @@ function setup() {
     {} as never,
     { now: () => new Date() },
     new ZonedBusinessTimeService(),
+    {} as never,
   );
   return { service, prisma, scope };
 }
