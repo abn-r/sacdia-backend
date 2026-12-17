@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
 const ROOT = resolve(__dirname, '../..');
@@ -114,5 +114,22 @@ describe('service credential permissions', () => {
       expect(sql).toContain("'service_credentials:review'");
       expect(sql).toContain("'role_requirements:manage'");
     }
+  });
+
+  it('V2 changes no permission: only the two known migrations grant service_credentials:review', () => {
+    const migrations = resolve(ROOT, 'prisma/migrations');
+    const granting = readdirSync(migrations)
+      .filter((dir) => {
+        const file = resolve(migrations, dir, 'migration.sql');
+        return (
+          existsSync(file) &&
+          readFileSync(file, 'utf8').includes("'service_credentials:review'")
+        );
+      })
+      .sort();
+    expect(granting).toEqual([
+      '20261110130000_service_credentials_permissions',
+      '20261207130000_assistant_admin_service_credentials',
+    ]);
   });
 });

@@ -1,3 +1,4 @@
+import { ZonedBusinessTimeService } from '../common/clock/zoned-business-time.service';
 import { ServiceCredentialReviewService } from './service-credential-review.service';
 
 function setup() {
@@ -5,15 +6,18 @@ function setup() {
     service_credentials: {
       findMany: jest.fn().mockResolvedValue([]),
       count: jest.fn().mockResolvedValue(6),
+      findFirst: jest.fn().mockResolvedValue(null),
       aggregate: jest
         .fn()
         .mockResolvedValue({ _min: { created_at: new Date('2026-11-01') } }),
       groupBy: jest.fn().mockResolvedValue([]),
     },
+    local_fields: { findMany: jest.fn().mockResolvedValue([]) },
   };
   const scope = {
     resolveChannels: jest.fn().mockResolvedValue(['channel']),
     ownerInScopeWhere: jest.fn().mockResolvedValue({ user_id: { in: ['u'] } }),
+    sectionsWhere: jest.fn().mockReturnValue({}),
   };
   const service = new ServiceCredentialReviewService(
     prisma as never,
@@ -22,7 +26,7 @@ function setup() {
     {} as never,
     {} as never,
     { now: () => new Date() },
-    {} as never,
+    new ZonedBusinessTimeService(),
   );
   return { service, prisma, scope };
 }

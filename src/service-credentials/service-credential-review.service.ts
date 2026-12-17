@@ -29,11 +29,32 @@ import {
 import { SERVICE_CREDENTIAL_BUCKET } from './my-service-credentials.service';
 import {
   SERVICE_CREDENTIAL_DOWNLOAD_TTL_SECONDS,
+  SERVICE_CREDENTIAL_EXPIRING_DAYS,
+  SERVICE_CREDENTIAL_LATE_DAYS,
+  addDaysToDateOnly,
   formatDateOnly,
   parseDateOnly,
+  requireDateOnly,
+  type ServiceCredentialValidityFilter,
 } from './service-credentials.constants';
+import {
+  clubTypeSlugOf,
+  fileKindOf,
+  neighborsOf,
+  validityOf,
+  type CredentialNeighbor,
+  type ServiceCredentialClubType,
+  type ServiceCredentialFileKind,
+  type ServiceCredentialValidity,
+} from './service-credential-review.rules';
 
 const PHOTO_URL_TTL_SECONDS = 600;
+
+const PERSON_NAME_SELECT = {
+  name: true,
+  paternal_last_name: true,
+  maternal_last_name: true,
+} satisfies Prisma.usersSelect;
 
 const REVIEW_SELECT = {
   credential_id: true,
@@ -44,6 +65,11 @@ const REVIEW_SELECT = {
   created_at: true,
   reviewed_at: true,
   reviewer_role: true,
+  decision_reason: true,
+  expires_at: true,
+  mime_type: true,
+  original_filename: true,
+  reviewer: { select: PERSON_NAME_SELECT },
   owner: {
     select: {
       user_id: true,
@@ -59,6 +85,46 @@ type ReviewRow = Prisma.service_credentialsGetPayload<{
   select: typeof REVIEW_SELECT;
 }>;
 
+const SIBLING_SELECT = {
+  credential_id: true,
+  user_id: true,
+  credential_type: true,
+  completed_at: true,
+  status: true,
+  created_at: true,
+  reviewed_at: true,
+  reviewer_role: true,
+  decision_reason: true,
+  expires_at: true,
+  reviewer: { select: PERSON_NAME_SELECT },
+} satisfies Prisma.service_credentialsSelect;
+
+type SiblingRow = Prisma.service_credentialsGetPayload<{
+  select: typeof SIBLING_SELECT;
+}>;
+
+/** Statuses a reviewer can see (a confirmed, active credential is always one of them). */
+const VISIBLE_STATUSES = ['PENDING_REVIEW', 'APPROVED', 'REJECTED'] as const;
+
+type ClubContext = {
+  clubName: string | null;
+  clubType: ServiceCredentialClubType | null;
+  localFieldName: string | null;
+  roles: string[];
+};
+
+export type OtherCredential = {
+  credential_id: string;
+  status: string;
+  completed_at: string | null;
+  submitted_at: string;
+  reviewed_at: string | null;
+  reviewer_name: string | null;
+  reviewer_role: string | null;
+  decision_reason: string | null;
+  expires_at: string | null;
+};
+
 export type ReviewItem = {
   credential_id: string;
   user: { user_id: string; name: string; photo_url: string | null };
@@ -69,6 +135,32 @@ export type ReviewItem = {
   created_at: string;
   reviewed_at: string | null;
   reviewer_role: string | null;
+  reviewer_name: string | null;
+  decision_reason: string | null;
+  expires_at: string | null;
+  owner_roles: string[];
+  club_type: ServiceCredentialClubType | null;
+  local_field_name: string | null;
+  file_kind: ServiceCredentialFileKind | null;
+  validity: ServiceCredentialValidity | null;
+  previous: CredentialNeighbor | null;
+  next: CredentialNeighbor | null;
+};
+
+export type ReviewListMeta = {
+  page: number;
+  limit: number;
+  total: number;
+  counts: {
+    pending: number;
+    approved: number;
+    rejected: number;
+    approved_expiring: number;
+    approved_expired: number;
+  };
+  pending_late: number;
+  oldest_pending: { name: string; submitted_at: string } | null;
+  local_fields: { id: number; name: string }[];
 };
 
 type Decision = 'APPROVED' | 'REJECTED';
@@ -122,38 +214,117 @@ export class ServiceCredentialReviewService {
     const limit = query.limit ?? 20;
     const status = query.status ?? 'PENDING_REVIEW';
     const channels = await this.scope.resolveChannels(actorId);
-    const base = await this.visibleWhere(actorId, channels, query.search);
+    const base = await this.visibleWhere(actorId, channels, {
+      search: query.search,
+      localFieldId: query.local_field_id,
+    });
+    const unfiltered = await this.visibleWhere(actorId, channels);
+    const today = this.today();
+    const horizon = addDaysToDateOnly(today, SERVICE_CREDENTIAL_EXPIRING_DAYS);
+    const validity =
+      status === 'APPROVED'
+        ? this.validityWhere(query.validity ?? 'all', today, horizon)
+        : null;
+    const listWhere: Prisma.service_credentialsWhereInput = {
+      AND: validity ? [base, { status }, validity] : [base, { status }],
+    };
+    const lateBefore = new Date(
+      this.clock.now().getTime() -
+        SERVICE_CREDENTIAL_LATE_DAYS * 24 * 60 * 60 * 1000,
+    );
+    const pendingWhere: Prisma.service_credentialsWhereInput = {
+      AND: [unfiltered, { status: 'PENDING_REVIEW' }],
+    };
 
-    const [rows, total, grouped] = await Promise.all([
-      this.prisma.service_credentials.findMany({
-        where: { AND: [base, { status }] },
-        orderBy:
-          status === 'PENDING_REVIEW'
-            ? [{ created_at: 'asc' }]
-            : [{ reviewed_at: 'desc' }, { created_at: 'desc' }],
-        skip: (page - 1) * limit,
-        take: limit,
-        select: REVIEW_SELECT,
-      }),
-      this.prisma.service_credentials.count({
-        where: { AND: [base, { status }] },
-      }),
-      this.prisma.service_credentials.groupBy({
-        by: ['status'],
-        where: base,
-        _count: { _all: true },
-      }),
-    ]);
+    const [rows, total, grouped, expiring, expired, late, oldest, localFields] =
+      await Promise.all([
+        this.prisma.service_credentials.findMany({
+          where: listWhere,
+          orderBy:
+            status === 'PENDING_REVIEW'
+              ? [{ created_at: 'asc' }]
+              : [{ reviewed_at: 'desc' }, { created_at: 'desc' }],
+          skip: (page - 1) * limit,
+          take: limit,
+          select: REVIEW_SELECT,
+        }),
+        this.prisma.service_credentials.count({ where: listWhere }),
+        this.prisma.service_credentials.groupBy({
+          by: ['status'],
+          where: base,
+          _count: { _all: true },
+        }),
+        this.prisma.service_credentials.count({
+          where: {
+            AND: [
+              base,
+              { status: 'APPROVED' },
+              this.validityWhere('expiring', today, horizon) ?? {},
+            ],
+          },
+        }),
+        this.prisma.service_credentials.count({
+          where: {
+            AND: [
+              base,
+              { status: 'APPROVED' },
+              this.validityWhere('expired', today, horizon) ?? {},
+            ],
+          },
+        }),
+        this.prisma.service_credentials.count({
+          where: { AND: [pendingWhere, { created_at: { lte: lateBefore } }] },
+        }),
+        this.prisma.service_credentials.findFirst({
+          where: pendingWhere,
+          orderBy: [{ created_at: 'asc' }],
+          select: { created_at: true, owner: { select: PERSON_NAME_SELECT } },
+        }),
+        this.prisma.local_fields.findMany({
+          where: {
+            clubs: {
+              some: {
+                club_sections: { some: this.scope.sectionsWhere(channels) },
+              },
+            },
+          },
+          orderBy: [{ name: 'asc' }],
+          select: { local_field_id: true, name: true },
+        }),
+      ]);
 
-    const counts = { pending: 0, approved: 0, rejected: 0 };
+    const counts = {
+      pending: 0,
+      approved: 0,
+      rejected: 0,
+      approved_expiring: expiring,
+      approved_expired: expired,
+    };
     for (const group of grouped) {
       if (group.status === 'PENDING_REVIEW') counts.pending = group._count._all;
       if (group.status === 'APPROVED') counts.approved = group._count._all;
       if (group.status === 'REJECTED') counts.rejected = group._count._all;
     }
 
-    const items = await this.toItems(rows, channels);
-    return { items, meta: { page, limit, total, counts } };
+    const { items } = await this.toItems(rows, channels);
+    const meta: ReviewListMeta = {
+      page,
+      limit,
+      total,
+      counts,
+      pending_late: late,
+      oldest_pending: oldest
+        ? {
+            name: displayName(oldest.owner),
+            submitted_at: oldest.created_at.toISOString(),
+          }
+        : null,
+      local_fields: localFields.map((field) => ({
+        id: field.local_field_id,
+        name: field.name,
+      })),
+    };
+    return { items, meta };
   }
 
   async getDetail(actorId: string, credentialId: string) {
@@ -161,19 +332,13 @@ export class ServiceCredentialReviewService {
     const base = await this.visibleWhere(actorId, channels);
     const row = await this.prisma.service_credentials.findFirst({
       where: { AND: [base, { credential_id: credentialId }] },
-      select: {
-        ...REVIEW_SELECT,
-        object_key: true,
-        mime_type: true,
-        decision_reason: true,
-        expires_at: true,
-        original_filename: true,
-      },
+      select: { ...REVIEW_SELECT, object_key: true },
     });
     if (!row) {
       throw new AppNotFoundException(ErrorCode.SERVICE_CREDENTIAL_NOT_FOUND);
     }
-    const [item] = await this.toItems([row], channels);
+    const { items, siblings } = await this.toItems([row], channels);
+    const [item] = items;
     const fileUrl = row.object_key
       ? await this.storage.getSignedDownloadUrl(
           SERVICE_CREDENTIAL_BUCKET,
@@ -181,13 +346,27 @@ export class ServiceCredentialReviewService {
           { expiresInSeconds: SERVICE_CREDENTIAL_DOWNLOAD_TTL_SECONDS },
         )
       : null;
+    const other_credentials: OtherCredential[] = siblings
+      .filter((sibling) => sibling.credential_id !== row.credential_id)
+      .map((sibling) => ({
+        credential_id: sibling.credential_id,
+        status: sibling.status,
+        completed_at: formatDateOnly(sibling.completed_at),
+        submitted_at: sibling.created_at.toISOString(),
+        reviewed_at: sibling.reviewed_at
+          ? sibling.reviewed_at.toISOString()
+          : null,
+        reviewer_name: sibling.reviewer ? displayName(sibling.reviewer) : null,
+        reviewer_role: sibling.reviewer_role,
+        decision_reason: sibling.decision_reason,
+        expires_at: formatDateOnly(sibling.expires_at),
+      }));
     return {
       ...item,
       file_url: fileUrl,
       file_name: row.original_filename,
       mime_type: row.mime_type,
-      decision_reason: row.decision_reason,
-      expires_at: formatDateOnly(row.expires_at),
+      other_credentials,
     };
   }
 
@@ -345,11 +524,31 @@ export class ServiceCredentialReviewService {
     );
   }
 
-  /** Confirmed, active credentials of other people inside the actor's scope. */
+  /** Approved credentials by validity; null when the filter is `all`. */
+  private validityWhere(
+    filter: ServiceCredentialValidityFilter,
+    today: string,
+    horizon: string,
+  ): Prisma.service_credentialsWhereInput | null {
+    const todayDate = requireDateOnly(today);
+    const horizonDate = requireDateOnly(horizon);
+    if (filter === 'expired') return { expires_at: { lt: todayDate } };
+    if (filter === 'expiring') {
+      return { expires_at: { gte: todayDate, lte: horizonDate } };
+    }
+    return null;
+  }
+
+  /**
+   * Confirmed, active credentials of other people inside the actor's scope.
+   * `search`: each word matches the person's name or last names, or the name of
+   * a club they belong to inside the scope. `localFieldId`: the person belongs,
+   * inside the scope, to a club of that local field (out of scope: no rows).
+   */
   private async visibleWhere(
     actorId: string,
     channels: ReviewChannel[],
-    search?: string,
+    filters: { search?: string; localFieldId?: number } = {},
   ): Promise<Prisma.service_credentialsWhereInput> {
     const clauses: Prisma.service_credentialsWhereInput[] = [
       {
@@ -359,15 +558,29 @@ export class ServiceCredentialReviewService {
       },
       await this.scope.ownerInScopeWhere(channels),
     ];
-    const terms = (search ?? '').split(/\s+/).filter((term) => term.length > 0);
+    const terms = (filters.search ?? '')
+      .split(/\s+/)
+      .filter((term) => term.length > 0);
+    if (filters.localFieldId !== undefined) {
+      const inField = await this.scope.ownerClubWhere(channels, {
+        local_field_id: filters.localFieldId,
+      });
+      clauses.push(
+        inField ? { owner: inField } : { credential_id: { in: [] } },
+      );
+    }
     for (const term of terms) {
       const contains = { contains: term, mode: 'insensitive' as const };
+      const byClub = await this.scope.ownerClubWhere(channels, {
+        name: contains,
+      });
       clauses.push({
         owner: {
           OR: [
             { name: contains },
             { paternal_last_name: contains },
             { maternal_last_name: contains },
+            ...(byClub ? [byClub] : []),
           ],
         },
       });
@@ -378,55 +591,119 @@ export class ServiceCredentialReviewService {
   private async toItems(
     rows: ReviewRow[],
     channels: ReviewChannel[],
-  ): Promise<ReviewItem[]> {
-    if (rows.length === 0) return [];
-    const clubs = await this.clubNames(
-      rows.map((row) => row.user_id),
-      channels,
-    );
-    const photos = await Promise.all(
-      rows.map((row) => this.signPhoto(row.owner.user_image)),
-    );
-    return rows.map((row, index) => ({
-      credential_id: row.credential_id,
-      user: {
-        user_id: row.owner.user_id,
-        name: displayName(row.owner),
-        photo_url: photos[index],
-      },
-      club_name: clubs.get(row.user_id) ?? null,
-      type: row.credential_type,
-      completed_at: formatDateOnly(row.completed_at),
-      status: row.status,
-      created_at: row.created_at.toISOString(),
-      reviewed_at: row.reviewed_at ? row.reviewed_at.toISOString() : null,
-      reviewer_role: row.reviewer_role,
-    }));
+  ): Promise<{ items: ReviewItem[]; siblings: SiblingRow[] }> {
+    if (rows.length === 0) return { items: [], siblings: [] };
+    const userIds = [...new Set(rows.map((row) => row.user_id))];
+    const [contexts, siblings, photos] = await Promise.all([
+      this.clubContexts(userIds, channels),
+      this.visibleCredentialsOf(userIds),
+      Promise.all(rows.map((row) => this.signPhoto(row.owner.user_image))),
+    ]);
+    const today = this.today();
+    const horizon = addDaysToDateOnly(today, SERVICE_CREDENTIAL_EXPIRING_DAYS);
+    const items = rows.map((row, index): ReviewItem => {
+      const context = contexts.get(row.user_id);
+      const { previous, next } = neighborsOf(
+        row,
+        siblings.filter(
+          (sibling) =>
+            sibling.user_id === row.user_id &&
+            sibling.credential_type === row.credential_type,
+        ),
+      );
+      return {
+        credential_id: row.credential_id,
+        user: {
+          user_id: row.owner.user_id,
+          name: displayName(row.owner),
+          photo_url: photos[index],
+        },
+        club_name: context?.clubName ?? null,
+        type: row.credential_type,
+        completed_at: formatDateOnly(row.completed_at),
+        status: row.status,
+        created_at: row.created_at.toISOString(),
+        reviewed_at: row.reviewed_at ? row.reviewed_at.toISOString() : null,
+        reviewer_role: row.reviewer_role,
+        reviewer_name: row.reviewer ? displayName(row.reviewer) : null,
+        decision_reason: row.decision_reason,
+        expires_at: formatDateOnly(row.expires_at),
+        owner_roles: context?.roles ?? [],
+        club_type: context?.clubType ?? null,
+        local_field_name: context?.localFieldName ?? null,
+        file_kind: fileKindOf(row.mime_type, row.original_filename),
+        validity:
+          row.status === 'APPROVED'
+            ? validityOf(row.expires_at, today, horizon)
+            : null,
+        previous,
+        next,
+      };
+    });
+    return { items, siblings };
   }
 
-  /** The club each person is reviewed through (latest assignment inside the scope). */
-  private async clubNames(
+  /** Every visible credential of these people, newest first (one query). */
+  private visibleCredentialsOf(userIds: string[]): Promise<SiblingRow[]> {
+    return this.prisma.service_credentials.findMany({
+      where: {
+        user_id: { in: userIds },
+        active: true,
+        upload_status: 'CONFIRMED',
+        status: { in: [...VISIBLE_STATUSES] },
+      },
+      orderBy: [{ created_at: 'desc' }],
+      select: SIBLING_SELECT,
+    });
+  }
+
+  /**
+   * Per person, in one query: the club they are reviewed through (latest
+   * assignment inside the scope), its section type and local field, and the
+   * roles of their active assignments of the current year inside the scope.
+   */
+  private async clubContexts(
     userIds: string[],
     channels: ReviewChannel[],
-  ): Promise<Map<string, string>> {
-    const names = new Map<string, string>();
+  ): Promise<Map<string, ClubContext>> {
+    const contexts = new Map<string, ClubContext>();
     const membership = await this.scope.membershipWhere(channels);
-    if (!membership) return names;
+    if (!membership) return contexts;
     const assignments = await this.prisma.club_role_assignments.findMany({
       where: { user_id: { in: userIds }, ...membership },
       orderBy: [{ start_date: 'desc' }],
       select: {
         user_id: true,
-        club_sections: { select: { clubs: { select: { name: true } } } },
+        roles: { select: { role_name: true } },
+        club_sections: {
+          select: {
+            club_types: { select: { name: true } },
+            clubs: {
+              select: {
+                name: true,
+                local_fields: { select: { name: true } },
+              },
+            },
+          },
+        },
       },
     });
     for (const assignment of assignments) {
-      const name = assignment.club_sections?.clubs?.name;
-      if (name && !names.has(assignment.user_id)) {
-        names.set(assignment.user_id, name);
+      let context = contexts.get(assignment.user_id);
+      if (!context) {
+        const club = assignment.club_sections?.clubs;
+        context = {
+          clubName: club?.name ?? null,
+          clubType: clubTypeSlugOf(assignment.club_sections?.club_types?.name),
+          localFieldName: club?.local_fields?.name ?? null,
+          roles: [],
+        };
+        contexts.set(assignment.user_id, context);
       }
+      const role = assignment.roles?.role_name;
+      if (role && !context.roles.includes(role)) context.roles.push(role);
     }
-    return names;
+    return contexts;
   }
 
   private async signPhoto(value: string | null): Promise<string | null> {

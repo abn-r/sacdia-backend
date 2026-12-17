@@ -85,13 +85,16 @@ function assignment(
     ecclesiastical_year_id: YEAR,
     start_date: new Date('2026-01-01T00:00:00Z'),
     club_section_id: sectionId,
+    roles: { role_name: 'counselor' },
     club_sections: {
       club_section_id: sectionId,
+      club_types: { name: 'Conquistadores' },
       clubs: {
         club_id: clubId,
         name: `Club ${clubId}`,
         local_field_id: localFieldId,
         districlub_type_id: districtId,
+        local_fields: { name: `Campo ${localFieldId}` },
       },
     },
     ...overrides,
@@ -569,7 +572,16 @@ describe('ServiceCredentialReviewService reads', () => {
       page: 1,
       limit: 20,
       total: 2,
-      counts: { pending: 2, approved: 1, rejected: 1 },
+      counts: {
+        pending: 2,
+        approved: 1,
+        rejected: 1,
+        approved_expiring: 0,
+        approved_expired: 0,
+      },
+      pending_late: 2,
+      oldest_pending: expect.objectContaining({ name: expect.any(String) }),
+      local_fields: [{ id: 1, name: 'Campo 1' }],
     });
 
     const approved = await service.list(LF1, query({ status: 'APPROVED' }));
@@ -620,6 +632,16 @@ describe('ServiceCredentialReviewService reads', () => {
       created_at: row.created_at.toISOString(),
       reviewed_at: null,
       reviewer_role: null,
+      reviewer_name: null,
+      decision_reason: null,
+      expires_at: null,
+      owner_roles: ['counselor'],
+      club_type: 'conquistadores',
+      local_field_name: 'Campo 1',
+      file_kind: 'pdf',
+      validity: null,
+      previous: null,
+      next: null,
     });
     expect(JSON.stringify(result)).not.toMatch(
       /email|phone|file_url|object_key/,
@@ -663,5 +685,510 @@ describe('ServiceCredentialReviewService reads', () => {
     storage.getSignedDownloadUrl.mockClear();
     await service.list(LF1, query({ status: 'REJECTED' }));
     expect(storage.getSignedDownloadUrl).not.toHaveBeenCalled();
+  });
+});
+
+const DAY = 24 * 60 * 60 * 1000;
+const dayOf = (value: string) => new Date(`${value}T00:00:00.000Z`);
+
+describe('ServiceCredentialReviewService validity filter', () => {
+  function approvedWith(add: ReturnType<typeof setup>['add']) {
+    const reviewed = { status: 'APPROVED', reviewed_at: NOW };
+    return {
+      yesterday: add(U1, { ...reviewed, expires_at: dayOf('2026-11-09') }),
+      today: add(U1, { ...reviewed, expires_at: dayOf('2026-11-10') }),
+      horizon: add(U2, { ...reviewed, expires_at: dayOf('2027-01-09') }),
+      beyond: add(U2, { ...reviewed, expires_at: dayOf('2027-01-10') }),
+      none: add(U2, { ...reviewed, expires_at: null }),
+    };
+  }
+  const ids = (result: { items: Array<{ credential_id: string }> }) =>
+    result.items.map((item) => item.credential_id).sort();
+
+  it('expired is strictly before today; expiring is today through today + 60 days', async () => {
+    const { service, add } = setup();
+    const rows = approvedWith(add);
+    const approved = { status: 'APPROVED' };
+
+    const expired = await service.list(
+      LF1,
+      query({ ...approved, validity: 'expired' }),
+    );
+    expect(ids(expired)).toEqual([rows.yesterday.credential_id]);
+    expect(expired.meta.total).toBe(1);
+
+    const expiring = await service.list(
+      LF1,
+      query({ ...approved, validity: 'expiring' }),
+    );
+    expect(ids(expiring)).toEqual(
+      [rows.today.credential_id, rows.horizon.credential_id].sort(),
+    );
+
+    const all = await service.list(
+      LF1,
+      query({ ...approved, validity: 'all' }),
+    );
+    expect(all.items).toHaveLength(5);
+    expect(
+      Object.fromEntries(
+        all.items.map((item) => [item.credential_id, item.validity]),
+      ),
+    ).toEqual({
+      [rows.yesterday.credential_id]: 'expired',
+      [rows.today.credential_id]: 'expiring',
+      [rows.horizon.credential_id]: 'expiring',
+      [rows.beyond.credential_id]: 'valid',
+      [rows.none.credential_id]: 'none',
+    });
+  });
+
+  it('counts approved_expiring and approved_expired whatever the tab and filter', async () => {
+    const { service, add } = setup();
+    approvedWith(add);
+    add(U1);
+    const result = await service.list(LF1, query());
+    expect(result.meta.counts).toMatchObject({
+      pending: 1,
+      approved: 5,
+      approved_expiring: 2,
+      approved_expired: 1,
+    });
+    const filtered = await service.list(
+      LF1,
+      query({ status: 'APPROVED', validity: 'expired' }),
+    );
+    expect(filtered.meta.counts).toEqual(result.meta.counts);
+  });
+
+  it('is ignored with any status other than APPROVED, and validity is null there', async () => {
+    const { service, add } = setup();
+    approvedWith(add);
+    const pending = add(U1);
+    const rejected = add(U2, { status: 'REJECTED', expires_at: null });
+    const p = await service.list(LF1, query({ validity: 'expired' }));
+    expect(ids(p)).toEqual([pending.credential_id]);
+    expect(p.items[0].validity).toBeNull();
+    const r = await service.list(
+      LF1,
+      query({ status: 'REJECTED', validity: 'expiring' }),
+    );
+    expect(ids(r)).toEqual([rejected.credential_id]);
+    expect(r.items[0].validity).toBeNull();
+  });
+
+  it('exposes expires_at on the approved rows for the Vigencia column', async () => {
+    const { service, add } = setup();
+    approvedWith(add);
+    const result = await service.list(
+      LF1,
+      query({ status: 'APPROVED', validity: 'expired' }),
+    );
+    expect(result.items[0]).toMatchObject({
+      expires_at: '2026-11-09',
+      validity: 'expired',
+    });
+  });
+});
+
+describe('ServiceCredentialReviewService search and local field', () => {
+  it('each word matches the person or the club name', async () => {
+    const { service, add } = setup();
+    add(U1);
+    add(U2);
+    const search = async (text: string) =>
+      ownersOf(await service.list(LF1, query({ search: text })));
+    expect(await search('club')).toEqual([U1, U2]);
+    expect(await search('club 2')).toEqual([U2]);
+    expect(await search('ana club')).toEqual([U1]);
+    expect(await search('ruiz club 2')).toEqual([U2]);
+    expect(await search('ana club 2')).toEqual([]);
+    expect(await search('CLUB 1')).toEqual([U1]);
+  });
+
+  it('a club outside the reviewer scope never matches', async () => {
+    const { service, db, add } = setup();
+    add(U1);
+    db.assignments.push(assignment(U1, 103, 3, 2, 20));
+    expect(
+      ownersOf(await service.list(LF1, query({ search: 'club 3' }))),
+    ).toEqual([]);
+    expect(
+      ownersOf(await service.list(LF2, query({ search: 'club 3' }))),
+    ).toEqual([U1]);
+    expect(
+      ownersOf(await service.list(SUPER, query({ search: 'club 3' }))),
+    ).toEqual([U1]);
+  });
+
+  it('search counts follow the search; the oldest and late counters do not', async () => {
+    const { service, add } = setup();
+    add(U1, { created_at: new Date(NOW.getTime() - 20 * DAY) });
+    add(U2, { created_at: new Date(NOW.getTime() - DAY) });
+    const result = await service.list(LF1, query({ search: 'ruiz' }));
+    expect(result.meta.counts.pending).toBe(1);
+    expect(result.meta.pending_late).toBe(1);
+    expect(result.meta.oldest_pending?.name).toBe('Ana Pérez Gómez');
+  });
+
+  it('local_field_id filters by the field of the club inside the scope', async () => {
+    const { service, add } = setup();
+    add(U1);
+    add(U2);
+    add(U3);
+    expect(
+      ownersOf(await service.list(SUPER, query({ local_field_id: 1 }))),
+    ).toEqual([U1, U2]);
+    expect(
+      ownersOf(await service.list(SUPER, query({ local_field_id: 2 }))),
+    ).toEqual([U3]);
+    const mine = await service.list(LF1, query({ local_field_id: 1 }));
+    expect(ownersOf(mine)).toEqual([U1, U2]);
+    expect(mine.meta.counts.pending).toBe(2);
+  });
+
+  it('a field out of scope answers an empty list, never a 403', async () => {
+    const { service, add } = setup();
+    add(U1);
+    add(U3);
+    const result = await service.list(LF1, query({ local_field_id: 2 }));
+    expect(result.items).toEqual([]);
+    expect(result.meta.total).toBe(0);
+    expect(result.meta.counts).toMatchObject({ pending: 0, approved: 0 });
+    const none = await service.list(
+      'ffffffff-0000-4000-8000-00000000000f',
+      query({ local_field_id: 1 }),
+    );
+    expect(none.items).toEqual([]);
+  });
+
+  it('combines search, field and validity', async () => {
+    const { service, add } = setup();
+    add(U1, { status: 'APPROVED', expires_at: dayOf('2026-01-01') });
+    add(U2, { status: 'APPROVED', expires_at: dayOf('2026-01-01') });
+    const result = await service.list(
+      LF1,
+      query({
+        status: 'APPROVED',
+        validity: 'expired',
+        search: 'club 2',
+        local_field_id: 1,
+      }),
+    );
+    expect(ownersOf(result)).toEqual([U2]);
+  });
+});
+
+describe('ServiceCredentialReviewService row context', () => {
+  it('owner_roles: active, current year, inside the scope, no duplicates', async () => {
+    const { service, db, add } = setup();
+    add(U1);
+    db.assignments.push(
+      assignment(U1, 101, 1, 1, 10, {
+        roles: { role_name: 'director' },
+        start_date: new Date('2026-02-01T00:00:00Z'),
+      }),
+      assignment(U1, 101, 1, 1, 10, {
+        roles: { role_name: 'counselor' },
+        start_date: new Date('2026-03-01T00:00:00Z'),
+      }),
+      assignment(U1, 101, 1, 1, 10, {
+        roles: { role_name: 'treasurer' },
+        ecclesiastical_year_id: YEAR - 1,
+      }),
+      assignment(U1, 101, 1, 1, 10, {
+        roles: { role_name: 'secretary' },
+        status: 'inactive',
+      }),
+      assignment(U1, 101, 1, 1, 10, {
+        roles: { role_name: 'deputy' },
+        active: false,
+      }),
+      assignment(U1, 103, 3, 2, 20, { roles: { role_name: 'out-of-scope' } }),
+    );
+    const [item] = (await service.list(LF1, query())).items;
+    expect([...item.owner_roles].sort()).toEqual(['counselor', 'director']);
+  });
+
+  it('club, club type and local field name come from the latest assignment in scope', async () => {
+    const { service, db, add } = setup();
+    add(U1);
+    db.assignments.push(
+      assignment(U1, 103, 3, 2, 20, {
+        start_date: new Date('2026-09-01T00:00:00Z'),
+      }),
+    );
+    db.assignments[0].club_sections.club_types = { name: 'Guías Mayores' };
+    const [item] = (await service.list(LF1, query())).items;
+    expect(item).toMatchObject({
+      club_name: 'Club 1',
+      club_type: 'guias-mayores',
+      local_field_name: 'Campo 1',
+    });
+    db.assignments[0].club_sections.club_types = { name: 'Aventureros' };
+    expect((await service.list(LF1, query())).items[0].club_type).toBe(
+      'aventureros',
+    );
+  });
+
+  it('a person with no club (seen by super-admin) has empty context', async () => {
+    const { service, add } = setup();
+    add(U4);
+    const [item] = (await service.list(SUPER, query())).items;
+    expect(item).toMatchObject({
+      club_name: null,
+      club_type: null,
+      local_field_name: null,
+      owner_roles: [],
+    });
+  });
+
+  it('reviewer_name is the display name of reviewed_by; null while pending', async () => {
+    const { service, db, add } = setup();
+    db.users.push({
+      user_id: LF1,
+      name: 'Laura',
+      paternal_last_name: 'Fuentes',
+      maternal_last_name: null,
+      user_image: null,
+    });
+    add(U1);
+    add(U2, {
+      status: 'APPROVED',
+      reviewed_by_id: LF1,
+      reviewer_role: 'director-lf',
+      reviewed_at: NOW,
+    });
+    const pending = await service.list(LF1, query());
+    expect(pending.items[0].reviewer_name).toBeNull();
+    const approved = await service.list(LF1, query({ status: 'APPROVED' }));
+    expect(approved.items[0].reviewer_name).toBe('Laura Fuentes');
+  });
+
+  it('file_kind from the mime type, then from the file name', async () => {
+    const { service, add } = setup();
+    add(U1, { mime_type: 'image/png', original_filename: 'foto.png' });
+    add(U2, { mime_type: null, original_filename: 'scan.PDF' });
+    add(U1, { mime_type: null, original_filename: null });
+    const kinds = (await service.list(LF1, query())).items
+      .map((item) => item.file_kind)
+      .sort();
+    expect(kinds).toEqual(['image', 'pdf', null].sort());
+  });
+
+  it('previous and next only count visible credentials of the same owner and type', async () => {
+    const { service, add } = setup();
+    const first = add(U1, {
+      status: 'REJECTED',
+      reviewed_at: new Date('2026-02-02T00:00:00Z'),
+      created_at: new Date('2026-02-01T00:00:00Z'),
+    });
+    const middle = add(U1, {
+      created_at: new Date('2026-04-01T00:00:00Z'),
+    });
+    const last = add(U1, {
+      status: 'APPROVED',
+      reviewed_at: new Date('2026-06-02T00:00:00Z'),
+      created_at: new Date('2026-06-01T00:00:00Z'),
+    });
+    add(U1, {
+      upload_status: 'PENDING_UPLOAD',
+      created_at: new Date('2026-05-01T00:00:00Z'),
+    });
+    add(U1, { active: false, created_at: new Date('2026-05-02T00:00:00Z') });
+    add(U2, { created_at: new Date('2026-05-03T00:00:00Z') });
+
+    const result = await service.list(LF1, query());
+    const item = result.items.find(
+      (i) => i.credential_id === middle.credential_id,
+    );
+    expect(item?.previous).toEqual({
+      status: 'REJECTED',
+      submitted_at: first.created_at.toISOString(),
+      reviewed_at: '2026-02-02T00:00:00.000Z',
+    });
+    expect(item?.next).toEqual({
+      status: 'APPROVED',
+      submitted_at: last.created_at.toISOString(),
+      reviewed_at: '2026-06-02T00:00:00.000Z',
+    });
+    const other = result.items.find((i) => i.user.user_id === U2);
+    expect(other).toMatchObject({ previous: null, next: null });
+
+    const approved = await service.list(LF1, query({ status: 'APPROVED' }));
+    expect(approved.items[0].next).toBeNull();
+    expect(approved.items[0].previous?.status).toBe('PENDING_REVIEW');
+  });
+
+  it('resolves a whole page with one query per relation (no N+1)', async () => {
+    const { service, prisma, add } = setup();
+    for (let index = 0; index < 6; index += 1) {
+      add(index % 2 === 0 ? U1 : U2);
+    }
+    prisma.service_credentials.findMany.mockClear();
+    prisma.club_role_assignments.findMany.mockClear();
+    prisma.local_fields.findMany.mockClear();
+
+    const result = await service.list(LF1, query());
+
+    expect(result.items).toHaveLength(6);
+    // the page itself + every visible credential of the page owners
+    expect(prisma.service_credentials.findMany).toHaveBeenCalledTimes(2);
+    expect(prisma.club_role_assignments.findMany).toHaveBeenCalledTimes(1);
+    expect(prisma.local_fields.findMany).toHaveBeenCalledTimes(1);
+    expect(prisma.service_credentials.findFirst).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('ServiceCredentialReviewService meta', () => {
+  it('pending_late counts pending credentials with 10 days of wait or more', async () => {
+    const { service, add } = setup();
+    add(U1, { created_at: new Date(NOW.getTime() - 10 * DAY) });
+    add(U1, { created_at: new Date(NOW.getTime() - 10 * DAY + 1) });
+    add(U2, { created_at: new Date(NOW.getTime() - 30 * DAY) });
+    add(U2, {
+      status: 'APPROVED',
+      created_at: new Date(NOW.getTime() - 90 * DAY),
+    });
+    add(U3, { created_at: new Date(NOW.getTime() - 90 * DAY) });
+    const result = await service.list(LF1, query());
+    expect(result.meta.pending_late).toBe(2);
+    expect(result.meta.counts.pending).toBe(3);
+    const approved = await service.list(LF1, query({ status: 'APPROVED' }));
+    expect(approved.meta.pending_late).toBe(2);
+  });
+
+  it('oldest_pending is the name and date of the longest wait, null without pending', async () => {
+    const { service, add } = setup();
+    expect((await service.list(LF1, query())).meta.oldest_pending).toBeNull();
+    add(U1, { created_at: new Date('2026-09-01T00:00:00Z') });
+    add(U2, { created_at: new Date('2026-03-01T00:00:00Z') });
+    add(U3, { created_at: new Date('2026-01-01T00:00:00Z') });
+    const result = await service.list(LF1, query({ status: 'REJECTED' }));
+    expect(result.meta.oldest_pending).toEqual({
+      name: 'Beto Ruiz',
+      submitted_at: '2026-03-01T00:00:00.000Z',
+    });
+  });
+
+  it('local_fields lists the fields of the reviewer scope sorted by name', async () => {
+    const { service, db, add } = setup();
+    add(U1);
+    db.localFields.set(1, 'Zeta');
+    db.localFields.set(2, 'Alfa');
+    db.localFields.set(3, 'Sin acceso');
+    expect((await service.list(LF1, query())).meta.local_fields).toEqual([
+      { id: 1, name: 'Zeta' },
+    ]);
+    expect((await service.list(LF2, query())).meta.local_fields).toEqual([
+      { id: 2, name: 'Alfa' },
+    ]);
+    expect((await service.list(SUPER, query())).meta.local_fields).toEqual([
+      { id: 2, name: 'Alfa' },
+      { id: 1, name: 'Zeta' },
+    ]);
+    expect(
+      (await service.list('ffffffff-0000-4000-8000-00000000000f', query())).meta
+        .local_fields,
+    ).toEqual([]);
+  });
+});
+
+describe('ServiceCredentialReviewService detail V2', () => {
+  it('carries the row context plus the other visible credentials, newest first', async () => {
+    const { service, prisma, db, add } = setup();
+    db.users.push({
+      user_id: LF1,
+      name: 'Laura',
+      paternal_last_name: 'Fuentes',
+      maternal_last_name: null,
+      user_image: null,
+    });
+    const old = add(U1, {
+      status: 'REJECTED',
+      reviewed_by_id: LF1,
+      reviewer_role: 'director-lf',
+      reviewed_at: new Date('2026-02-02T00:00:00Z'),
+      decision_reason: 'Sin firma',
+      created_at: new Date('2026-02-01T00:00:00Z'),
+    });
+    const approved = add(U1, {
+      status: 'APPROVED',
+      reviewed_by_id: LF1,
+      reviewer_role: 'director-lf',
+      reviewed_at: new Date('2026-04-02T00:00:00Z'),
+      expires_at: dayOf('2028-01-01'),
+      created_at: new Date('2026-04-01T00:00:00Z'),
+    });
+    const current = add(U1, { created_at: new Date('2026-06-01T00:00:00Z') });
+    add(U1, {
+      upload_status: 'PENDING_UPLOAD',
+      created_at: new Date('2026-07-01T00:00:00Z'),
+    });
+    add(U1, { active: false, created_at: new Date('2026-07-02T00:00:00Z') });
+    add(U2, { created_at: new Date('2026-07-03T00:00:00Z') });
+    prisma.service_credentials.findMany.mockClear();
+
+    const detail = await service.getDetail(LF1, current.credential_id);
+
+    expect(detail).toMatchObject({
+      credential_id: current.credential_id,
+      reviewer_name: null,
+      owner_roles: ['counselor'],
+      club_type: 'conquistadores',
+      local_field_name: 'Campo 1',
+      file_kind: 'pdf',
+      validity: null,
+      previous: { status: 'APPROVED' },
+      next: null,
+    });
+    expect(detail.other_credentials).toEqual([
+      {
+        credential_id: approved.credential_id,
+        status: 'APPROVED',
+        completed_at: '2026-05-20',
+        submitted_at: '2026-04-01T00:00:00.000Z',
+        reviewed_at: '2026-04-02T00:00:00.000Z',
+        reviewer_name: 'Laura Fuentes',
+        reviewer_role: 'director-lf',
+        decision_reason: null,
+        expires_at: '2028-01-01',
+      },
+      {
+        credential_id: old.credential_id,
+        status: 'REJECTED',
+        completed_at: '2026-05-20',
+        submitted_at: '2026-02-01T00:00:00.000Z',
+        reviewed_at: '2026-02-02T00:00:00.000Z',
+        reviewer_name: 'Laura Fuentes',
+        reviewer_role: 'director-lf',
+        decision_reason: 'Sin firma',
+        expires_at: null,
+      },
+    ]);
+    expect(prisma.service_credentials.findMany).toHaveBeenCalledTimes(1);
+  });
+
+  it('an only credential has no other credentials; an approved one reports its validity', async () => {
+    const { service, add } = setup();
+    const row = add(U1, {
+      status: 'APPROVED',
+      expires_at: dayOf('2026-12-01'),
+      reviewed_at: NOW,
+    });
+    const detail = await service.getDetail(LF1, row.credential_id);
+    expect(detail.other_credentials).toEqual([]);
+    expect(detail).toMatchObject({
+      validity: 'expiring',
+      expires_at: '2026-12-01',
+    });
+  });
+
+  it('other credentials never leak across scope: an out-of-scope owner is a 404', async () => {
+    const { service, add } = setup();
+    const outside = add(U3);
+    expect(
+      await failure(service.getDetail(LF1, outside.credential_id)),
+    ).toMatchObject({ status: 404 });
   });
 });

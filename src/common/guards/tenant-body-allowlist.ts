@@ -12,6 +12,15 @@
 const PENDING_BODY_REVIEW =
   'Pending body/query tenant-binding review (fase 5 inventory).';
 
+/**
+ * The scope is enforced in the service, not by `bind`: an out-of-scope id must
+ * answer an empty list (never a 403 that leaks which fields exist), and a
+ * coordinator or district pastor reaches people through assignments that no
+ * `bind` kind covers.
+ */
+const FILTERED_IN_SERVICE =
+  'Tenant id is a list filter intersected with the reviewer scope inside the service.';
+
 export const TENANT_BODY_ALLOWLIST: Readonly<Record<string, string>> = {
   'admin/admin-geography.controller.ts GET /admin/districts':
     PENDING_BODY_REVIEW,
@@ -117,5 +126,7 @@ export const TENANT_BODY_ALLOWLIST: Readonly<Record<string, string>> = {
     PENDING_BODY_REVIEW,
   'reports/reports-compliance.controller.ts GET /reports/compliance':
     PENDING_BODY_REVIEW,
+  'service-credentials/service-credentials-review.controller.ts GET /service-credentials/review':
+    FILTERED_IN_SERVICE,
   'users/users.controller.ts PATCH /users/:userId': PENDING_BODY_REVIEW,
 };

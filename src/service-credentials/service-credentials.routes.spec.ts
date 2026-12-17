@@ -1,4 +1,5 @@
 import 'reflect-metadata';
+import { RequestMethod } from '@nestjs/common';
 import { METHOD_METADATA, PATH_METADATA } from '@nestjs/common/constants';
 import { Reflector } from '@nestjs/core';
 import { AdminRoleRequirementsController } from '../role-requirements/admin-role-requirements.controller';
@@ -13,6 +14,7 @@ import {
 import { SKIP_PERMISSIONS_KEY } from '../common/decorators/skip-permissions.decorator';
 import { ACTING_SCOPE_KEY } from '../auth/acting-for/acting-scope.decorator';
 import { MyServiceCredentialsController } from './my-service-credentials.controller';
+import { ReviewServiceCredentialsQueryDto } from './dto/review-service-credentials-query.dto';
 import { ServiceCredentialsReviewController } from './service-credentials-review.controller';
 
 const reflector = new Reflector();
@@ -88,4 +90,34 @@ describe('service credential routes metadata', () => {
       }
     },
   );
+
+  it('the review controller keeps its four routes and documents the V2 query', () => {
+    const found = routes(ServiceCredentialsReviewController);
+    expect(found.map((r) => `${r.name}:${r.path}`).sort()).toEqual([
+      'approve::id/approve',
+      'detail::id',
+      'list:/',
+      'reject::id/reject',
+    ]);
+    const list = found.find((r) => r.name === 'list');
+    expect(Reflect.getMetadata(METHOD_METADATA, list?.handler as object)).toBe(
+      RequestMethod.GET,
+    );
+    const documented = (
+      Reflect.getMetadata(
+        'swagger/apiModelPropertiesArray',
+        ReviewServiceCredentialsQueryDto.prototype,
+      ) as string[]
+    ).map((key) => key.replace(/^:/, ''));
+    expect(documented).toEqual(
+      expect.arrayContaining([
+        'status',
+        'search',
+        'validity',
+        'local_field_id',
+        'page',
+        'limit',
+      ]),
+    );
+  });
 });

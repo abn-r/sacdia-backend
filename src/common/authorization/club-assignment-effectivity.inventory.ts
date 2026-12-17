@@ -70,7 +70,7 @@ const baseline = {
   'common/authorization/section-board-snapshot.service.ts':
     'effectiveWhere|T08|1|b99ebbdc1863',
   'common/authorization/service-credential-review-scope.service.ts':
-    'effectiveWhere|T09|3|d8ff585b0651',
+    'effectiveWhere|T09|4|f7022a4fcd63',
   'common/authorization/target-user-scope.ts':
     'effectiveWhere|T08|2|d9bddbedb9d2',
   'common/authorization/member-territory-scope.service.ts':

@@ -68,6 +68,27 @@ export class ServiceCredentialReviewScopeService extends ReviewerScopeService {
     };
   }
 
+  /**
+   * `users` filter: the person holds an active assignment of the current year,
+   * inside the scope, in a club that matches `club`. Null when no channel
+   * reaches anyone. A club outside the scope never matches, even if the person
+   * also belongs to it.
+   */
+  async ownerClubWhere(
+    channels: ReviewChannel[],
+    club: Prisma.clubsWhereInput,
+  ): Promise<Prisma.usersWhereInput | null> {
+    const membership = await this.membershipWhere(channels);
+    if (!membership) return null;
+    return {
+      club_role_assignments: {
+        some: {
+          AND: [membership, { club_sections: { is: { clubs: { is: club } } } }],
+        },
+      },
+    };
+  }
+
   /** Assignment filter used to name the club a person is reviewed through. */
   async membershipWhere(
     channels: ReviewChannel[],

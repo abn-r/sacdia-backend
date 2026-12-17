@@ -11,11 +11,13 @@ import { TENANT_BODY_ALLOWLIST } from './tenant-body-allowlist';
  */
 const MARKER_PREFIXES: Readonly<Record<string, string>> = {
   PENDING_BODY_REVIEW: 'Pending body/query tenant-binding review',
+  FILTERED_IN_SERVICE: 'Tenant id is a list filter intersected with',
 };
 
-const FROZEN_TOTAL = 55;
+const FROZEN_TOTAL = 56;
 const FROZEN_BY_MARKER: Readonly<Record<string, number>> = {
   PENDING_BODY_REVIEW: 55,
+  FILTERED_IN_SERVICE: 1,
 };
 
 const RAISED =

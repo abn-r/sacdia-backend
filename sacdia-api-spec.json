@@ -35261,6 +35261,31 @@
             }
           },
           {
+            "name": "validity",
+            "required": false,
+            "in": "query",
+            "description": "Vigencia de las aprobadas: `expired` (vencieron antes de hoy) o `expiring` (vencen hoy o en los próximos 60 días). Solo aplica con `status=APPROVED`; con otro estado se ignora.",
+            "schema": {
+              "default": "all",
+              "type": "string",
+              "enum": [
+                "all",
+                "expiring",
+                "expired"
+              ]
+            }
+          },
+          {
+            "name": "local_field_id",
+            "required": false,
+            "in": "query",
+            "description": "Campo local del club de la persona. Un campo fuera de tu alcance devuelve una lista vacía, nunca 403.",
+            "schema": {
+              "minimum": 1,
+              "type": "number"
+            }
+          },
+          {
             "name": "page",
             "required": false,
             "in": "query",
