@@ -953,6 +953,8 @@
   "CERTIFICATE_IMPORT_REVISION_CONFLICT": "A solicitação foi modificada por outra pessoa. Recarregue e tente novamente.",
   "CERTIFICATE_IMPORT_INSTITUTIONAL_FORBIDDEN": "Você não tem permissão para gerenciar solicitações institucionais.",
   "CERTIFICATE_IMPORT_DECISION_IMMUTABLE": "Esta solicitação já tem uma decisão e não pode ser alterada.",
+  "CERTIFICATE_IMPORT_INSTITUTIONAL_SELF_REVIEW": "Você não pode decidir uma solicitação que você mesmo enviou.",
+  "CERTIFICATE_IMPORT_INSTITUTIONAL_DUPLICATE": "Já existe uma solicitação institucional aberta para este certificado.",
   "CERTIFICATE_IMPORT_CLASS_NOT_INSTITUTIONAL": "A classe selecionada não requer uma solicitação institucional.",
   "CERTIFICATE_IMPORT_REQUEST_NOT_FOUND": "Solicitação institucional não encontrada.",
   "CERTIFICATE_IMPORT_STATUS_INVALID": "O status informado não é válido para esta solicitação.",

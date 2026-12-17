@@ -718,25 +718,22 @@ export class CertificateBulkImportsService {
         },
         select: {
           item_id: true,
+          class_id: true,
+          completed_at: true,
+          source_file_id: true,
+          ocr_confidence: true,
           class: { select: { asset_code: true } },
         },
       });
-      const institutionalIds = classItems
-        .filter((item) =>
-          INSTITUTIONAL_CLASS_ASSET_CODES.has(item.class?.asset_code ?? ''),
-        )
-        .map((item) => item.item_id);
-      if (institutionalIds.length === activeCount) {
-        throw new BadRequestException(
-          'CERTIFICATE_IMPORT_INSTITUTIONAL_REVIEW_REQUIRED',
-        );
-      }
+      // D1: las filas GM-02/GM-03 se envían con las demás; al final generan su solicitud.
+      const institutionalItems = classItems.filter((item) =>
+        INSTITUTIONAL_CLASS_ASSET_CODES.has(item.class?.asset_code ?? ''),
+      );
 
       const incompleteItems = await tx.certificate_bulk_import_items.findMany({
         where: {
           batch_id: batch.batch_id,
           active: true,
-          item_id: { notIn: institutionalIds },
           status: {
             notIn: [
               CertificateBulkImportItemStatus.READY,
@@ -756,7 +753,6 @@ export class CertificateBulkImportsService {
           batch_id: batch.batch_id,
           active: true,
           item_type: CertificateBulkImportItemType.CLASS,
-          item_id: { notIn: institutionalIds },
           status: {
             in: [
               CertificateBulkImportItemStatus.READY,
@@ -765,6 +761,7 @@ export class CertificateBulkImportsService {
           },
         },
         select: {
+          item_id: true,
           class_id: true,
           completed_at: true,
         },
@@ -776,13 +773,14 @@ export class CertificateBulkImportsService {
           readyClassItems.map((item) => item.completed_at),
         ),
       );
+      const yearByItem = new Map<string, number>();
       for (const readyClassItem of readyClassItems) {
         if (!readyClassItem.class_id) {
           throw new BadRequestException(
             'CERTIFICATE_IMPORT_ITEM_MISSING_CLASS',
           );
         }
-        await this.assertClassCertificateMayProceed(
+        const yearId = await this.assertClassCertificateMayProceed(
           tx,
           {
             userId: batch.user_id,
@@ -791,13 +789,15 @@ export class CertificateBulkImportsService {
           },
           { skipYearAdvisory: true },
         );
+        if (readyClassItem.item_id) {
+          yearByItem.set(readyClassItem.item_id, yearId);
+        }
       }
 
       await tx.certificate_bulk_import_items.updateMany({
         where: {
           batch_id: batch.batch_id,
           active: true,
-          item_id: { notIn: institutionalIds },
           status: {
             in: [
               CertificateBulkImportItemStatus.READY,
@@ -807,6 +807,26 @@ export class CertificateBulkImportsService {
         },
         data: { status: CertificateBulkImportItemStatus.SUBMITTED },
       });
+
+      if (institutionalItems.length > 0) {
+        const fileIds = await this.confirmedFileIds(tx, batch.batch_id);
+        for (const item of institutionalItems) {
+          await this.createInstitutionalRequest(tx, {
+            ownerId: batch.user_id,
+            batchId: batch.batch_id,
+            fileIds,
+            yearId: yearByItem.get(item.item_id) ?? null,
+            item,
+          });
+        }
+        // El Campo Local solo conserva el archivo si alguna fila es suya.
+        if (institutionalItems.length === activeCount) {
+          await tx.certificate_bulk_import_files.updateMany({
+            where: { batch_id: batch.batch_id, active: true },
+            data: { jurisdiction: 'INSTITUTIONAL' },
+          });
+        }
+      }
 
       await this.recordEvent(tx, batchId, null, 'BATCH_SUBMITTED', userId);
 
@@ -849,7 +869,7 @@ export class CertificateBulkImportsService {
         tx,
         await ecclesiasticalYearIdsCovering(tx, [merged.completed_at]),
       );
-      await this.assertClassAgeIfReady(
+      const certificateYearId = await this.assertClassAgeIfReady(
         tx,
         batch.user_id,
         {
@@ -880,6 +900,28 @@ export class CertificateBulkImportsService {
         changed_fields: changedFields,
         previous: await this.previousValues(tx, existingItem, changedFields),
       });
+
+      // D1: una fila GM-02/GM-03 rechazada genera una solicitud nueva (predecesora
+      // = la rechazada) y queda en SUBMITTED hasta que el superadministrador decida.
+      if (
+        INSTITUTIONAL_CLASS_ASSET_CODES.has(
+          (item as { class?: { asset_code?: string | null } | null }).class
+            ?.asset_code ?? '',
+        )
+      ) {
+        await tx.certificate_bulk_import_items.update({
+          where: { item_id: itemId },
+          data: { status: CertificateBulkImportItemStatus.SUBMITTED },
+        });
+        await this.createInstitutionalRequest(tx, {
+          ownerId: batch.user_id,
+          batchId: batch.batch_id,
+          fileIds: await this.confirmedFileIds(tx, batch.batch_id),
+          yearId: certificateYearId,
+          item,
+        });
+        return { ...item, status: CertificateBulkImportItemStatus.SUBMITTED };
+      }
 
       return item;
     });
@@ -1361,18 +1403,18 @@ export class CertificateBulkImportsService {
       mark_as_ready?: boolean;
     },
     locks?: CertificateYearLockOptions,
-  ) {
+  ): Promise<number | null> {
     if (
       item.item_type !== CertificateBulkImportItemType.CLASS ||
       !item.class_id ||
       !this.isReady({ ...item, mark_as_ready: true })
     ) {
-      return;
+      return null;
     }
     if (!item.mark_as_ready) {
-      return;
+      return null;
     }
-    await this.assertClassCertificateMayProceed(
+    return this.assertClassCertificateMayProceed(
       tx,
       {
         userId,
@@ -1391,12 +1433,121 @@ export class CertificateBulkImportsService {
       completedAt: Date | string | null | undefined;
     },
     locks?: CertificateYearLockOptions,
-  ) {
+  ): Promise<number> {
     const age = await assertClassCertificateHistoricalAge(tx, params, locks);
     await rejectSameYearLiveAuthorization(tx as never, {
       userId: params.userId,
       classId: params.classId,
       certificateYearId: age.yearId,
+    });
+    return age.yearId;
+  }
+
+  private async confirmedFileIds(
+    tx: Prisma.TransactionClient,
+    batchId: string,
+  ): Promise<string[]> {
+    const files = await tx.certificate_bulk_import_files.findMany({
+      where: {
+        batch_id: batchId,
+        active: true,
+        upload_status: 'CONFIRMED',
+        object_key: { not: null },
+      },
+      select: { file_id: true },
+      orderBy: { uploaded_at: 'asc' },
+    });
+    return files.map((file) => file.file_id);
+  }
+
+  /**
+   * D1. Crea la solicitud institucional de una fila GM-02/GM-03 ya validada
+   * (edad y autorización los comprobó el llamador, en la misma transacción).
+   * `predecessor_request_id` es la última solicitud rechazada de la misma fila.
+   */
+  private async createInstitutionalRequest(
+    tx: Prisma.TransactionClient,
+    params: {
+      ownerId: string;
+      batchId: string;
+      fileIds: string[];
+      yearId: number | null;
+      item: {
+        item_id: string;
+        class_id: number | null;
+        completed_at: Date | null;
+        source_file_id?: string | null;
+        ocr_confidence?: number | null;
+      };
+    },
+  ) {
+    const { item, ownerId, batchId } = params;
+    if (!item.class_id) {
+      throw new BadRequestException('CERTIFICATE_IMPORT_ITEM_MISSING_CLASS');
+    }
+    if (!item.completed_at) {
+      throw new BadRequestException('CERTIFICATE_IMPORT_DATE_REQUIRED');
+    }
+    const fileId =
+      item.source_file_id && params.fileIds.includes(item.source_file_id)
+        ? item.source_file_id
+        : params.fileIds[0];
+    if (!fileId) {
+      throw new BadRequestException('CERTIFICATE_IMPORT_FILE_NOT_CONFIRMED');
+    }
+
+    const open = await tx.institutional_certificate_requests.findFirst({
+      where: {
+        user_id: ownerId,
+        class_id: item.class_id,
+        file_id: fileId,
+        completed_at: item.completed_at,
+        active: true,
+        status: { in: ['PENDING_REVIEW', 'APPROVED'] },
+      },
+      select: { request_id: true, item_id: true, status: true },
+    });
+    if (open) {
+      if (open.item_id === item.item_id) return;
+      if (open.status === 'PENDING_REVIEW' && !open.item_id) {
+        await tx.institutional_certificate_requests.updateMany({
+          where: { request_id: open.request_id },
+          data: { item_id: item.item_id, batch_id: batchId },
+        });
+        return;
+      }
+      throw new BadRequestException(
+        'CERTIFICATE_IMPORT_INSTITUTIONAL_DUPLICATE',
+      );
+    }
+
+    const predecessor = await tx.institutional_certificate_requests.findFirst({
+      where: { item_id: item.item_id, status: 'REJECTED', active: true },
+      orderBy: { created_at: 'desc' },
+      select: { request_id: true },
+    });
+    const request = await tx.institutional_certificate_requests.create({
+      data: {
+        user_id: ownerId,
+        class_id: item.class_id,
+        file_id: fileId,
+        batch_id: batchId,
+        item_id: item.item_id,
+        source:
+          item.source_file_id || item.ocr_confidence != null ? 'OCR' : 'MANUAL',
+        completed_at: item.completed_at,
+        ecclesiastical_year_id: params.yearId,
+        predecessor_request_id: predecessor?.request_id,
+      },
+      select: { request_id: true },
+    });
+    await tx.institutional_certificate_request_events.create({
+      data: {
+        request_id: request.request_id,
+        action: 'REQUEST_SUBMITTED',
+        performed_by_id: ownerId,
+        revision: 0,
+      },
     });
   }
 

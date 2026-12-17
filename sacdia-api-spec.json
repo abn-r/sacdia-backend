@@ -35126,52 +35126,92 @@
     },
     "/api/v1/admin/certificate-import-institutional-requests": {
       "get": {
+        "description": "Filtros: status, class_id, local_field_id, q. `sort` por fecha de envío (`oldest` por defecto con status=PENDING_REVIEW, `newest` en el resto). `counts` trae PENDING_REVIEW / APPROVED / REJECTED con los mismos filtros salvo `status`.",
         "operationId": "AdminInstitutionalCertificateRequestsController_list_v1",
         "parameters": [
           {
             "name": "page",
-            "required": true,
+            "required": false,
             "in": "query",
             "schema": {
-              "type": "string"
+              "minimum": 1,
+              "default": 1,
+              "type": "number"
             }
           },
           {
             "name": "limit",
-            "required": true,
+            "required": false,
             "in": "query",
+            "description": "Values above 50 are clamped to 50.",
             "schema": {
-              "type": "string"
+              "minimum": 1,
+              "maximum": 50,
+              "default": 20,
+              "type": "number"
             }
           },
           {
             "name": "status",
-            "required": true,
+            "required": false,
             "in": "query",
+            "description": "Omit for every status (the «Todas» tab).",
             "schema": {
-              "type": "string"
+              "type": "string",
+              "enum": [
+                "PENDING_REVIEW",
+                "APPROVED",
+                "REJECTED"
+              ]
             }
           },
           {
             "name": "class_id",
-            "required": true,
+            "required": false,
             "in": "query",
+            "description": "Institutional class id (GM-02/GM-03).",
+            "schema": {
+              "type": "number"
+            }
+          },
+          {
+            "name": "local_field_id",
+            "required": false,
+            "in": "query",
+            "description": "Applicant local field (users.local_field_id, else the batch).",
+            "schema": {
+              "type": "number"
+            }
+          },
+          {
+            "name": "q",
+            "required": false,
+            "in": "query",
+            "description": "Applicant name search.",
             "schema": {
               "type": "string"
             }
           },
           {
-            "name": "q",
-            "required": true,
+            "name": "sort",
+            "required": false,
             "in": "query",
+            "description": "By submission date. Default: oldest with status=PENDING_REVIEW, newest otherwise.",
             "schema": {
-              "type": "string"
+              "type": "string",
+              "enum": [
+                "oldest",
+                "newest"
+              ]
             }
           }
         ],
         "responses": {
           "200": {
-            "description": ""
+            "description": "{ items, total, page, limit, counts: { PENDING_REVIEW, APPROVED, REJECTED } }"
+          },
+          "400": {
+            "description": "CERTIFICATE_IMPORT_STATUS_INVALID, o query inválida (sort)."
           }
         },
         "security": [
@@ -35187,6 +35227,7 @@
     },
     "/api/v1/admin/certificate-import-institutional-requests/{requestId}": {
       "get": {
+        "description": "Cada fila trae `source` (MANUAL | OCR). El detalle suma: file, source_page, guide_major.investiture_year, predecessor (incluye file_name, file_type y uploaded_at de su archivo) y events con performed_by_name.",
         "operationId": "AdminInstitutionalCertificateRequestsController_getOne_v1",
         "parameters": [
           {
@@ -35216,6 +35257,7 @@
     },
     "/api/v1/admin/certificate-import-institutional-requests/{requestId}/approve": {
       "post": {
+        "description": "Sincroniza la fila de la carga (APPROVED) y el estado del lote en la misma transacción.",
         "operationId": "AdminInstitutionalCertificateRequestsController_approve_v1",
         "parameters": [
           {
@@ -35238,8 +35280,11 @@
           }
         },
         "responses": {
-          "201": {
-            "description": ""
+          "400": {
+            "description": "CERTIFICATE_IMPORT_DATE_REQUIRED, CERTIFICATE_IMPORT_BIRTHDAY_REQUIRED, CERTIFICATE_IMPORT_CLASS_MINIMUM_AGE_REQUIRED, CERTIFICATE_IMPORT_AGE_BELOW_MINIMUM, CERTIFICATE_IMPORT_YEAR_NOT_FOUND, CERTIFICATE_IMPORT_YEAR_AMBIGUOUS, CERTIFICATE_IMPORT_AUTHORIZATION_PENDING, CERTIFICATE_IMPORT_REVISION_CONFLICT, CERTIFICATE_IMPORT_DECISION_IMMUTABLE."
+          },
+          "403": {
+            "description": "CERTIFICATE_IMPORT_INSTITUTIONAL_FORBIDDEN, CERTIFICATE_IMPORT_INSTITUTIONAL_SELF_REVIEW."
           }
         },
         "security": [
@@ -35255,6 +35300,7 @@
     },
     "/api/v1/admin/certificate-import-institutional-requests/{requestId}/reject": {
       "post": {
+        "description": "Sincroniza la fila de la carga (REJECTED con el motivo) y el estado del lote en la misma transacción.",
         "operationId": "AdminInstitutionalCertificateRequestsController_reject_v1",
         "parameters": [
           {
@@ -35277,8 +35323,11 @@
           }
         },
         "responses": {
-          "201": {
-            "description": ""
+          "400": {
+            "description": "CERTIFICATE_IMPORT_REJECTION_REASON_REQUIRED, CERTIFICATE_IMPORT_REVISION_CONFLICT, CERTIFICATE_IMPORT_DECISION_IMMUTABLE."
+          },
+          "403": {
+            "description": "CERTIFICATE_IMPORT_INSTITUTIONAL_FORBIDDEN, CERTIFICATE_IMPORT_INSTITUTIONAL_SELF_REVIEW."
           }
         },
         "security": [

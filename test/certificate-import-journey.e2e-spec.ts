@@ -88,6 +88,7 @@ describe('certificate import journey', () => {
     );
     institutional = new InstitutionalCertificateRequestsService(
       prisma as never,
+      application,
     );
   });
 

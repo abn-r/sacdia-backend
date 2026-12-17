@@ -629,6 +629,7 @@ describe('certificate import enrollment slots', () => {
     const prisma = new PrismaClient({ adapter: new PrismaPg(pool) });
     const service = new InstitutionalCertificateRequestsService(
       prisma as never,
+      new CertificateBulkImportApplicationService(prisma as never),
     );
     const holder = new Client({ connectionString: url });
     await holder.connect();

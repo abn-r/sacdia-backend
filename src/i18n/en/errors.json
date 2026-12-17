@@ -964,6 +964,8 @@
   "CERTIFICATE_IMPORT_REVISION_CONFLICT": "The request was modified by someone else. Reload and try again.",
   "CERTIFICATE_IMPORT_INSTITUTIONAL_FORBIDDEN": "You do not have permission to manage institutional requests.",
   "CERTIFICATE_IMPORT_DECISION_IMMUTABLE": "This request already has a decision and cannot be changed.",
+  "CERTIFICATE_IMPORT_INSTITUTIONAL_SELF_REVIEW": "You cannot decide a request you submitted yourself.",
+  "CERTIFICATE_IMPORT_INSTITUTIONAL_DUPLICATE": "An open institutional request already exists for this certificate.",
   "CERTIFICATE_IMPORT_CLASS_NOT_INSTITUTIONAL": "The selected class does not require an institutional request.",
   "CERTIFICATE_IMPORT_REQUEST_NOT_FOUND": "Institutional request not found.",
   "CERTIFICATE_IMPORT_STATUS_INVALID": "The specified status is not valid for this request.",

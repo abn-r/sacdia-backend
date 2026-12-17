@@ -953,6 +953,8 @@
   "CERTIFICATE_IMPORT_REVISION_CONFLICT": "La demande a été modifiée par quelqu’un d’autre. Rechargez la page et réessayez.",
   "CERTIFICATE_IMPORT_INSTITUTIONAL_FORBIDDEN": "Vous n’avez pas la permission de gérer les demandes institutionnelles.",
   "CERTIFICATE_IMPORT_DECISION_IMMUTABLE": "Cette demande a déjà fait l’objet d’une décision et ne peut plus être modifiée.",
+  "CERTIFICATE_IMPORT_INSTITUTIONAL_SELF_REVIEW": "Vous ne pouvez pas statuer sur une demande que vous avez vous-même soumise.",
+  "CERTIFICATE_IMPORT_INSTITUTIONAL_DUPLICATE": "Une demande institutionnelle ouverte existe déjà pour ce certificat.",
   "CERTIFICATE_IMPORT_CLASS_NOT_INSTITUTIONAL": "La classe sélectionnée ne nécessite pas de demande institutionnelle.",
   "CERTIFICATE_IMPORT_REQUEST_NOT_FOUND": "Demande institutionnelle introuvable.",
   "CERTIFICATE_IMPORT_STATUS_INVALID": "Le statut indiqué n’est pas valide pour cette demande.",

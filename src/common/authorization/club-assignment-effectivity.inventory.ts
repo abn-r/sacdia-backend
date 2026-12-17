@@ -59,6 +59,10 @@ const baseline = {
   'clubs/clubs.service.ts': 'effectiveWhere|T08|10|4d94594e019a',
   'clubs/director-designation.service.ts':
     'workflowWhere|allowlist|2|b32d443733e9',
+  // Institutional certificate detail: club shown next to the applicant
+  // (most recent active assignment); display only, grants no authority.
+  'certificate-bulk-imports/institutional-certificate-requests.service.ts':
+    'workflowWhere|allowlist|1|30f12af04de9',
   'common/authorization/actor-section-scope.ts':
     'effectiveWhere|T09|1|38b239a32e23',
   'common/authorization/periodic-report-people.ts':
