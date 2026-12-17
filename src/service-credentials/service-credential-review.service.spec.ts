@@ -1,6 +1,10 @@
 import { ZonedBusinessTimeService } from '../common/clock/zoned-business-time.service';
 import { ServiceCredentialReviewScopeService } from '../common/authorization/service-credential-review-scope.service';
-import { AppException } from '../common/errors/app.exception';
+import {
+  AppConflictException,
+  AppException,
+  AppNotFoundException,
+} from '../common/errors/app.exception';
 import { ErrorCode } from '../common/errors/error-codes';
 import { StorageBucketAlias } from '../common/services/file-storage.service';
 import { RoleRequirementService } from '../role-requirements/role-requirement.service';
@@ -157,6 +161,13 @@ function setup() {
     write: jest.fn(async () => ({ auditLogId: BigInt(1), replayed: false })),
   };
   const notifications = { notifySafe: jest.fn(async () => undefined) };
+  const years = {
+    getCurrentYear: jest.fn(async () => ({
+      year_id: YEAR,
+      start_date: new Date('2026-01-01T00:00:00.000Z'),
+      end_date: new Date('2026-12-31T00:00:00.000Z'),
+    })),
+  };
   const service = new ServiceCredentialReviewService(
     prisma as never,
     scope,
@@ -165,13 +176,24 @@ function setup() {
     notifications as never,
     { now: () => NOW },
     new ZonedBusinessTimeService(),
+    years as never,
   );
   const add = (userId: string, overrides = {}) => {
     const row = makeCredential({ user_id: userId, ...overrides });
     db.credentials.push(row);
     return row;
   };
-  return { db, prisma, service, scope, storage, audit, notifications, add };
+  return {
+    db,
+    prisma,
+    service,
+    scope,
+    storage,
+    audit,
+    notifications,
+    years,
+    add,
+  };
 }
 
 const query = (overrides = {}) => ({ page: 1, limit: 20, ...overrides });
@@ -304,9 +326,7 @@ describe('ServiceCredentialReviewService decisions', () => {
     const { service, add, audit, notifications } = setup();
     const row = add(U1);
 
-    const result = await service.approve(LF1, row.credential_id, {
-      expires_at: '2028-12-31',
-    });
+    const result = await service.approve(LF1, row.credential_id, {});
 
     expect(row).toMatchObject({
       status: 'APPROVED',
@@ -315,11 +335,11 @@ describe('ServiceCredentialReviewService decisions', () => {
       reviewed_at: NOW,
       decision_reason: null,
     });
-    expect(row.expires_at?.toISOString().slice(0, 10)).toBe('2028-12-31');
+    expect(row.expires_at?.toISOString()).toBe('2026-12-31T00:00:00.000Z');
     expect(result).toMatchObject({
       status: 'APPROVED',
       reviewer_role: 'director-lf',
-      expires_at: '2028-12-31',
+      expires_at: '2026-12-31',
     });
     expect(audit.write).toHaveBeenCalledTimes(1);
     const [, event] = audit.write.mock.calls[0] as unknown as [
@@ -334,7 +354,7 @@ describe('ServiceCredentialReviewService decisions', () => {
       actor: { kind: 'user', userId: LF1, roleName: 'director-lf' },
       target: { userId: U1 },
       before: { status: 'PENDING_REVIEW' },
-      after: { status: 'APPROVED', expires_at: '2028-12-31' },
+      after: { status: 'APPROVED', expires_at: '2026-12-31' },
       result: 'succeeded',
     });
     expect(notifications.notifySafe).toHaveBeenCalledWith(
@@ -460,20 +480,72 @@ describe('ServiceCredentialReviewService decisions', () => {
     expect(notifications.notifySafe).not.toHaveBeenCalled();
   });
 
-  it.each([['2026-11-10'], ['2025-01-01'], ['2026-02-30']])(
-    'rejects approve with expires_at %s (not a future date)',
+  it.each([['2026-11-10'], ['2025-01-01'], ['2030-01-01'], [undefined]])(
+    'ignores the body expires_at (%s): the year in force sets the validity',
     async (expires_at) => {
       const { service, add } = setup();
       const row = add(U1);
-      expect(
-        await failure(service.approve(LF1, row.credential_id, { expires_at })),
-      ).toMatchObject({
-        code: ErrorCode.SERVICE_CREDENTIAL_DATE_INVALID,
-        status: 400,
-      });
-      expect(row.status).toBe('PENDING_REVIEW');
+      await service.approve(LF1, row.credential_id, { expires_at });
+      expect(row.status).toBe('APPROVED');
+      expect(row.expires_at?.toISOString()).toBe('2026-12-31T00:00:00.000Z');
     },
   );
+
+  it('the course date does not decide: a course of last year expires at the end of the year in force', async () => {
+    const { service, add } = setup();
+    const row = add(U1, { completed_at: dayOf('2025-12-10') });
+    const result = await service.approve(LF1, row.credential_id, {});
+    expect(result).toMatchObject({
+      status: 'APPROVED',
+      expires_at: '2026-12-31',
+      validity: 'expiring',
+    });
+  });
+
+  it('uses the end of whatever year is in force (not the calendar)', async () => {
+    const { service, add, years } = setup();
+    years.getCurrentYear.mockResolvedValue({
+      year_id: YEAR,
+      start_date: dayOf('2026-07-01'),
+      end_date: dayOf('2027-06-30'),
+    });
+    const row = add(U1);
+    await service.approve(LF1, row.credential_id, {});
+    expect(row.expires_at?.toISOString()).toBe('2027-06-30T00:00:00.000Z');
+  });
+
+  it.each([
+    [ErrorCode.CLASS_ACTIVE_YEAR_NOT_FOUND, 404],
+    [ErrorCode.ECCLESIASTICAL_YEAR_AMBIGUOUS, 409],
+  ])(
+    'the year service failing with %s fails the approve and writes nothing',
+    async (code, status) => {
+      const { service, add, years, audit } = setup();
+      years.getCurrentYear.mockRejectedValue(
+        status === 404
+          ? new AppNotFoundException(code)
+          : new AppConflictException(code),
+      );
+      const row = add(U1);
+      expect(
+        await failure(service.approve(LF1, row.credential_id, {})),
+      ).toEqual({ code, status });
+      expect(row.status).toBe('PENDING_REVIEW');
+      expect(audit.write).not.toHaveBeenCalled();
+    },
+  );
+
+  it('rejecting never needs a year', async () => {
+    const { service, add, years } = setup();
+    years.getCurrentYear.mockRejectedValue(
+      new AppNotFoundException(ErrorCode.CLASS_ACTIVE_YEAR_NOT_FOUND),
+    );
+    const row = add(U1);
+    await service.reject(LF1, row.credential_id, {
+      reason: 'Archivo ilegible',
+    });
+    expect(row.status).toBe('REJECTED');
+  });
 
   it('a failing audit write rolls the decision back to an error (no notification)', async () => {
     const { service, add, audit, notifications } = setup();
@@ -592,6 +664,16 @@ describe('ServiceCredentialReviewService reads', () => {
     });
     expect(approved.meta.total).toBe(1);
     expect(approved.meta.counts).toEqual(result.meta.counts);
+  });
+
+  it('items carry no course_year and the list does not read the year service', async () => {
+    const { service, add, years } = setup();
+    add(U1);
+    years.getCurrentYear.mockClear();
+    const result = await service.list(LF1, query());
+    expect(result.items[0]).not.toHaveProperty('course_year');
+    expect(result.items[0]).not.toHaveProperty('current_year');
+    expect(years.getCurrentYear).not.toHaveBeenCalled();
   });
 
   it('paginates', async () => {
@@ -1167,6 +1249,61 @@ describe('ServiceCredentialReviewService detail V2', () => {
       },
     ]);
     expect(prisma.service_credentials.findMany).toHaveBeenCalledTimes(1);
+  });
+
+  it('detail carries current_year, the year approval would use', async () => {
+    const { service, add } = setup();
+    const row = add(U1, { status: 'REJECTED', reviewed_at: NOW });
+    const detail = await service.getDetail(LF1, row.credential_id);
+    expect(detail.current_year).toEqual({
+      name: '2026',
+      ends_on: '2026-12-31',
+    });
+    expect(detail).not.toHaveProperty('course_year');
+  });
+
+  it('detail names a two-calendar-year year', async () => {
+    const { service, add, years } = setup();
+    years.getCurrentYear.mockResolvedValue({
+      year_id: YEAR,
+      start_date: dayOf('2026-07-01'),
+      end_date: dayOf('2027-06-30'),
+    });
+    const row = add(U1);
+    const detail = await service.getDetail(LF1, row.credential_id);
+    expect(detail.current_year).toEqual({
+      name: '2026-2027',
+      ends_on: '2027-06-30',
+    });
+  });
+
+  it.each([
+    [
+      'not found',
+      new AppNotFoundException(ErrorCode.CLASS_ACTIVE_YEAR_NOT_FOUND),
+    ],
+    [
+      'ambiguous',
+      new AppConflictException(ErrorCode.ECCLESIASTICAL_YEAR_AMBIGUOUS),
+    ],
+  ])(
+    'detail current_year is null when the year is %s',
+    async (_name, error) => {
+      const { service, add, years } = setup();
+      years.getCurrentYear.mockRejectedValue(error);
+      const row = add(U1);
+      const detail = await service.getDetail(LF1, row.credential_id);
+      expect(detail.current_year).toBeNull();
+    },
+  );
+
+  it('detail does not swallow other year errors', async () => {
+    const { service, add, years } = setup();
+    years.getCurrentYear.mockRejectedValue(new Error('db down'));
+    const row = add(U1);
+    await expect(service.getDetail(LF1, row.credential_id)).rejects.toThrow(
+      'db down',
+    );
   });
 
   it('an only credential has no other credentials; an approved one reports its validity', async () => {
