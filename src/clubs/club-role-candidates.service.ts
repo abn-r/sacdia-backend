@@ -25,6 +25,7 @@ import {
 import { VISIBLE_DEPENDENT } from '../guardianships/guardianship-queries';
 import { ConsentGateService } from '../membership-requests/consent-gate.service';
 import { displayName } from '../investiture-requests/investiture-communications.rules';
+import { guideMajorInvestitureYearLabel } from '../club-role-eligibility/guide-major-investiture-year';
 import { PrismaService } from '../prisma/prisma.service';
 import { RoleRequirementService } from '../role-requirements/role-requirement.service';
 import {
@@ -587,9 +588,7 @@ export class ClubRoleCandidatesService {
           : undefined;
       const investitureYear =
         row.eligibility.basis === 'INVESTED' && enrollment
-          ? enrollment.investiture_date
-            ? String(enrollment.investiture_date.getUTCFullYear())
-            : ecclesiasticalYearName(enrollment.ecclesiastical_year)
+          ? guideMajorInvestitureYearLabel(enrollment)
           : null;
       const codes = certCodes.get(userId);
 

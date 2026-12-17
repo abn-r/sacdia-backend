@@ -19,6 +19,7 @@ describe('InstitutionalCertificateRequestsService.countPendingReview', () => {
       institutional_certificate_requests: {
         findMany: jest.fn().mockResolvedValue([]),
         count: jest.fn().mockResolvedValue(3),
+        groupBy: jest.fn().mockResolvedValue([]),
         aggregate: jest
           .fn()
           .mockResolvedValue({ _min: { created_at: new Date('2026-09-01') } }),
@@ -26,7 +27,10 @@ describe('InstitutionalCertificateRequestsService.countPendingReview', () => {
     };
     return {
       prisma,
-      service: new InstitutionalCertificateRequestsService(prisma as never),
+      service: new InstitutionalCertificateRequestsService(
+        prisma as never,
+        { resolveBatchStatus: jest.fn() } as never,
+      ),
     };
   };
 

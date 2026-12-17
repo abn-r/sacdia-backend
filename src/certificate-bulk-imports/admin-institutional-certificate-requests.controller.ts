@@ -8,7 +8,15 @@ import {
   Request,
   UseGuards,
 } from '@nestjs/common';
-import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
+import {
+  ApiBadRequestResponse,
+  ApiBearerAuth,
+  ApiForbiddenResponse,
+  ApiOkResponse,
+  ApiOperation,
+  ApiTags,
+} from '@nestjs/swagger';
+import { ListInstitutionalCertificateRequestsQueryDto } from './dto/list-institutional-certificate-requests-query.dto';
 import { JwtAuthGuard, GlobalRolesGuard } from '../common/guards';
 import { GlobalRoles } from '../common/decorators';
 import { SkipPermissions } from '../common/decorators/skip-permissions.decorator';
@@ -35,34 +43,46 @@ export class AdminInstitutionalCertificateRequestsController {
   ) {}
 
   @Get()
-  @ApiOperation({ summary: 'Bandeja institucional de certificados' })
+  @ApiOperation({
+    summary: 'Bandeja institucional de certificados',
+    description:
+      'Filtros: status, class_id, local_field_id, q. `sort` por fecha de envío ' +
+      '(`oldest` por defecto con status=PENDING_REVIEW, `newest` en el resto). ' +
+      '`counts` trae PENDING_REVIEW / APPROVED / REJECTED con los mismos filtros salvo `status`.',
+  })
+  @ApiOkResponse({
+    description:
+      '{ items, total, page, limit, counts: { PENDING_REVIEW, APPROVED, REJECTED } }',
+  })
+  @ApiBadRequestResponse({
+    description: 'CERTIFICATE_IMPORT_STATUS_INVALID, o query inválida (sort).',
+  })
   async list(
     @Request() req: AuthenticatedRequest,
-    @Query('page') page?: string,
-    @Query('limit') limit?: string,
-    @Query('status') status?: string,
-    @Query('class_id') classId?: string,
-    @Query('q') q?: string,
+    @Query() query: ListInstitutionalCertificateRequestsQueryDto,
   ) {
-    const parsedClassId = classId ? Number(classId) : undefined;
     const data = await this.service.listForReview(
       req.user.sub,
-      Number(page ?? 1),
-      Number(limit ?? 20),
+      query.page ?? 1,
+      query.limit ?? 20,
       {
-        status,
-        classId:
-          parsedClassId && Number.isInteger(parsedClassId)
-            ? parsedClassId
-            : undefined,
-        q,
+        status: query.status,
+        classId: query.class_id,
+        localFieldId: query.local_field_id,
+        q: query.q,
+        sort: query.sort,
       },
     );
     return { status: 'success', data };
   }
 
   @Get(':requestId')
-  @ApiOperation({ summary: 'Detalle institucional para el superadministrador' })
+  @ApiOperation({
+    summary: 'Detalle institucional para el superadministrador',
+    description:
+      'Cada fila trae `source` (MANUAL | OCR). El detalle suma: file, source_page, guide_major.investiture_year, ' +
+      'predecessor (incluye file_name, file_type y uploaded_at de su archivo) y events con performed_by_name.',
+  })
   async getOne(
     @Request() req: AuthenticatedRequest,
     @Param('requestId') requestId: string,
@@ -74,6 +94,20 @@ export class AdminInstitutionalCertificateRequestsController {
   @Post(':requestId/approve')
   @ApiOperation({
     summary: 'Validar solicitud institucional sin crear una inscripción',
+    description:
+      'Sincroniza la fila de la carga (APPROVED) y el estado del lote en la misma transacción.',
+  })
+  @ApiBadRequestResponse({
+    description:
+      'CERTIFICATE_IMPORT_DATE_REQUIRED, CERTIFICATE_IMPORT_BIRTHDAY_REQUIRED, ' +
+      'CERTIFICATE_IMPORT_CLASS_MINIMUM_AGE_REQUIRED, CERTIFICATE_IMPORT_AGE_BELOW_MINIMUM, ' +
+      'CERTIFICATE_IMPORT_YEAR_NOT_FOUND, CERTIFICATE_IMPORT_YEAR_AMBIGUOUS, ' +
+      'CERTIFICATE_IMPORT_AUTHORIZATION_PENDING, CERTIFICATE_IMPORT_REVISION_CONFLICT, ' +
+      'CERTIFICATE_IMPORT_DECISION_IMMUTABLE.',
+  })
+  @ApiForbiddenResponse({
+    description:
+      'CERTIFICATE_IMPORT_INSTITUTIONAL_FORBIDDEN, CERTIFICATE_IMPORT_INSTITUTIONAL_SELF_REVIEW.',
   })
   async approve(
     @Request() req: AuthenticatedRequest,
@@ -85,7 +119,20 @@ export class AdminInstitutionalCertificateRequestsController {
   }
 
   @Post(':requestId/reject')
-  @ApiOperation({ summary: 'Rechazar solicitud institucional con motivo' })
+  @ApiOperation({
+    summary: 'Rechazar solicitud institucional con motivo',
+    description:
+      'Sincroniza la fila de la carga (REJECTED con el motivo) y el estado del lote en la misma transacción.',
+  })
+  @ApiBadRequestResponse({
+    description:
+      'CERTIFICATE_IMPORT_REJECTION_REASON_REQUIRED, CERTIFICATE_IMPORT_REVISION_CONFLICT, ' +
+      'CERTIFICATE_IMPORT_DECISION_IMMUTABLE.',
+  })
+  @ApiForbiddenResponse({
+    description:
+      'CERTIFICATE_IMPORT_INSTITUTIONAL_FORBIDDEN, CERTIFICATE_IMPORT_INSTITUTIONAL_SELF_REVIEW.',
+  })
   async reject(
     @Request() req: AuthenticatedRequest,
     @Param('requestId') requestId: string,

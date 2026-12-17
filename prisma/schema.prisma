@@ -530,6 +530,7 @@ model certificate_bulk_import_items {
   instructor  users?                                @relation("certificate_import_item_instructor", fields: [instructor_user_id], references: [user_id], onDelete: NoAction, onUpdate: NoAction)
   source_file certificate_bulk_import_files?        @relation("certificate_import_item_source_file", fields: [source_file_id], references: [file_id], onDelete: SetNull, onUpdate: NoAction)
   events      certificate_bulk_import_item_events[]
+  institutional_certificate_requests institutional_certificate_requests[]
 
   @@index([batch_id], map: "idx_certificate_bulk_items_batch")
   @@index([status], map: "idx_certificate_bulk_items_status")
@@ -602,6 +603,7 @@ model institutional_certificate_requests {
   class_id                Int
   file_id                 String                                        @db.Uuid
   batch_id                String?                                       @db.Uuid
+  item_id                 String?                                       @db.Uuid
   source                  institutional_certificate_request_source_enum @default(MANUAL)
   completed_at            DateTime                                      @db.Date
   ecclesiastical_year_id  Int?
@@ -619,6 +621,7 @@ model institutional_certificate_requests {
   class         classes                            @relation(fields: [class_id], references: [class_id], onDelete: NoAction, onUpdate: NoAction)
   file          certificate_bulk_import_files      @relation(fields: [file_id], references: [file_id], onDelete: NoAction, onUpdate: NoAction)
   batch         certificate_bulk_import_batches?   @relation(fields: [batch_id], references: [batch_id], onDelete: NoAction, onUpdate: NoAction)
+  item          certificate_bulk_import_items?     @relation(fields: [item_id], references: [item_id], onDelete: SetNull, onUpdate: NoAction)
   year          ecclesiastical_years?              @relation(fields: [ecclesiastical_year_id], references: [year_id], onDelete: NoAction, onUpdate: NoAction)
   reviewed_by   users?                             @relation("institutional_certificate_request_reviewer", fields: [reviewed_by_id], references: [user_id], onDelete: NoAction, onUpdate: NoAction)
   predecessor   institutional_certificate_requests?  @relation("institutional_certificate_request_predecessor", fields: [predecessor_request_id], references: [request_id], onDelete: NoAction, onUpdate: NoAction)
@@ -629,6 +632,7 @@ model institutional_certificate_requests {
   @@index([status, created_at], map: "idx_institutional_certificate_requests_status_created")
   @@index([class_id], map: "idx_institutional_certificate_requests_class")
   @@index([file_id], map: "idx_institutional_certificate_requests_file")
+  @@index([item_id], map: "idx_institutional_certificate_requests_item")
 }
 
 model institutional_certificate_request_events {

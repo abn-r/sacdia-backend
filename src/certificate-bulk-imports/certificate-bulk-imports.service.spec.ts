@@ -14,7 +14,15 @@ describe('CertificateBulkImportsService', () => {
     },
     certificate_bulk_import_files: {
       count: jest.fn(),
+      findMany: jest.fn(),
+      updateMany: jest.fn(),
     },
+    institutional_certificate_requests: {
+      findFirst: jest.fn(),
+      create: jest.fn(),
+      updateMany: jest.fn(),
+    },
+    institutional_certificate_request_events: { create: jest.fn() },
     certificate_bulk_import_items: {
       create: jest.fn(),
       createMany: jest.fn(),
@@ -65,6 +73,12 @@ describe('CertificateBulkImportsService', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+    tx.certificate_bulk_import_files.findMany.mockReset();
+    tx.certificate_bulk_import_files.updateMany.mockReset();
+    tx.institutional_certificate_requests.findFirst.mockReset();
+    tx.institutional_certificate_requests.create.mockReset();
+    tx.institutional_certificate_requests.updateMany.mockReset();
+    tx.institutional_certificate_request_events.create.mockReset();
     instructors.assertEligible.mockResolvedValue(undefined);
     instructors.photoUrlsFor.mockResolvedValue(new Map());
     service = new CertificateBulkImportsService(
@@ -843,21 +857,415 @@ describe('CertificateBulkImportsService', () => {
     expect(tx.certificate_bulk_import_items.updateMany).not.toHaveBeenCalled();
   });
 
-  it('does not send an institutional class to Campo Local', async () => {
-    tx.certificate_bulk_import_batches.findFirst.mockResolvedValue({
-      batch_id: 'batch-1',
-      user_id: 'user-1',
-      status: 'DRAFT',
-      revision: 0,
-    });
-    tx.certificate_bulk_import_items.findMany.mockResolvedValue([
-      { item_id: 'item-1', class: { asset_code: 'GM-02' } },
-    ]);
+  describe('D1 institutional rows are submitted with the batch', () => {
+    const GM_DATE = new Date('2026-04-12T00:00:00.000Z');
 
-    await expect(service.submit('user-1', 'batch-1')).rejects.toThrow(
-      'CERTIFICATE_IMPORT_INSTITUTIONAL_REVIEW_REQUIRED',
-    );
-    expect(tx.certificate_bulk_import_batches.update).not.toHaveBeenCalled();
+    const institutionalRow = (overrides: Record<string, unknown> = {}) => ({
+      item_id: 'item-gm',
+      class_id: 9,
+      completed_at: GM_DATE,
+      source_file_id: null,
+      ocr_confidence: null,
+      class: { asset_code: 'GM-02' },
+      ...overrides,
+    });
+    const commonRow = () => ({
+      item_id: 'item-cq',
+      class_id: 4,
+      completed_at: GM_DATE,
+      source_file_id: null,
+      ocr_confidence: null,
+      class: { asset_code: 'CQ-01' },
+    });
+
+    function arrange(
+      classItems: Array<Record<string, unknown>>,
+      activeCount = classItems.length,
+    ) {
+      tx.certificate_bulk_import_batches.findFirst.mockResolvedValue({
+        batch_id: 'batch-1',
+        user_id: 'user-1',
+        status: 'DRAFT',
+        revision: 0,
+      });
+      tx.certificate_bulk_import_items.count.mockResolvedValue(activeCount);
+      tx.certificate_bulk_import_items.findMany.mockImplementation(
+        async (args: {
+          where?: { status?: { in?: string[] }; item_type?: string };
+        }) => {
+          if (args.where?.status?.in) {
+            return classItems.map((item) => ({
+              item_id: item.item_id,
+              class_id: item.class_id,
+              completed_at: item.completed_at,
+            }));
+          }
+          if (args.where?.item_type === CertificateBulkImportItemType.CLASS) {
+            return classItems;
+          }
+          return [];
+        },
+      );
+      tx.certificate_bulk_import_items.updateMany.mockResolvedValue({
+        count: classItems.length,
+      });
+      tx.certificate_bulk_import_files.findMany.mockResolvedValue([
+        { file_id: 'file-1' },
+        { file_id: 'file-2' },
+      ]);
+      tx.certificate_bulk_import_files.updateMany.mockResolvedValue({
+        count: 2,
+      });
+      tx.institutional_certificate_requests.findFirst.mockResolvedValue(null);
+      tx.institutional_certificate_requests.create.mockResolvedValue({
+        request_id: 'request-new',
+      });
+      tx.institutional_certificate_requests.updateMany.mockResolvedValue({
+        count: 1,
+      });
+      tx.institutional_certificate_request_events.create.mockResolvedValue({});
+      tx.certificate_bulk_import_batches.update.mockResolvedValue({
+        batch_id: 'batch-1',
+        status: 'SUBMITTED',
+        items: [],
+        events: [],
+      });
+    }
+
+    it('no longer throws INSTITUTIONAL_REVIEW_REQUIRED for a batch with only GM-02/GM-03 rows', async () => {
+      arrange([institutionalRow()]);
+
+      await expect(service.submit('user-1', 'batch-1')).resolves.toMatchObject({
+        status: 'SUBMITTED',
+      });
+      expect(tx.certificate_bulk_import_items.updateMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.not.objectContaining({ item_id: expect.anything() }),
+          data: { status: 'SUBMITTED' },
+        }),
+      );
+    });
+
+    it('creates the request with the owner, row link, file, dates and a REQUEST_SUBMITTED event', async () => {
+      arrange([institutionalRow()]);
+
+      await service.submit('user-1', 'batch-1');
+
+      expect(tx.institutional_certificate_requests.create).toHaveBeenCalledWith(
+        {
+          data: {
+            user_id: 'user-1',
+            class_id: 9,
+            file_id: 'file-1',
+            batch_id: 'batch-1',
+            item_id: 'item-gm',
+            source: 'MANUAL',
+            completed_at: GM_DATE,
+            ecclesiastical_year_id: 2026,
+            predecessor_request_id: undefined,
+          },
+          select: { request_id: true },
+        },
+      );
+      expect(
+        tx.institutional_certificate_request_events.create,
+      ).toHaveBeenCalledWith({
+        data: {
+          request_id: 'request-new',
+          action: 'REQUEST_SUBMITTED',
+          performed_by_id: 'user-1',
+          revision: 0,
+        },
+      });
+    });
+
+    it('uses the OCR source file and source OCR when the row came from the reader', async () => {
+      arrange([
+        institutionalRow({ source_file_id: 'file-2', ocr_confidence: 0.9 }),
+      ]);
+
+      await service.submit('user-1', 'batch-1');
+
+      expect(tx.institutional_certificate_requests.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({ file_id: 'file-2', source: 'OCR' }),
+        }),
+      );
+    });
+
+    it('falls back to the first confirmed file when the source file is not confirmed', async () => {
+      arrange([institutionalRow({ source_file_id: 'file-gone' })]);
+
+      await service.submit('user-1', 'batch-1');
+
+      expect(tx.institutional_certificate_requests.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({ file_id: 'file-1', source: 'OCR' }),
+        }),
+      );
+    });
+
+    it('flips the files to INSTITUTIONAL only when every active row is institutional', async () => {
+      arrange([institutionalRow()]);
+      await service.submit('user-1', 'batch-1');
+      expect(tx.certificate_bulk_import_files.updateMany).toHaveBeenCalledWith({
+        where: { batch_id: 'batch-1', active: true },
+        data: { jurisdiction: 'INSTITUTIONAL' },
+      });
+    });
+
+    it('keeps the file with Campo Local in a mixed batch and only requests the GM row', async () => {
+      arrange([commonRow(), institutionalRow()]);
+
+      await service.submit('user-1', 'batch-1');
+
+      expect(
+        tx.institutional_certificate_requests.create,
+      ).toHaveBeenCalledTimes(1);
+      expect(tx.institutional_certificate_requests.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({ item_id: 'item-gm' }),
+        }),
+      );
+      expect(
+        tx.certificate_bulk_import_files.updateMany,
+      ).not.toHaveBeenCalled();
+    });
+
+    it('does not flip the files when a non-institutional active row is not a class row', async () => {
+      arrange([institutionalRow()], 2);
+
+      await service.submit('user-1', 'batch-1');
+
+      expect(
+        tx.certificate_bulk_import_files.updateMany,
+      ).not.toHaveBeenCalled();
+    });
+
+    it('does not create requests for batches without institutional rows', async () => {
+      arrange([commonRow()]);
+
+      await service.submit('user-1', 'batch-1');
+
+      expect(
+        tx.institutional_certificate_requests.create,
+      ).not.toHaveBeenCalled();
+      expect(tx.certificate_bulk_import_files.findMany).not.toHaveBeenCalled();
+    });
+
+    it('chains the request to the last rejected request of the same row', async () => {
+      arrange([institutionalRow()]);
+      tx.institutional_certificate_requests.findFirst.mockImplementation(
+        async (args: { where: { status?: unknown } }) =>
+          args.where.status === 'REJECTED'
+            ? { request_id: 'request-old' }
+            : null,
+      );
+
+      await service.submit('user-1', 'batch-1');
+
+      expect(
+        tx.institutional_certificate_requests.findFirst,
+      ).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { item_id: 'item-gm', status: 'REJECTED', active: true },
+          orderBy: { created_at: 'desc' },
+        }),
+      );
+      expect(tx.institutional_certificate_requests.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            predecessor_request_id: 'request-old',
+          }),
+        }),
+      );
+    });
+
+    it('requires every institutional row to be READY or RESUBMITTED', async () => {
+      arrange([institutionalRow()]);
+      tx.certificate_bulk_import_items.findMany.mockImplementation(
+        async (args: { where?: { status?: { notIn?: string[] } } }) =>
+          args.where?.status?.notIn
+            ? [{ item_id: 'item-gm', status: 'NEEDS_REVIEW' }]
+            : [institutionalRow()],
+      );
+
+      await expect(service.submit('user-1', 'batch-1')).rejects.toThrow(
+        'CERTIFICATE_IMPORT_ITEMS_INCOMPLETE',
+      );
+      expect(
+        tx.institutional_certificate_requests.create,
+      ).not.toHaveBeenCalled();
+    });
+
+    it('applies the age check to institutional rows and creates nothing when it fails', async () => {
+      arrange([institutionalRow()]);
+      tx.users.findUnique.mockResolvedValue({
+        birthday: new Date('2020-01-01T00:00:00.000Z'),
+      });
+      tx.classes.findUnique.mockResolvedValue({
+        active: false,
+        asset_code: 'GM-02',
+        minimum_age: 16,
+      });
+
+      await expect(service.submit('user-1', 'batch-1')).rejects.toMatchObject({
+        code: ErrorCode.CERTIFICATE_IMPORT_AGE_BELOW_MINIMUM,
+      });
+      expect(
+        tx.institutional_certificate_requests.create,
+      ).not.toHaveBeenCalled();
+      expect(tx.certificate_bulk_import_batches.update).not.toHaveBeenCalled();
+    });
+
+    it('applies the same-year live authorization check to institutional rows', async () => {
+      arrange([institutionalRow()]);
+      tx.enrollments.findMany.mockResolvedValue([
+        {
+          enrollment_id: 15,
+          ecclesiastical_year_id: 2026,
+          record_kind: 'OPERATIONAL',
+        },
+      ]);
+      tx.investiture_authorization_people.findMany.mockResolvedValue([
+        {
+          person_id: 'person-1',
+          enrollment_id: 15,
+          request: { ecclesiastical_year_id: 2026 },
+          enrollment: {
+            ecclesiastical_year_id: 2026,
+            record_kind: 'OPERATIONAL',
+          },
+        },
+      ]);
+
+      await expect(service.submit('user-1', 'batch-1')).rejects.toMatchObject({
+        code: 'CERTIFICATE_IMPORT_AUTHORIZATION_PENDING',
+      });
+      expect(
+        tx.institutional_certificate_requests.create,
+      ).not.toHaveBeenCalled();
+    });
+
+    it('rejects a duplicate open request of another row and links an unlinked pending one', async () => {
+      arrange([institutionalRow()]);
+      tx.institutional_certificate_requests.findFirst.mockResolvedValue({
+        request_id: 'request-other',
+        item_id: 'item-other',
+        status: 'PENDING_REVIEW',
+      });
+      await expect(service.submit('user-1', 'batch-1')).rejects.toThrow(
+        'CERTIFICATE_IMPORT_INSTITUTIONAL_DUPLICATE',
+      );
+
+      arrange([institutionalRow()]);
+      tx.institutional_certificate_requests.findFirst.mockResolvedValue({
+        request_id: 'request-legacy',
+        item_id: null,
+        status: 'PENDING_REVIEW',
+      });
+      await service.submit('user-1', 'batch-1');
+      expect(
+        tx.institutional_certificate_requests.updateMany,
+      ).toHaveBeenCalledWith({
+        where: { request_id: 'request-legacy' },
+        data: { item_id: 'item-gm', batch_id: 'batch-1' },
+      });
+      expect(
+        tx.institutional_certificate_requests.create,
+      ).not.toHaveBeenCalled();
+    });
+
+    describe('resubmitItem', () => {
+      function arrangeRejected(assetCode: string) {
+        tx.certificate_bulk_import_batches.findFirst.mockResolvedValue({
+          batch_id: 'batch-1',
+          user_id: 'user-1',
+          status: 'NEEDS_CORRECTION',
+        });
+        tx.certificate_bulk_import_items.findFirst.mockResolvedValue({
+          item_id: 'item-gm',
+          status: 'REJECTED',
+          item_type: CertificateBulkImportItemType.CLASS,
+          class_id: 9,
+        });
+        tx.certificate_bulk_import_items.update.mockResolvedValue({
+          item_id: 'item-gm',
+          status: 'RESUBMITTED',
+          class_id: 9,
+          completed_at: GM_DATE,
+          source_file_id: null,
+          ocr_confidence: null,
+          class: { asset_code: assetCode },
+        });
+        tx.certificate_bulk_import_files.findMany.mockResolvedValue([
+          { file_id: 'file-1' },
+        ]);
+        tx.institutional_certificate_requests.findFirst.mockImplementation(
+          async (args: { where: { status?: unknown } }) =>
+            args.where.status === 'REJECTED'
+              ? { request_id: 'request-old' }
+              : null,
+        );
+        tx.institutional_certificate_requests.create.mockResolvedValue({
+          request_id: 'request-new',
+        });
+        tx.institutional_certificate_request_events.create.mockResolvedValue(
+          {},
+        );
+      }
+      const dto = {
+        item_type: CertificateBulkImportItemType.CLASS,
+        class_id: 9,
+        completed_at: '2026-04-12',
+        mark_as_ready: true,
+      };
+
+      it('creates the new request after the rejected one and leaves the row SUBMITTED', async () => {
+        arrangeRejected('GM-02');
+
+        await expect(
+          service.resubmitItem('user-1', 'batch-1', 'item-gm', dto),
+        ).resolves.toMatchObject({ status: 'SUBMITTED' });
+
+        expect(
+          tx.institutional_certificate_requests.create,
+        ).toHaveBeenCalledWith(
+          expect.objectContaining({
+            data: expect.objectContaining({
+              user_id: 'user-1',
+              item_id: 'item-gm',
+              batch_id: 'batch-1',
+              file_id: 'file-1',
+              predecessor_request_id: 'request-old',
+              ecclesiastical_year_id: 2026,
+            }),
+          }),
+        );
+        expect(
+          tx.certificate_bulk_import_items.update,
+        ).toHaveBeenLastCalledWith({
+          where: { item_id: 'item-gm' },
+          data: { status: 'SUBMITTED' },
+        });
+        expect(
+          tx.institutional_certificate_request_events.create,
+        ).toHaveBeenCalledWith({
+          data: expect.objectContaining({ action: 'REQUEST_SUBMITTED' }),
+        });
+      });
+
+      it('leaves an ordinary rejected row as RESUBMITTED with no request', async () => {
+        arrangeRejected('CQ-01');
+
+        await expect(
+          service.resubmitItem('user-1', 'batch-1', 'item-gm', dto),
+        ).resolves.toMatchObject({ status: 'RESUBMITTED' });
+        expect(
+          tx.institutional_certificate_requests.create,
+        ).not.toHaveBeenCalled();
+      });
+    });
   });
 
   it('lists the owner drafts', async () => {
