@@ -19,6 +19,13 @@ function setup(
           : null,
       ),
     },
+    users_pr: { findMany: jest.fn().mockResolvedValue([]) },
+    club_role_assignments: { findMany: jest.fn().mockResolvedValue([]) },
+    local_fields: {
+      findMany: jest.fn().mockResolvedValue([]),
+      findUnique: jest.fn().mockResolvedValue(null),
+    },
+    certificate_bulk_import_items: { count: jest.fn().mockResolvedValue(0) },
     certificate_bulk_import_batches: {
       findMany: jest.fn().mockResolvedValue([]),
       count: jest.fn().mockResolvedValue(2),
@@ -40,18 +47,18 @@ describe('AdminCertificateBulkImportsService.countPending', () => {
     ['super-admin', { local_field_id: null, roles: ['super-admin'] }],
     ['local field admin', { local_field_id: 7, roles: ['admin'] }],
   ])(
-    'counts with the exact where of listPending (%s)',
+    'counts with the exact where of the decide tab (%s)',
     async (_n, reviewer) => {
       const { service, prisma } = setup(reviewer);
 
-      await service.listPending('actor-1');
+      await service.list('actor-1', { tab: 'decide' });
       const count = await service.countPending('actor-1');
 
       const listWhere =
         prisma.certificate_bulk_import_batches.findMany.mock.calls[0][0].where;
-      expect(
-        prisma.certificate_bulk_import_batches.count,
-      ).toHaveBeenLastCalledWith({ where: listWhere });
+      expect(prisma.certificate_bulk_import_batches.count).toHaveBeenCalledWith(
+        { where: listWhere },
+      );
       expect(count).toBe(2);
     },
   );

@@ -2,6 +2,8 @@ import { Module } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { PrismaModule } from '../prisma/prisma.module';
 import { InstructorsModule } from '../instructors/instructors.module';
+import { NotificationsModule } from '../notifications/notifications.module';
+import { CertificateImportReviewNotifier } from './certificate-import-review-notifier';
 import { CertificateBulkImportsService } from './certificate-bulk-imports.service';
 import { CertificateBulkImportsController } from './certificate-bulk-imports.controller';
 import { AdminCertificateBulkImportsController } from './admin-certificate-bulk-imports.controller';
@@ -30,7 +32,12 @@ import { CertificateOcrProcessor } from './ocr/certificate-ocr.processor';
 import { isBullmqWorkerEnabled } from '../config/bullmq-workers.config';
 
 @Module({
-  imports: [PrismaModule, InstructorsModule, CertificateOcrQueueModule],
+  imports: [
+    PrismaModule,
+    InstructorsModule,
+    NotificationsModule,
+    CertificateOcrQueueModule,
+  ],
   controllers: [
     CertificateBulkImportsController,
     AdminCertificateBulkImportsController,
@@ -41,6 +48,7 @@ import { isBullmqWorkerEnabled } from '../config/bullmq-workers.config';
     CertificateBulkImportsService,
     CertificateBulkImportApplicationService,
     AdminCertificateBulkImportsService,
+    CertificateImportReviewNotifier,
     CertificateImportYearResolver,
     CertificateImportFilesService,
     CertificateImportDraftDeletionService,
@@ -73,6 +81,7 @@ import { isBullmqWorkerEnabled } from '../config/bullmq-workers.config';
     CertificateBulkImportsService,
     CertificateBulkImportApplicationService,
     AdminCertificateBulkImportsService,
+    CertificateImportReviewNotifier,
     InstitutionalCertificateRequestsService,
   ],
 })

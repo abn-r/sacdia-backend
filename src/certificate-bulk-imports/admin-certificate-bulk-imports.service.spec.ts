@@ -4,7 +4,11 @@ import { AdminCertificateBulkImportsService } from './admin-certificate-bulk-imp
 describe('AdminCertificateBulkImportsService', () => {
   const prisma = {
     users: { findUnique: jest.fn() },
+    users_pr: { findMany: jest.fn() },
+    club_role_assignments: { findMany: jest.fn() },
+    local_fields: { findMany: jest.fn(), findUnique: jest.fn() },
     certificate_bulk_import_batches: {
+      aggregate: jest.fn(),
       findMany: jest.fn(),
       count: jest.fn(),
       findFirst: jest.fn(),
@@ -43,6 +47,13 @@ describe('AdminCertificateBulkImportsService', () => {
     );
     yearResolver.blockersForItems.mockResolvedValue(new Map());
     prisma.certificate_bulk_import_items.count.mockResolvedValue(0);
+    prisma.users_pr.findMany.mockResolvedValue([]);
+    prisma.club_role_assignments.findMany.mockResolvedValue([]);
+    prisma.local_fields.findMany.mockResolvedValue([]);
+    prisma.local_fields.findUnique.mockResolvedValue(null);
+    prisma.certificate_bulk_import_batches.aggregate.mockResolvedValue({
+      _min: { submitted_at: null },
+    });
     application.resolveBatchStatus.mockResolvedValue('NEEDS_CORRECTION');
     service = new AdminCertificateBulkImportsService(
       prisma as any,
@@ -59,13 +70,17 @@ describe('AdminCertificateBulkImportsService', () => {
     prisma.certificate_bulk_import_batches.findMany.mockResolvedValue([]);
     prisma.certificate_bulk_import_batches.count.mockResolvedValue(0);
 
-    await service.listPending('reviewer-1', { page: 1, limit: 20 });
+    await service.list('reviewer-1', { page: 1, limit: 20 });
 
     expect(
       prisma.certificate_bulk_import_batches.findMany,
     ).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: expect.objectContaining({ local_field_id: 7 }),
+        where: {
+          AND: expect.arrayContaining([
+            expect.objectContaining({ local_field_id: 7 }),
+          ]),
+        },
       }),
     );
   });
@@ -85,30 +100,10 @@ describe('AdminCertificateBulkImportsService', () => {
     ).rejects.toBeInstanceOf(ForbiddenException);
   });
 
-  it('refuses to approve or reject every row in one decision', async () => {
-    prisma.users.findUnique.mockResolvedValue({
-      local_field_id: 7,
-      users_roles: [{ roles: { role_name: 'director-lf' } }],
-    });
-    prisma.certificate_bulk_import_batches.findFirst.mockResolvedValue({
-      batch_id: 'batch-1',
-      local_field_id: 7,
-    });
-
-    await expect(
-      service.approveBatch('reviewer-1', 'batch-1', { comment: 'ok' }),
-    ).rejects.toThrow('CERTIFICATE_IMPORT_ITEM_DECISION_REQUIRED');
-    await expect(
-      service.rejectBatch('reviewer-1', 'batch-1', { reason: 'No coincide' }),
-    ).rejects.toThrow('CERTIFICATE_IMPORT_ITEM_DECISION_REQUIRED');
-
-    expect(application.approveItemInTransaction).not.toHaveBeenCalled();
-    expect(
-      prisma.certificate_bulk_import_items.updateMany,
-    ).not.toHaveBeenCalled();
-    expect(
-      prisma.certificate_bulk_import_batches.update,
-    ).not.toHaveBeenCalled();
+  it('no longer exposes batch-wide approve or reject', () => {
+    expect((service as any).approveBatch).toBeUndefined();
+    expect((service as any).rejectBatch).toBeUndefined();
+    expect((service as any).listPending).toBeUndefined();
   });
 
   it('rejects one item and leaves the batch open while another row is pending', async () => {
@@ -704,21 +699,23 @@ describe('AdminCertificateBulkImportsService', () => {
       expect(json.files[0]).not.toHaveProperty('staging_key');
     });
 
-    it('listPending serializes file sizes as numbers', async () => {
+    it('list never exposes storage keys of the proof files', async () => {
       prisma.certificate_bulk_import_batches.findMany.mockResolvedValue([
-        reviewerBatch(),
+        {
+          batch_id: 'batch-1',
+          user: { user_id: 'u-1' },
+          items: [],
+          _count: { files: 1 },
+        },
       ]);
       prisma.certificate_bulk_import_batches.count.mockResolvedValue(1);
 
-      const result = await service.listPending('reviewer-1', {
-        page: 1,
-        limit: 20,
-      });
+      const result = await service.list('reviewer-1', { page: 1, limit: 20 });
 
       const json = JSON.parse(JSON.stringify(result));
-      expect(json.items[0].files[0].size_bytes).toBe(2_048_576);
-      expect(json.items[0].files[0]).not.toHaveProperty('staging_key');
-      expect(json.total).toBe(1);
+      expect(json.items[0].file_count).toBe(1);
+      expect(json.items[0]).not.toHaveProperty('files');
+      expect(json.meta.total).toBe(1);
     });
   });
 
@@ -789,13 +786,17 @@ describe('AdminCertificateBulkImportsService', () => {
       expect(detail).not.toHaveProperty('ocr_state');
     });
 
-    it('listPending never asks Redis nor adds ocr_state', async () => {
+    it('list never asks Redis nor adds ocr_state', async () => {
       prisma.certificate_bulk_import_batches.findMany.mockResolvedValue([
-        batch([queuedEvent]),
+        {
+          ...batch([queuedEvent]),
+          user: { user_id: 'u-1' },
+          _count: { files: 0 },
+        },
       ]);
       prisma.certificate_bulk_import_batches.count.mockResolvedValue(1);
 
-      const result = await withQueue.listPending('reviewer-1', {
+      const result = await withQueue.list('reviewer-1', {
         page: 1,
         limit: 20,
       });

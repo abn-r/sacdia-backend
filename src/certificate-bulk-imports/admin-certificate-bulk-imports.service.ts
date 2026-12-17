@@ -27,7 +27,19 @@ import {
   civilDateFromDbDate,
   classifyCertificateImportYear,
 } from './certificate-import-year-resolver.service';
-import { ApproveCertificateImportDto, RejectCertificateImportDto } from './dto';
+import {
+  ApproveCertificateImportDto,
+  RejectCertificateImportDto,
+  type CertificateImportTab,
+  type ListCertificateImportsQueryDto,
+} from './dto';
+import { CertificateImportReviewNotifier } from './certificate-import-review-notifier';
+import {
+  memberActiveClubNameRelation,
+  memberActiveClubTypeRelation,
+  resolveMemberClubs,
+  type MemberClub,
+} from '../common/authorization/member-active-club';
 import { sameInstructor } from '../instructors/instructor-view';
 import {
   assertReviewerCanAccessLocalField,
@@ -35,20 +47,18 @@ import {
   type ReviewerAccess,
 } from '../common/reviewer-scope/reviewer-scope';
 import { honorCompletionDate } from '../honors/honor-completion-date';
-import {
-  CertificateBulkImportBatchStatus,
-  CertificateBulkImportItemStatus,
-} from './certificate-bulk-imports.types';
+import { CertificateBulkImportItemStatus } from './certificate-bulk-imports.types';
 
 const REVIEWABLE_ITEM_STATUSES = [
   CertificateBulkImportItemStatus.SUBMITTED,
   CertificateBulkImportItemStatus.RESUBMITTED,
 ];
 
-const REVIEWABLE_BATCH_STATUSES = [
-  CertificateBulkImportBatchStatus.SUBMITTED,
-  CertificateBulkImportBatchStatus.PARTIALLY_APPROVED,
-];
+const personSelect = {
+  user_id: true,
+  name: true,
+  paternal_last_name: true,
+} as const;
 
 @Injectable()
 export class AdminCertificateBulkImportsService {
@@ -61,26 +71,141 @@ export class AdminCertificateBulkImportsService {
     @Optional()
     @InjectQueue(CERTIFICATE_OCR_QUEUE)
     private readonly ocrQueue: Pick<Queue, 'getJob'> | null = null,
+    @Optional()
+    private readonly notifier: CertificateImportReviewNotifier | null = null,
   ) {}
 
   /**
-   * `where` of the pending-batches queue for one reviewer. Shared by
-   * `listPending` and `countPending`. Throws 403 when the reviewer has no
-   * access.
+   * Base de toda pestaña: lote activo ya enviado y dentro del alcance del
+   * revisor. El estado del lote no decide la pestaña; la deciden las filas
+   * visibles (activas y no institucionales).
+   */
+  private baseWhere(
+    access: ReviewerAccess,
+    localFieldId?: number,
+  ): Prisma.certificate_bulk_import_batchesWhereInput {
+    const scopedFieldId = access.global ? localFieldId : access.localFieldId;
+    return {
+      active: true,
+      submitted_at: { not: null },
+      ...(scopedFieldId ? { local_field_id: scopedFieldId } : {}),
+    };
+  }
+
+  /** Regla de cada pestaña sobre las filas visibles. */
+  private tabWhere(
+    tab: CertificateImportTab,
+  ): Prisma.certificate_bulk_import_batchesWhereInput {
+    const visible = this.visibleCommonItemWhere();
+    const open = {
+      AND: [visible, { status: { in: REVIEWABLE_ITEM_STATUSES } }],
+    };
+    const rejected = {
+      AND: [visible, { status: CertificateBulkImportItemStatus.REJECTED }],
+    };
+    const approved = {
+      AND: [visible, { status: CertificateBulkImportItemStatus.APPROVED }],
+    };
+    if (tab === 'decide') {
+      return { items: { some: open } };
+    }
+    if (tab === 'member') {
+      return {
+        AND: [{ items: { none: open } }, { items: { some: rejected } }],
+      };
+    }
+    return {
+      AND: [
+        { items: { none: open } },
+        { items: { none: rejected } },
+        { items: { some: approved } },
+      ],
+    };
+  }
+
+  private searchWhere(
+    search?: string,
+  ): Prisma.certificate_bulk_import_batchesWhereInput | null {
+    const words = (search ?? '').split(/\s+/).filter(Boolean);
+    if (words.length === 0) return null;
+    const contains = (word: string) => ({
+      contains: word,
+      mode: 'insensitive' as const,
+    });
+    return {
+      AND: words.map((word) => ({
+        OR: [
+          { user: { name: contains(word) } },
+          { user: { paternal_last_name: contains(word) } },
+          { user: { maternal_last_name: contains(word) } },
+          { user: { email: contains(word) } },
+          {
+            items: {
+              some: {
+                AND: [
+                  this.visibleCommonItemWhere(),
+                  {
+                    OR: [
+                      { honor: { name: contains(word) } },
+                      { class: { name: contains(word) } },
+                    ],
+                  },
+                ],
+              },
+            },
+          },
+          {
+            user: {
+              club_role_assignments: memberActiveClubNameRelation(
+                contains(word),
+              ),
+            },
+          },
+        ],
+      })),
+    };
+  }
+
+  private clubTypeWhere(
+    clubTypeId?: number,
+  ): Prisma.certificate_bulk_import_batchesWhereInput | null {
+    if (!clubTypeId) return null;
+    return {
+      user: {
+        club_role_assignments: memberActiveClubTypeRelation(clubTypeId),
+      },
+    };
+  }
+
+  private combine(
+    ...parts: Array<Prisma.certificate_bulk_import_batchesWhereInput | null>
+  ): Prisma.certificate_bulk_import_batchesWhereInput {
+    const flat: Prisma.certificate_bulk_import_batchesWhereInput[] = [];
+    for (const part of parts) {
+      if (!part) continue;
+      const keys = Object.keys(part);
+      if (keys.length === 1 && Array.isArray(part.AND)) {
+        flat.push(...part.AND);
+      } else {
+        flat.push(part);
+      }
+    }
+    return { AND: flat };
+  }
+
+  /**
+   * `where` de la pestaña «Por decidir» para un revisor. Lo comparten
+   * `countPending`, `oldestPending` y los conteos de la cola de revisión.
+   * Lanza 403 cuando el revisor no tiene acceso.
    */
   private async buildPendingBatchesWhere(
     reviewerId: string,
   ): Promise<Prisma.certificate_bulk_import_batchesWhereInput> {
     const access = await this.resolveReviewerAccess(reviewerId);
-    return {
-      active: true,
-      status: { in: REVIEWABLE_BATCH_STATUSES },
-      ...(access.global ? {} : { local_field_id: access.localFieldId }),
-      items: { some: this.visibleCommonItemWhere() },
-    };
+    return this.combine(this.baseWhere(access), this.tabWhere('decide'));
   }
 
-  /** Pending batches the reviewer sees in `GET .../pending`. */
+  /** Lotes por decidir que ve el revisor (pestaña `decide`). */
   async countPending(reviewerId: string): Promise<number> {
     const where = await this.buildPendingBatchesWhere(reviewerId);
     return this.prisma.certificate_bulk_import_batches.count({ where });
@@ -97,30 +222,167 @@ export class AdminCertificateBulkImportsService {
     return _min.submitted_at;
   }
 
-  async listPending(
-    reviewerId: string,
-    query: { page?: number; limit?: number } = {},
-  ) {
+  async list(reviewerId: string, query: ListCertificateImportsQueryDto = {}) {
+    const access = await this.resolveReviewerAccess(reviewerId);
     const page = Math.max(query.page ?? 1, 1);
     const limit = Math.min(Math.max(query.limit ?? 20, 1), 100);
-    const where = await this.buildPendingBatchesWhere(reviewerId);
+    const tab = query.tab ?? 'decide';
 
-    const [rows, total] = await Promise.all([
+    const scoped = this.combine(
+      this.baseWhere(access, query.local_field_id),
+      this.searchWhere(query.search),
+      this.clubTypeWhere(query.club_type_id),
+    );
+    const tabbed = (name: CertificateImportTab) =>
+      this.combine(scoped, this.tabWhere(name));
+    const decideWhere = tabbed('decide');
+    const where = tabbed(tab);
+
+    const [
+      rows,
+      total,
+      decide,
+      member,
+      done,
+      openItems,
+      oldest,
+      localField,
+      fields,
+    ] = await Promise.all([
       this.prisma.certificate_bulk_import_batches.findMany({
         where,
-        include: this.batchInclude(),
-        orderBy: { submitted_at: 'asc' },
+        select: this.summarySelect(),
+        orderBy:
+          tab === 'decide'
+            ? [{ submitted_at: 'asc' }]
+            : [{ reviewed_at: { sort: 'desc', nulls: 'last' } }],
         skip: (page - 1) * limit,
         take: limit,
       }),
       this.prisma.certificate_bulk_import_batches.count({ where }),
+      this.prisma.certificate_bulk_import_batches.count({ where: decideWhere }),
+      this.prisma.certificate_bulk_import_batches.count({
+        where: tabbed('member'),
+      }),
+      this.prisma.certificate_bulk_import_batches.count({
+        where: tabbed('done'),
+      }),
+      this.prisma.certificate_bulk_import_items.count({
+        where: {
+          AND: [
+            this.visibleCommonItemWhere(),
+            { status: { in: REVIEWABLE_ITEM_STATUSES } },
+          ],
+          batch: decideWhere,
+        },
+      }),
+      this.prisma.certificate_bulk_import_batches.aggregate({
+        where: decideWhere,
+        _min: { submitted_at: true },
+      }),
+      access.global || !access.localFieldId
+        ? Promise.resolve(null)
+        : this.prisma.local_fields.findUnique({
+            where: { local_field_id: access.localFieldId },
+            select: { local_field_id: true, name: true },
+          }),
+      access.global
+        ? this.prisma.local_fields.findMany({
+            where: { active: true },
+            select: { local_field_id: true, name: true },
+            orderBy: { name: 'asc' },
+          })
+        : Promise.resolve(null),
     ]);
 
+    const clubs = await resolveMemberClubs(
+      this.prisma,
+      rows.map((row) => row.user.user_id),
+    );
+
     return {
-      items: rows.map((batch) => this.presentForReviewer(batch)),
-      total,
-      page,
-      limit,
+      items: rows.map((row) => this.toSummary(row, clubs)),
+      meta: {
+        page,
+        limit,
+        total,
+        counts: { decide, member, done },
+        open_items: openItems,
+        oldest_submitted_at: oldest._min.submitted_at,
+        scope: { global: access.global, local_field: localField },
+        ...(fields ? { fields } : {}),
+      },
+    };
+  }
+
+  private summarySelect() {
+    return {
+      batch_id: true,
+      submitted_at: true,
+      reviewed_at: true,
+      local_field: { select: { local_field_id: true, name: true } },
+      user: {
+        select: {
+          user_id: true,
+          name: true,
+          paternal_last_name: true,
+          maternal_last_name: true,
+          email: true,
+        },
+      },
+      items: {
+        where: this.visibleCommonItemWhere(),
+        orderBy: { created_at: 'asc' as const },
+        select: {
+          item_id: true,
+          item_type: true,
+          status: true,
+          honor: {
+            select: { honor_id: true, name: true, honor_image: true },
+          },
+          class: {
+            select: { class_id: true, name: true, asset_code: true },
+          },
+        },
+      },
+      _count: {
+        select: {
+          files: {
+            where: {
+              active: true,
+              jurisdiction: { not: 'INSTITUTIONAL' as const },
+            },
+          },
+        },
+      },
+    };
+  }
+
+  private toSummary<
+    R extends {
+      user: { user_id: string };
+      items: Array<{ status: string }>;
+      _count: { files: number };
+    },
+  >(row: R, clubs: Map<string, MemberClub>) {
+    const typed = row;
+    const count = (...statuses: string[]) =>
+      typed.items.filter((item) => statuses.includes(item.status)).length;
+    const { _count, ...rest } = typed;
+    return {
+      ...rest,
+      member_club: clubs.get(typed.user.user_id) ?? null,
+      item_counts: {
+        total: typed.items.length,
+        open: count(
+          CertificateBulkImportItemStatus.SUBMITTED,
+          CertificateBulkImportItemStatus.RESUBMITTED,
+        ),
+        resubmitted: count(CertificateBulkImportItemStatus.RESUBMITTED),
+        approved: count(CertificateBulkImportItemStatus.APPROVED),
+        rejected: count(CertificateBulkImportItemStatus.REJECTED),
+      },
+      file_count: _count.files,
     };
   }
 
@@ -128,6 +390,9 @@ export class AdminCertificateBulkImportsService {
     const access = await this.resolveReviewerAccess(reviewerId);
     const found = await this.findBatch(batchId);
     this.assertCanAccessBatch(access, found.local_field_id);
+    const institutionalItemCount = (found.items ?? []).filter((item) =>
+      INSTITUTIONAL_CLASS_ASSET_CODES.has(item.class?.asset_code ?? ''),
+    ).length;
     const batch = this.presentForReviewer(found);
     if ((batch.items ?? []).length === 0 && (batch.files ?? []).length === 0) {
       throw new NotFoundException('CERTIFICATE_IMPORT_BATCH_NOT_FOUND');
@@ -135,26 +400,102 @@ export class AdminCertificateBulkImportsService {
     const items = batch.items ?? [];
     const blockers = await this.yearResolver.blockersForItems(items);
     const conflicts = await this.instructorConflicts(found.user_id, found);
-    // Solo el detalle resuelve ocr_state; listPending no consulta Redis por lote.
+    const memberClub =
+      (await resolveMemberClubs(this.prisma, [found.user_id])).get(
+        found.user_id,
+      ) ?? null;
+    // Solo el detalle resuelve ocr_state; la lista no consulta Redis por lote.
     const ocrState = await resolveOcrState(
       this.ocrQueue,
       batchId,
       batch.events,
       this.logger,
     );
+    const events = batch.events ?? [];
     return this.attachOperationalReconciliation(
       withOcrState(
         {
           ...batch,
+          member_club: memberClub,
+          institutional_item_count: institutionalItemCount,
+          events: events.map((event) => ({
+            ...event,
+            performed_by: this.toPerson(event.performed_by),
+          })),
           items: items.map((item) => ({
             ...item,
+            reviewed_by: this.toPerson(item.reviewed_by),
             approval_blockers: blockers.get(item.item_id) ?? [],
             instructor_conflict: conflicts.has(item.item_id),
+            ...this.decisionHistory(item.item_id, events),
           })),
         },
         ocrState,
       ),
     );
+  }
+
+  private toPerson(
+    user:
+      | {
+          user_id: string;
+          name?: string | null;
+          paternal_last_name?: string | null;
+        }
+      | null
+      | undefined,
+  ): { user_id: string; name: string } | null {
+    if (!user) return null;
+    return {
+      user_id: user.user_id,
+      name: [user.name, user.paternal_last_name].filter(Boolean).join(' '),
+    };
+  }
+
+  /** `approval_comment` y `last_correction` de una fila, desde sus eventos. */
+  private decisionHistory(
+    itemId: string,
+    events: Array<{
+      item_id?: string | null;
+      action: string;
+      comment?: string | null;
+      payload: Prisma.JsonValue;
+      created_at: Date;
+    }>,
+  ) {
+    const own = events.filter((event) => event.item_id === itemId);
+    const latest = (action: string) =>
+      [...own].reverse().find((event) => event.action === action);
+    const resubmitted = latest('ITEM_RESUBMITTED');
+    let lastCorrection: {
+      at: Date;
+      changed_fields: string[];
+      previous: Record<string, unknown> | null;
+      previous_reason: string | null;
+    } | null = null;
+    if (resubmitted) {
+      const payload = resubmitted.payload as {
+        changed_fields?: string[];
+        previous?: Record<string, unknown>;
+      } | null;
+      const rejection = [...own]
+        .reverse()
+        .find(
+          (event) =>
+            event.action === 'ITEM_REJECTED' &&
+            event.created_at <= resubmitted.created_at,
+        );
+      lastCorrection = {
+        at: resubmitted.created_at,
+        changed_fields: payload?.changed_fields ?? [],
+        previous: payload?.previous ?? null,
+        previous_reason: rejection?.comment ?? null,
+      };
+    }
+    return {
+      approval_comment: latest('ITEM_APPROVED')?.comment ?? null,
+      last_correction: lastCorrection,
+    };
   }
 
   /**
@@ -233,22 +574,6 @@ export class AdminCertificateBulkImportsService {
     return conflicts;
   }
 
-  async approveBatch(
-    reviewerId: string,
-    batchId: string,
-    _dto: ApproveCertificateImportDto,
-  ) {
-    await this.assertItemDecision(reviewerId, batchId);
-  }
-
-  async rejectBatch(
-    reviewerId: string,
-    batchId: string,
-    _dto: RejectCertificateImportDto,
-  ) {
-    await this.assertItemDecision(reviewerId, batchId);
-  }
-
   async approveItem(
     reviewerId: string,
     batchId: string,
@@ -270,12 +595,14 @@ export class AdminCertificateBulkImportsService {
         'CERTIFICATE_IMPORT_INSTITUTIONAL_REVIEW_REQUIRED',
       );
     }
-    return this.applicationService.approveItem(
+    const approved = await this.applicationService.approveItem(
       reviewerId,
       batch.batch_id,
       itemId,
       dto,
     );
+    await this.notifier?.afterDecision(batch.batch_id, 'approved');
+    return approved;
   }
 
   async rejectItem(
@@ -284,7 +611,7 @@ export class AdminCertificateBulkImportsService {
     itemId: string,
     dto: RejectCertificateImportDto,
   ) {
-    return this.prisma.$transaction(async (tx) => {
+    const { item, title } = await this.prisma.$transaction(async (tx) => {
       const access = await this.resolveReviewerAccess(reviewerId);
       const batch = await this.findBatch(batchId, tx);
       this.assertCanAccessBatch(access, batch.local_field_id);
@@ -298,7 +625,8 @@ export class AdminCertificateBulkImportsService {
         },
         select: {
           item_id: true,
-          class: { select: { asset_code: true } },
+          honor: { select: { name: true } },
+          class: { select: { name: true, asset_code: true } },
         },
       });
 
@@ -336,7 +664,7 @@ export class AdminCertificateBulkImportsService {
       if (rejected.count !== 1) {
         throw new BadRequestException('CERTIFICATE_IMPORT_ITEM_NOT_REVIEWABLE');
       }
-      const item = {
+      const rejectedItem = {
         item_id: existingItem.item_id,
         status: CertificateBulkImportItemStatus.REJECTED,
         rejection_reason: dto.reason,
@@ -360,15 +688,16 @@ export class AdminCertificateBulkImportsService {
         dto.reason,
       );
 
-      return item;
+      return {
+        item: rejectedItem,
+        title: existingItem.honor?.name ?? existingItem.class?.name ?? '',
+      };
     });
-  }
-
-  private async assertItemDecision(reviewerId: string, batchId: string) {
-    const access = await this.resolveReviewerAccess(reviewerId);
-    const batch = await this.findBatch(batchId);
-    this.assertCanAccessBatch(access, batch.local_field_id);
-    throw new BadRequestException('CERTIFICATE_IMPORT_ITEM_DECISION_REQUIRED');
+    await this.notifier?.afterDecision(batchId, 'rejected', {
+      title,
+      reason: dto.reason,
+    });
+    return item;
   }
 
   private async findBatch(
@@ -480,14 +809,21 @@ export class AdminCertificateBulkImportsService {
           email: true,
         },
       },
+      local_field: { select: { local_field_id: true, name: true } },
       files: { where: { active: true } },
       items: {
         where: { active: true },
         orderBy: { created_at: 'asc' as const },
         // El panel del Campo Local trabaja en español (tabla principal).
-        include: catalogItemInclude('es'),
+        include: {
+          ...catalogItemInclude('es'),
+          reviewed_by: { select: personSelect },
+        },
       },
-      events: { orderBy: { created_at: 'asc' as const } },
+      events: {
+        orderBy: { created_at: 'asc' as const },
+        include: { performed_by: { select: personSelect } },
+      },
     };
   }
 

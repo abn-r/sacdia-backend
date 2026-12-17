@@ -73,6 +73,10 @@ const baseline = {
     'effectiveWhere|T09|4|f7022a4fcd63',
   'common/authorization/target-user-scope.ts':
     'effectiveWhere|T08|2|d9bddbedb9d2',
+  // Cargas por certificado: sección de club actual del miembro, solo para
+  // mostrar y filtrar la cola del revisor; no concede autoridad.
+  'common/authorization/member-active-club.ts':
+    'effectiveWhere|T09|1|8b594a7d387a',
   'common/authorization/member-territory-scope.service.ts':
     'effectiveWhere|T09|2|de3d964e55c0',
   'common/authorization/notification-audience-scope.ts':

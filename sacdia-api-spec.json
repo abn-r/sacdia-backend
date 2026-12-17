@@ -34624,14 +34624,48 @@
         ]
       }
     },
-    "/api/v1/admin/certificate-bulk-imports/pending": {
+    "/api/v1/admin/certificate-bulk-imports": {
       "get": {
-        "operationId": "AdminCertificateBulkImportsController_listPending_v1",
+        "operationId": "AdminCertificateBulkImportsController_list_v1",
         "parameters": [
           {
-            "name": "limit",
+            "name": "tab",
             "required": false,
             "in": "query",
+            "schema": {
+              "default": "decide",
+              "type": "string",
+              "enum": [
+                "decide",
+                "member",
+                "done"
+              ]
+            }
+          },
+          {
+            "name": "search",
+            "required": false,
+            "in": "query",
+            "description": "Texto en nombre, apellidos o correo del miembro, nombre de especialidad o clase, o club. Cada palabra debe coincidir.",
+            "schema": {
+              "maxLength": 100,
+              "type": "string"
+            }
+          },
+          {
+            "name": "local_field_id",
+            "required": false,
+            "in": "query",
+            "description": "Solo lo respetan los revisores globales; los demás lo ignoran.",
+            "schema": {
+              "type": "number"
+            }
+          },
+          {
+            "name": "club_type_id",
+            "required": false,
+            "in": "query",
+            "description": "Tipo de club de la sección actual.",
             "schema": {
               "type": "number"
             }
@@ -34641,6 +34675,19 @@
             "required": false,
             "in": "query",
             "schema": {
+              "minimum": 1,
+              "default": 1,
+              "type": "number"
+            }
+          },
+          {
+            "name": "limit",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "minimum": 1,
+              "maximum": 100,
+              "default": 20,
               "type": "number"
             }
           }
@@ -34655,7 +34702,7 @@
             "bearer": []
           }
         ],
-        "summary": "Listar cargas por certificado pendientes",
+        "summary": "Listar cargas por certificado por pestaña (decide, member, done) con conteos",
         "tags": [
           "admin-certificate-bulk-imports"
         ]
@@ -34686,84 +34733,6 @@
           }
         ],
         "summary": "Obtener detalle de carga por certificado",
-        "tags": [
-          "admin-certificate-bulk-imports"
-        ]
-      }
-    },
-    "/api/v1/admin/certificate-bulk-imports/{batchId}/approve": {
-      "post": {
-        "operationId": "AdminCertificateBulkImportsController_approveBatch_v1",
-        "parameters": [
-          {
-            "name": "batchId",
-            "required": true,
-            "in": "path",
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ApproveCertificateImportDto"
-              }
-            }
-          }
-        },
-        "responses": {
-          "201": {
-            "description": ""
-          }
-        },
-        "security": [
-          {
-            "bearer": []
-          }
-        ],
-        "summary": "Rechaza decidir el lote entero; cada fila se aprueba sola",
-        "tags": [
-          "admin-certificate-bulk-imports"
-        ]
-      }
-    },
-    "/api/v1/admin/certificate-bulk-imports/{batchId}/reject": {
-      "post": {
-        "operationId": "AdminCertificateBulkImportsController_rejectBatch_v1",
-        "parameters": [
-          {
-            "name": "batchId",
-            "required": true,
-            "in": "path",
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/RejectCertificateImportDto"
-              }
-            }
-          }
-        },
-        "responses": {
-          "201": {
-            "description": ""
-          }
-        },
-        "security": [
-          {
-            "bearer": []
-          }
-        ],
-        "summary": "Rechaza decidir el lote entero; cada fila se rechaza sola",
         "tags": [
           "admin-certificate-bulk-imports"
         ]
