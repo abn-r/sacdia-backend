@@ -152,7 +152,7 @@ export class ValidationService {
 
   /**
    * `where` of the pending honors list for one reviewer; null when the actor
-   * reviews nowhere. Shared by the list and `countPendingHonors`.
+   * reviews nowhere. Used by the list.
    */
   private async buildPendingHonorsWhere(
     actorId: string,
@@ -170,23 +170,6 @@ export class ValidationService {
       active: true,
       ...this.pendingMemberWhere(scope, clubSectionId),
     };
-  }
-
-  /** Pending honors the actor sees in `GET /validation/pending`. */
-  async countPendingHonors(actorId: string): Promise<number> {
-    const where = await this.buildPendingHonorsWhere(actorId);
-    return where ? this.prisma.users_honors.count({ where }) : 0;
-  }
-
-  /** Oldest of `countPendingHonors`: same `where`, one aggregate. */
-  async oldestPendingHonors(actorId: string): Promise<Date | null> {
-    const where = await this.buildPendingHonorsWhere(actorId);
-    if (!where) return null;
-    const { _min } = await this.prisma.users_honors.aggregate({
-      where,
-      _min: { submitted_at: true },
-    });
-    return _min.submitted_at;
   }
 
   private pendingMemberWhere(

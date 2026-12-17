@@ -65,6 +65,11 @@ const baseline = {
     'historicalWhere|allowlist|3|9a554caf4e7b',
   'common/authorization/resource-reach-scope.ts':
     'effectiveWhere|T09|1|1e32bc26c5d6',
+  // Review queue filters (evidence review, instructor proposals): the queue
+  // reach is the member's active assignment inside the actor scope, same
+  // predicate the evidence-review service already carried.
+  'common/review-queue/review-queue-filters.ts':
+    'effectiveWhere|T09|3|e5b4c4b419a4',
   'common/authorization/reviewer-scope.service.ts':
     'effectiveWhere|T08|1|abb390052cb4',
   'common/authorization/section-board-snapshot.service.ts':
@@ -91,7 +96,7 @@ const baseline = {
   'coordination/coordination.service.ts': 'effectiveWhere|T08|2|4019a2c273a3',
   'dashboard/dashboard.service.ts': 'effectiveWhere|T08|1|51b3665e8f7d',
   'evidence-review/evidence-review.service.ts':
-    'effectiveWhere|T09|3|bd0ef8dee119',
+    'effectiveWhere|T09|1|ee045a6063cd',
   'field-payment-orders/fulfillment/camporee-fulfillment.service.ts':
     'effectiveWhere|T09|1|937b312a4f96',
   'field-payment-orders/insurance-coverage-territory.service.ts':

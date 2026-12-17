@@ -15,7 +15,6 @@ import {
   ApiResponse,
   ApiBearerAuth,
   ApiParam,
-  ApiQuery,
 } from '@nestjs/swagger';
 import { EvidenceReviewService } from './evidence-review.service';
 import {
@@ -23,7 +22,15 @@ import {
   RejectEvidenceDto,
   BulkApproveEvidenceDto,
   BulkRejectEvidenceDto,
+  PendingEvidenceQueryDto,
+  ResolvedEvidenceQueryDto,
+  ReviewQueueFiltersDto,
 } from './dto';
+import {
+  EvidenceReviewSummaryResponseDto,
+  ResolvedDecisionsResponseDto,
+} from './dto/evidence-review-response.dto';
+import { EVIDENCE_REVIEW_OVERDUE_DAYS } from './evidence-review-sla';
 import type { EvidenceType } from './dto';
 import {
   JwtAuthGuard,
@@ -36,6 +43,15 @@ import {
   RequirePermissions,
 } from '../common/decorators';
 import { GlobalRole } from '../common/authorization/roles';
+
+function pickFilters(query: ReviewQueueFiltersDto) {
+  return {
+    q: query.q,
+    local_field_id: query.local_field_id,
+    club_id: query.club_id,
+    club_type_id: query.club_type_id,
+  };
+}
 
 @ApiTags('evidence-review')
 @ApiBearerAuth()
@@ -56,43 +72,84 @@ export class EvidenceReviewController {
     summary: 'Listar evidencias pendientes de revisión',
     description:
       'Devuelve una lista paginada de evidencias (clases y honores) ' +
-      'en estado pendiente de validación. Filtrable por tipo.',
-  })
-  @ApiQuery({
-    name: 'type',
-    required: false,
-    enum: ['class', 'honor'],
-    description: 'Filtrar por tipo de evidencia',
-  })
-  @ApiQuery({
-    name: 'page',
-    required: false,
-    type: Number,
-    description: 'Página (default: 1)',
-  })
-  @ApiQuery({
-    name: 'limit',
-    required: false,
-    type: Number,
-    description: 'Resultados por página (default: 20)',
+      'en estado pendiente de validación, la más antigua primero. Filtrable por ' +
+      'tipo, texto (`q`: miembro, especialidad, clase o módulo), campo local, club ' +
+      'y tipo de club. Cada ítem trae `due_at` / `is_late` (plazo de ' +
+      `${EVIDENCE_REVIEW_OVERDUE_DAYS} días desde \`submitted_at\`) y, según el tipo, ` +
+      'los datos de la insignia. `late_total` cuenta todo el conjunto filtrado.',
   })
   @ApiResponse({
     status: 200,
     description: 'Lista paginada de evidencias pendientes',
   })
+  @ApiResponse({ status: 400, description: 'Query inválida' })
   @ApiResponse({ status: 403, description: 'Sin rol de admin o coordinador' })
   async getPending(
     @Request() req: { user: { sub: string } },
-    @Query('type') type?: EvidenceType,
-    @Query('page', new ParseIntPipe({ optional: true })) page?: number,
-    @Query('limit', new ParseIntPipe({ optional: true })) limit?: number,
+    @Query() query: PendingEvidenceQueryDto,
   ) {
     const data = await this.evidenceReviewService.getPending(
       req.user.sub,
-      type,
-      page,
-      limit,
+      query.type as EvidenceType | undefined,
+      query.page,
+      query.limit,
+      pickFilters(query),
     );
+    return { status: 'success', data };
+  }
+
+  // ========================================
+  // GET /evidence-review/summary
+  // Must come BEFORE /:type/:id routes to avoid param collision
+  // ========================================
+
+  @Get('summary')
+  @ApiOperation({
+    summary: 'Resumen de la cola de revisión',
+    description:
+      'Conteos por pestaña (`honor`, `class`: pendientes, atrasadas y la fecha de envío más antigua), ' +
+      'pendientes de propuestas de instructor (`null` si el actor no es revisor de campo local) y ' +
+      'las opciones de filtro (campos locales y clubes con algo pendiente). Limitado al alcance del actor.',
+  })
+  @ApiResponse({
+    status: 200,
+    description: 'Resumen de la cola',
+    type: EvidenceReviewSummaryResponseDto,
+  })
+  @ApiResponse({ status: 403, description: 'Sin rol de admin o coordinador' })
+  async getSummary(@Request() req: { user: { sub: string } }) {
+    const data = await this.evidenceReviewService.getSummary(req.user.sub);
+    return { status: 'success', data };
+  }
+
+  // ========================================
+  // GET /evidence-review/resolved
+  // ========================================
+
+  @Get('resolved')
+  @ApiOperation({
+    summary: 'Decisiones de los últimos 30 días',
+    description:
+      'Especialidades, requisitos de clase y (solo para revisores de campo local) propuestas de instructor ' +
+      'ya decididas, la más reciente primero. Filtros como en `pending` y `type` opcional.',
+  })
+  @ApiResponse({
+    status: 200,
+    description: 'Lista paginada de decisiones',
+    type: ResolvedDecisionsResponseDto,
+  })
+  @ApiResponse({ status: 400, description: 'Query inválida' })
+  @ApiResponse({ status: 403, description: 'Sin rol de admin o coordinador' })
+  async getResolved(
+    @Request() req: { user: { sub: string } },
+    @Query() query: ResolvedEvidenceQueryDto,
+  ) {
+    const data = await this.evidenceReviewService.getResolved(req.user.sub, {
+      type: query.type,
+      page: query.page,
+      limit: query.limit,
+      filters: pickFilters(query),
+    });
     return { status: 'success', data };
   }
 

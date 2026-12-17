@@ -136,7 +136,14 @@ describe('EvidenceReviewService', () => {
         skip: 5,
         take: 5,
         include: expect.objectContaining({
-          classes: { select: { name: true, description: true } },
+          classes: {
+            select: {
+              name: true,
+              description: true,
+              class_id: true,
+              asset_code: true,
+            },
+          },
         }),
       }),
     );
@@ -288,8 +295,14 @@ describe('EvidenceReviewService', () => {
         user_id: 'user-1',
         club_section_id: 12,
         club_sections: {
+          club_type_id: 2,
           club_types: { name: 'Conquistadores' },
-          clubs: { name: 'Club Orión' },
+          clubs: {
+            club_id: 9,
+            name: 'Club Orión',
+            local_field_id: 4,
+            local_fields: { name: 'Campo Norte' },
+          },
         },
       },
       {
@@ -320,6 +333,9 @@ describe('EvidenceReviewService', () => {
       club_section_id: 12,
       club_name: 'Club Orión',
       club_section_name: 'Conquistadores',
+      club_id: 9,
+      club_type: { id: 2, name: 'Conquistadores' },
+      local_field: { id: 4, name: 'Campo Norte' },
     });
     expect(result.data[1]).toMatchObject({
       club_section_id: null,
@@ -411,93 +427,126 @@ describe('EvidenceReviewService', () => {
     );
   });
 
-  it('leaves INVESTIDO/EXPIRED enrollments out of the combined raw queue', async () => {
-    mockPrisma.$queryRawUnsafe.mockResolvedValue([]);
+  it('leaves INVESTIDO/EXPIRED enrollments out of the combined queue, its identifiers and its counts', async () => {
     mockPrisma.class_section_progress.count.mockResolvedValue(0);
     mockPrisma.users_honors.count.mockResolvedValue(0);
 
     await service.getPending('admin-user', undefined, 1, 20);
 
-    const sql = mockPrisma.$queryRawUnsafe.mock.calls[0][0] as string;
-    expect(sql).toContain('FROM enrollments e');
-    expect(sql).toContain("e.investiture_status IN ('INVESTIDO', 'EXPIRED')");
+    const terminalFilter = {
+      NOT: {
+        enrollments: {
+          is: { investiture_status: { in: ['INVESTIDO', 'EXPIRED'] } },
+        },
+      },
+    };
+    expect(mockPrisma.class_section_progress.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining(terminalFilter),
+      }),
+    );
+    for (const call of mockPrisma.class_section_progress.count.mock.calls) {
+      expect(call[0].where).toMatchObject(terminalFilter);
+    }
+    expect(mockPrisma.$queryRawUnsafe).not.toHaveBeenCalled();
   });
 
-  it('hydrates omitted-type pending using raw identifier paging and no full scans', async () => {
-    mockPrisma.$queryRawUnsafe.mockResolvedValue([
-      {
-        id: 8,
-        item_type: 'class',
-        submitted_at: new Date('2026-06-01T08:00:00.000Z'),
-      },
-      {
-        id: 9,
-        item_type: 'honor',
-        submitted_at: new Date('2026-06-01T08:00:00.000Z'),
-      },
-    ]);
+  it('hydrates omitted-type pending from identifier pages merged oldest first, with no raw SQL and no full scans', async () => {
+    const t = (iso: string) => new Date(iso);
     mockPrisma.class_section_progress.count.mockResolvedValue(2);
     mockPrisma.users_honors.count.mockResolvedValue(2);
 
-    mockPrisma.class_section_progress.findMany.mockResolvedValue([
-      {
-        section_progress_id: 8,
-        status: 'SUBMITTED',
-        user_id: 'user-8',
-        section_id: 88,
-        submitted_at: new Date('2026-06-01T08:00:00.000Z'),
-        validated_at: null,
-        rejection_reason: null,
-        users: {
+    // 1st findMany of each table = identifiers, 2nd = hydration of the page.
+    mockPrisma.class_section_progress.findMany
+      .mockResolvedValueOnce([
+        { section_progress_id: 8, submitted_at: t('2026-06-01T08:00:00Z') },
+        { section_progress_id: 20, submitted_at: t('2026-06-05T08:00:00Z') },
+      ])
+      .mockResolvedValueOnce([
+        {
+          section_progress_id: 8,
+          status: 'SUBMITTED',
           user_id: 'user-8',
-          name: 'Ada',
-          paternal_last_name: 'Lovelace',
+          class_id: 3,
+          section_id: 88,
+          submitted_at: t('2026-06-01T08:00:00Z'),
+          validated_at: null,
+          rejection_reason: null,
+          users: {
+            user_id: 'user-8',
+            name: 'Ada',
+            paternal_last_name: 'Lovelace',
+          },
+          classes: {
+            name: 'Amigo',
+            description: null,
+            class_id: 3,
+            asset_code: 'CQ-01',
+          },
+          evidence_files: [{ evidence_file_id: 201 }],
         },
-        evidence_files: [{ evidence_file_id: 201 }],
-      },
-    ]);
-
-    mockPrisma.users_honors.findMany.mockResolvedValue([
-      {
-        user_honor_id: 9,
-        user_id: 'user-9',
-        honor_id: 77,
-        validation_status: 'PENDING_REVIEW',
-        completion_mode: 'EXTERNAL',
-        submitted_at: new Date('2026-06-01T08:00:00.000Z'),
-        validated_at: null,
-        rejection_reason: null,
-        certificate: null,
-        document: null,
-        images: null,
-        users: {
+      ]);
+    mockPrisma.users_honors.findMany
+      .mockResolvedValueOnce([
+        { user_honor_id: 9, submitted_at: t('2026-06-01T08:00:00Z') },
+        { user_honor_id: 30, submitted_at: t('2026-06-09T08:00:00Z') },
+      ])
+      .mockResolvedValueOnce([
+        {
+          user_honor_id: 9,
           user_id: 'user-9',
-          name: 'Alan',
-          paternal_last_name: 'Turing',
+          honor_id: 77,
+          validation_status: 'PENDING_REVIEW',
+          completion_mode: 'EXTERNAL',
+          submitted_at: t('2026-06-01T08:00:00Z'),
+          validated_at: null,
+          rejection_reason: null,
+          certificate: null,
+          document: null,
+          images: null,
+          instructor_user_id: null,
+          instructor_name: null,
+          instructor: null,
+          users: {
+            user_id: 'user-9',
+            name: 'Alan',
+            paternal_last_name: 'Turing',
+          },
+          honors: { honor_id: 77, name: 'Honor mixto' },
+          validator: null,
+          evidence_files: [{ file_url: 'https://cdn.example/honor-901.jpg' }],
+          user_honor_requirement_progress: [],
         },
-        honors: { honor_id: 77, name: 'Honor mixto' },
-        validator: null,
-        evidence_files: [{ file_url: 'https://cdn.example/honor-901.jpg' }],
-        user_honor_requirement_progress: [],
-      },
-    ]);
+      ]);
 
     const result = await service.getPending('admin-user', undefined, 1, 2);
 
-    expect(mockPrisma.$queryRawUnsafe).toHaveBeenCalled();
-    expect(String(mockPrisma.$queryRawUnsafe.mock.calls[0][0])).not.toContain(
-      'COUNT(*) OVER',
+    expect(mockPrisma.$queryRawUnsafe).not.toHaveBeenCalled();
+    // Identifier reads are bounded by skip + limit and select ids only.
+    expect(mockPrisma.class_section_progress.findMany).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({
+        select: { section_progress_id: true, submitted_at: true },
+        take: 2,
+      }),
     );
-    expect(mockPrisma.class_section_progress.count).toHaveBeenCalled();
-    expect(mockPrisma.users_honors.count).toHaveBeenCalled();
-    expect(mockPrisma.class_section_progress.findMany).toHaveBeenCalledWith(
+    expect(mockPrisma.users_honors.findMany).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({
+        select: { user_honor_id: true, submitted_at: true },
+        take: 2,
+      }),
+    );
+    expect(mockPrisma.class_section_progress.findMany).toHaveBeenNthCalledWith(
+      2,
       expect.objectContaining({
         where: expect.objectContaining({
           section_progress_id: { in: [8] },
         }),
       }),
     );
-    expect(mockPrisma.users_honors.findMany).toHaveBeenCalledWith(
+    expect(mockPrisma.users_honors.findMany).toHaveBeenNthCalledWith(
+      2,
       expect.objectContaining({
         where: expect.objectContaining({
           user_honor_id: { in: [9] },
@@ -505,6 +554,7 @@ describe('EvidenceReviewService', () => {
       }),
     );
     expect(result.total).toBe(4);
+    // Same instant: the class goes first.
     expect(result.data).toEqual([
       expect.objectContaining({ type: 'class', id: 8 }),
       expect.objectContaining({ type: 'honor', id: 9 }),
@@ -519,7 +569,13 @@ describe('EvidenceReviewService', () => {
       5,
     );
 
-    expect(result).toEqual({ data: [], total: 0, page: 2, limit: 5 });
+    expect(result).toEqual({
+      data: [],
+      total: 0,
+      page: 2,
+      limit: 5,
+      late_total: 0,
+    });
     expect(mockPrisma.$queryRawUnsafe).not.toHaveBeenCalled();
     expect(mockPrisma.class_section_progress.findMany).not.toHaveBeenCalled();
     expect(mockPrisma.users_honors.findMany).not.toHaveBeenCalled();
@@ -702,7 +758,13 @@ describe('EvidenceReviewService', () => {
 
     const result = await service.getPending('coordinator-user');
 
-    expect(result).toEqual({ data: [], total: 0, page: 1, limit: 20 });
+    expect(result).toEqual({
+      data: [],
+      total: 0,
+      page: 1,
+      limit: 20,
+      late_total: 0,
+    });
     expect(mockPrisma.class_section_progress.findMany).not.toHaveBeenCalled();
     expect(mockPrisma.users_honors.findMany).not.toHaveBeenCalled();
     expect(mockPrisma.$queryRawUnsafe).not.toHaveBeenCalled();
@@ -946,6 +1008,14 @@ describe('EvidenceReviewService', () => {
         requires_evidence: false,
         parent_id: null,
       },
+      {
+        requirement_id: 3,
+        requirement_number: '3',
+        display_label: 'e',
+        requirement_text: 'Subrequisito',
+        requires_evidence: false,
+        parent_id: 2,
+      },
     ]);
     mockPrisma.user_honor_requirement_progress.findMany.mockResolvedValue([
       {
@@ -1002,8 +1072,15 @@ describe('EvidenceReviewService', () => {
       }),
       expect.objectContaining({
         requirement_id: 2,
+        parent_id: null,
+        full_label: '2',
         completed: false,
         evidence_count: 0,
+      }),
+      expect.objectContaining({
+        requirement_id: 3,
+        parent_id: 2,
+        full_label: '2e',
       }),
     ]);
   });
