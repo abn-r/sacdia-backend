@@ -8,11 +8,18 @@ import {
   ValidationResult,
 } from './handler.interface';
 import { HandlerRegistry } from './handler.registry';
+import {
+  computeStreakFromDates,
+  STREAK_UNITS,
+  StreakUnit,
+} from './streak-periods';
 
 interface CompoundCondition {
   event: string;
-  operator: 'gte' | 'lte' | 'eq';
+  operator: 'gte' | 'lte' | 'eq' | 'streak';
   target: number;
+  /** Required when operator is 'streak'. */
+  streak_unit?: StreakUnit;
   filters?: Record<string, unknown>;
 }
 
@@ -67,10 +74,22 @@ export class CompoundHandler implements AchievementHandler, OnModuleInit {
         if (typeof condition.event !== 'string' || !condition.event) {
           errors.push(`conditions[${index}].event must be a non-empty string`);
         }
-        if (!['gte', 'lte', 'eq'].includes(condition.operator as string)) {
+        if (
+          !['gte', 'lte', 'eq', 'streak'].includes(condition.operator as string)
+        ) {
           errors.push(
-            `conditions[${index}].operator must be one of: gte, lte, eq`,
+            `conditions[${index}].operator must be one of: gte, lte, eq, streak`,
           );
+        }
+        if (condition.operator === 'streak') {
+          if (!STREAK_UNITS.includes(condition.streak_unit as StreakUnit)) {
+            errors.push(
+              `conditions[${index}].streak_unit must be one of: day, week, month`,
+            );
+          }
+          if (typeof condition.target === 'number' && condition.target < 1) {
+            errors.push(`conditions[${index}].target must be >= 1 for streak`);
+          }
         }
         if (
           typeof condition.target !== 'number' ||
@@ -179,14 +198,51 @@ export class CompoundHandler implements AchievementHandler, OnModuleInit {
   ): Promise<ConditionStatus[]> {
     return Promise.all(
       conditions.map(async (cond) => {
-        const count = await this.countEventsForCondition(userId, cond);
+        const current =
+          cond.operator === 'streak'
+            ? await this.computeStreakForCondition(userId, cond)
+            : await this.countEventsForCondition(userId, cond);
         return {
           event: cond.event,
-          current: count,
+          current,
           target: cond.target,
-          completed: this.compare(count, cond.operator, cond.target),
+          completed: this.compare(current, cond.operator, cond.target),
         };
       }),
+    );
+  }
+
+  /**
+   * Current consecutive streak of the condition's event, using the same rules
+   * as StreakHandler (shared helper). Filters apply before computing.
+   */
+  private async computeStreakForCondition(
+    userId: string,
+    condition: CompoundCondition,
+  ): Promise<number> {
+    const events = await this.prisma.achievement_event_log.findMany({
+      where: {
+        user_id: userId,
+        event_type: condition.event,
+      },
+      select: { event_payload: true, created_at: true },
+      orderBy: { created_at: 'desc' },
+    });
+
+    const filters = condition.filters;
+    const matching =
+      !filters || Object.keys(filters).length === 0
+        ? events
+        : events.filter((e) => {
+            const payload = e.event_payload as Record<string, unknown>;
+            return Object.entries(filters).every(
+              ([key, value]) => payload[key] === value,
+            );
+          });
+
+    return computeStreakFromDates(
+      matching.map((e) => e.created_at),
+      condition.streak_unit as StreakUnit,
     );
   }
 
@@ -216,10 +272,11 @@ export class CompoundHandler implements AchievementHandler, OnModuleInit {
 
   private compare(
     current: number,
-    operator: 'gte' | 'lte' | 'eq',
+    operator: 'gte' | 'lte' | 'eq' | 'streak',
     target: number,
   ): boolean {
     switch (operator) {
+      case 'streak':
       case 'gte':
         return current >= target;
       case 'lte':

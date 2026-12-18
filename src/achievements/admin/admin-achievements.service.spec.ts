@@ -35,6 +35,7 @@ describe('AdminAchievementsService', () => {
     users: {
       findMany: jest.fn(),
     },
+    $queryRaw: jest.fn(),
   };
 
   const mockAchievementsService = {
@@ -221,7 +222,7 @@ describe('AdminAchievementsService', () => {
       scope: 'CLUB',
       tier: 'BRONZE',
       points: 50,
-      criteria: { event: 'attendance.marked', operator: 'gte', target: 5 },
+      criteria: { event: 'activity.attended', operator: 'gte', target: 5 },
       secret: false,
       repeatable: false,
       active: true,
@@ -265,6 +266,144 @@ describe('AdminAchievementsService', () => {
       await expect(service.createAchievement(createDto)).rejects.toMatchObject({
         code: ErrorCode.ACHIEVEMENT_CATEGORY_NOT_FOUND,
       });
+    });
+  });
+
+  describe('unknown events in criteria', () => {
+    const base: any = {
+      name: 'Logro',
+      description: 'D',
+      category_id: 1,
+      type: 'THRESHOLD',
+      scope: 'CLUB',
+      tier: 'BRONZE',
+    };
+
+    beforeEach(() => {
+      mockPrismaService.achievement_categories.findUnique.mockResolvedValue({
+        achievement_category_id: 1,
+      });
+    });
+
+    it.each([
+      ['threshold', { event: 'attendance.marked', operator: 'gte', target: 1 }],
+      [
+        'compound',
+        {
+          logic: 'AND',
+          conditions: [
+            { event: 'honor.validated', operator: 'gte', target: 1 },
+            { event: 'nope.event', operator: 'gte', target: 1 },
+          ],
+        },
+      ],
+    ])(
+      'rejects %s criteria with an unknown event on create',
+      async (_n, criteria) => {
+        await expect(
+          service.createAchievement({ ...base, criteria }),
+        ).rejects.toMatchObject({ code: ErrorCode.ACHIEVEMENT_EVENT_UNKNOWN });
+        expect(mockPrismaService.achievements.create).not.toHaveBeenCalled();
+      },
+    );
+
+    it('rejects an unknown event on update', async () => {
+      mockAchievementsService.getAchievementDetail.mockResolvedValue({
+        achievement: { achievement_id: 1, active: true },
+      });
+      await expect(
+        service.updateAchievement(1, {
+          type: 'THRESHOLD',
+          criteria: { event: 'x.y', operator: 'gte', target: 1 },
+        } as any),
+      ).rejects.toMatchObject({ code: ErrorCode.ACHIEVEMENT_EVENT_UNKNOWN });
+      expect(mockPrismaService.achievements.update).not.toHaveBeenCalled();
+    });
+
+    it('rejects invalid criteria on create without saving', async () => {
+      mockAchievementsService.validateCriteria.mockReturnValueOnce({
+        valid: false,
+        errors: ['target must be positive'],
+      });
+      await expect(
+        service.createAchievement({
+          ...base,
+          criteria: { event: 'attendance.marked', operator: 'gte', target: 0 },
+        }),
+      ).rejects.toMatchObject({ code: ErrorCode.ACHIEVEMENT_CRITERIA_INVALID });
+      expect(mockPrismaService.achievements.create).not.toHaveBeenCalled();
+    });
+
+    it('rejects invalid criteria on update using the stored type', async () => {
+      mockAchievementsService.getAchievementDetail.mockResolvedValue({
+        achievement: { achievement_id: 1, active: true, type: 'STREAK' },
+      });
+      mockAchievementsService.validateCriteria.mockReturnValueOnce({
+        valid: false,
+        errors: ['bad'],
+      });
+      await expect(
+        service.updateAchievement(1, {
+          criteria: { event: 'honor.validated', target: 0 },
+        }),
+      ).rejects.toMatchObject({ code: ErrorCode.ACHIEVEMENT_CRITERIA_INVALID });
+      expect(mockAchievementsService.validateCriteria).toHaveBeenCalledWith(
+        'STREAK',
+        { event: 'honor.validated', target: 0 },
+      );
+      expect(mockPrismaService.achievements.update).not.toHaveBeenCalled();
+    });
+
+    it('accepts valid criteria on update', async () => {
+      mockAchievementsService.getAchievementDetail.mockResolvedValue({
+        achievement: { achievement_id: 1, active: true, type: 'THRESHOLD' },
+      });
+      mockAchievementsService.validateCriteria.mockReturnValueOnce({
+        valid: true,
+      });
+      mockPrismaService.achievements.update.mockResolvedValue({
+        achievement_id: 1,
+      });
+      await service.updateAchievement(1, {
+        criteria: { event: 'honor.validated', operator: 'gte', target: 1 },
+      });
+      expect(mockPrismaService.achievements.update).toHaveBeenCalled();
+    });
+
+    it('getEvents returns the 7 supported events', () => {
+      expect(service.getEvents()).toEqual([
+        'honor.started',
+        'honor.validated',
+        'activity.attended',
+        'class.started',
+        'class.completed',
+        'camporee.participated',
+        'member_of_month.awarded',
+      ]);
+    });
+  });
+
+  describe('getAchievements', () => {
+    it('adds earned_count and in_progress_count with one grouped query', async () => {
+      mockAchievementsService.findAllAchievements.mockResolvedValue({
+        data: [{ achievement_id: 1 }, { achievement_id: 2 }],
+        total: 2,
+        page: 1,
+        limit: 20,
+        totalPages: 1,
+      });
+      mockPrismaService.$queryRaw.mockResolvedValue([
+        { achievement_id: 1, earned: 4, in_progress: 2 },
+      ]);
+
+      const result = await service.getAchievements();
+
+      expect(mockPrismaService.$queryRaw).toHaveBeenCalledTimes(1);
+      expect(result.data).toEqual([
+        { achievement_id: 1, earned_count: 4, in_progress_count: 2 },
+        { achievement_id: 2, earned_count: 0, in_progress_count: 0 },
+      ]);
+      expect(result.total).toBe(2);
     });
   });
 
@@ -322,7 +461,7 @@ describe('AdminAchievementsService', () => {
       await service.updateAchievement(1, {
         type: 'COLLECTION',
         criteria: {
-          event: 'honor.earned',
+          event: 'honor.validated',
           operator: 'distinct_count',
           distinct_field: 'honor_id',
           target: 10,

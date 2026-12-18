@@ -27,6 +27,7 @@ import {
   AppNotFoundException,
 } from '../../common/errors/app.exception';
 import { ErrorCode } from '../../common/errors/error-codes';
+import { ACHIEVEMENT_EVENTS } from '../events/achievement-events';
 import { fileBufferMatchesDeclaredMime } from '../../common/pipes/file-validation.pipe';
 
 // ---------------------------------------------------------------------------
@@ -43,6 +44,32 @@ const MIME_TO_EXT: Record<ImageMimeType, string> = {
 };
 
 const MAX_BADGE_SIZE_BYTES = 2 * 1024 * 1024; // 2 MB
+
+/** Every event name the system can emit (the only ones criteria may reference). */
+const KNOWN_EVENTS: readonly string[] = Object.values(ACHIEVEMENT_EVENTS);
+
+/**
+ * Event names a criteria object references: `criteria.event` (threshold,
+ * milestone, streak, collection) and `criteria.conditions[].event` (compound).
+ */
+function collectCriteriaEvents(criteria: unknown): string[] {
+  if (!criteria || typeof criteria !== 'object') return [];
+  const c = criteria as Record<string, unknown>;
+  const events: string[] = [];
+  if (typeof c.event === 'string') events.push(c.event);
+  if (Array.isArray(c.conditions)) {
+    for (const cond of c.conditions) {
+      if (
+        cond &&
+        typeof cond === 'object' &&
+        typeof (cond as Record<string, unknown>).event === 'string'
+      ) {
+        events.push((cond as Record<string, string>).event);
+      }
+    }
+  }
+  return events;
+}
 
 // ---------------------------------------------------------------------------
 // Service
@@ -136,6 +163,34 @@ export class AdminAchievementsService {
   // ACHIEVEMENT CRUD
   // ===========================================================================
 
+  /** The 7 events the system emits (criteria may only use these). */
+  getEvents(): string[] {
+    return [...KNOWN_EVENTS];
+  }
+
+  private assertKnownEvents(criteria: unknown): void {
+    const unknown = collectCriteriaEvents(criteria).find(
+      (event) => !KNOWN_EVENTS.includes(event),
+    );
+    if (unknown !== undefined) {
+      throw new AppBadRequestException(ErrorCode.ACHIEVEMENT_EVENT_UNKNOWN, {
+        event: unknown,
+      });
+    }
+  }
+
+  private assertValidCriteria(type: string, criteria: unknown): void {
+    const result = this.achievementsService.validateCriteria(
+      type as Parameters<typeof this.achievementsService.validateCriteria>[0],
+      criteria,
+    );
+    if (!result.valid) {
+      throw new AppBadRequestException(ErrorCode.ACHIEVEMENT_CRITERIA_INVALID, {
+        errors: result.errors ?? [],
+      });
+    }
+  }
+
   async getAchievements(filters?: {
     type?: string;
     categoryId?: number;
@@ -143,7 +198,7 @@ export class AdminAchievementsService {
     page?: number;
     limit?: number;
   }) {
-    return this.achievementsService.findAllAchievements({
+    const result = await this.achievementsService.findAllAchievements({
       type: filters?.type as NonNullable<
         Parameters<typeof this.achievementsService.findAllAchievements>[0]
       >['type'],
@@ -152,6 +207,35 @@ export class AdminAchievementsService {
       page: filters?.page,
       limit: filters?.limit,
     });
+
+    // One grouped query for the whole page (no N+1). Distinct users: the
+    // table keeps one row per (user, achievement, ecclesiastical year).
+    const ids = result.data.map((a) => a.achievement_id);
+    const counts =
+      ids.length === 0
+        ? []
+        : await this.prisma.$queryRaw<
+            { achievement_id: number; earned: number; in_progress: number }[]
+          >(Prisma.sql`
+            SELECT achievement_id,
+                   COUNT(DISTINCT user_id) FILTER (WHERE completed)::int AS earned,
+                   COUNT(DISTINCT user_id) FILTER (
+                     WHERE NOT completed AND progress_value > 0
+                   )::int AS in_progress
+              FROM user_achievements
+             WHERE achievement_id IN (${Prisma.join(ids)})
+             GROUP BY achievement_id
+          `);
+    const countsById = new Map(counts.map((c) => [c.achievement_id, c]));
+
+    return {
+      ...result,
+      data: result.data.map((a) => ({
+        ...a,
+        earned_count: countsById.get(a.achievement_id)?.earned ?? 0,
+        in_progress_count: countsById.get(a.achievement_id)?.in_progress ?? 0,
+      })),
+    };
   }
 
   async getAchievementById(achievementId: number) {
@@ -170,7 +254,8 @@ export class AdminAchievementsService {
     await this.getCategoryById(dto.category_id);
 
     // Validate criteria using the appropriate handler
-    this.achievementsService.validateCriteria(dto.type, dto.criteria);
+    this.assertValidCriteria(dto.type, dto.criteria);
+    this.assertKnownEvents(dto.criteria);
 
     // Validate prerequisite exists and check for circular dependency
     if (dto.prerequisite_id != null) {
@@ -207,11 +292,13 @@ export class AdminAchievementsService {
   }
 
   async updateAchievement(achievementId: number, dto: UpdateAchievementDto) {
-    await this.getAchievementById(achievementId);
+    const existing = await this.getAchievementById(achievementId);
 
-    // Re-validate criteria if type or criteria are being changed
-    if (dto.type !== undefined && dto.criteria !== undefined) {
-      this.achievementsService.validateCriteria(dto.type, dto.criteria);
+    if (dto.criteria !== undefined) {
+      // Validate against the new type, or the stored one when it is not sent.
+      this.assertValidCriteria(dto.type ?? existing.type, dto.criteria);
+      // Any criteria sent must reference events the system really emits.
+      this.assertKnownEvents(dto.criteria);
     }
 
     // Validate category if being changed
