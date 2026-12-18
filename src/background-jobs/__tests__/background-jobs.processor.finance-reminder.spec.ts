@@ -18,6 +18,7 @@ describe('BackgroundJobsProcessor — finance reminder', () => {
       {} as never,
       { refreshYear: jest.fn() } as never,
       { runDeadlineReminders: jest.fn() } as never,
+      { runRetention: jest.fn() } as never,
     );
   });
 

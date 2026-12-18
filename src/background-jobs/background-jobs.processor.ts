@@ -10,6 +10,7 @@ import { FinanceReminderService } from '../finances/finance-reminder.service';
 import { InsuranceDeadlineReminderService } from '../insurance/insurance-deadline-reminder.service';
 import { RankingsService } from '../annual-folders/rankings.service';
 import { DataExportService } from '../data-export/data-export.service';
+import { AuditRetentionService } from '../audit-logs/audit-retention/audit-retention.service';
 import {
   AnnualRankingProgressSnapshotService,
   type ProgressSnapshotRefreshResult,
@@ -54,6 +55,7 @@ export class BackgroundJobsProcessor
     private readonly cronLogger: CronRunLogger,
     private readonly progressSnapshot: AnnualRankingProgressSnapshotService,
     private readonly insuranceDeadlineReminderService: InsuranceDeadlineReminderService,
+    private readonly auditRetentionService: AuditRetentionService,
   ) {
     super();
   }
@@ -200,6 +202,18 @@ export class BackgroundJobsProcessor
         const data =
           job.data as BackgroundJobPayloadMap[typeof BackgroundJobName.DATA_EXPORT_GENERATE];
         return this.dataExportService.runExport(data.exportId, data.userId);
+      }
+
+      case BackgroundJobName.AUDIT_LOGS_RETENTION: {
+        const data =
+          job.data as BackgroundJobPayloadMap[typeof BackgroundJobName.AUDIT_LOGS_RETENTION];
+        return runWithManualTriggerFromPayload(data, () =>
+          this.cronLogger.track(
+            MAP_JOB_TO_CRON_KEY[BackgroundJobName.AUDIT_LOGS_RETENTION]!,
+            () => this.auditRetentionService.runRetention(),
+            { bull_job_id: job.id, triggered_at: data.triggeredAt },
+          ),
+        );
       }
 
       default: {

@@ -748,3 +748,32 @@ describe('TOTP_ENCRYPTION_KEY validation', () => {
     ).toContain('TOTP_ENCRYPTION_KEY');
   });
 });
+
+describe('audit-log retention settings', () => {
+  it('is off by default, keeps 24 months and boots without the archive bucket', () => {
+    const { error, value } = validate();
+
+    expect(error).toBeUndefined();
+    expect(value.AUDIT_RETENTION_ENABLED).toBe(false);
+    expect(value.AUDIT_RETENTION_MONTHS).toBe(24);
+    expect(value.R2_BUCKET_AUDIT_ARCHIVE).toBeUndefined();
+  });
+
+  it('parses the flag, the months and the bucket', () => {
+    const { error, value } = validate({
+      AUDIT_RETENTION_ENABLED: 'true',
+      AUDIT_RETENTION_MONTHS: '36',
+      R2_BUCKET_AUDIT_ARCHIVE: 'sacdia-audit-archive',
+      R2_KEY_PREFIX_AUDIT_ARCHIVE: 'audit-logs/archive',
+    });
+
+    expect(error).toBeUndefined();
+    expect(value.AUDIT_RETENTION_ENABLED).toBe(true);
+    expect(value.AUDIT_RETENTION_MONTHS).toBe(36);
+  });
+
+  it('does not reject a bad months value at boot (the job disables itself and warns)', () => {
+    expect(validate({ AUDIT_RETENTION_MONTHS: '0' }).error).toBeUndefined();
+    expect(validate({ AUDIT_RETENTION_MONTHS: '-3' }).error).toBeUndefined();
+  });
+});

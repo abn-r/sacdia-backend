@@ -7,6 +7,7 @@ import { InsuranceModule } from '../insurance/insurance.module';
 import { AnnualFoldersModule } from '../annual-folders/annual-folders.module';
 import { DataExportModule } from '../data-export/data-export.module';
 import { AnnualRankingProgressModule } from '../rankings/annual-ranking-progress/annual-ranking-progress.module';
+import { AuditRetentionModule } from '../audit-logs/audit-retention/audit-retention.module';
 import { PrismaModule } from '../prisma/prisma.module';
 import { CommonModule } from '../common/common.module';
 import { isPlaceholderUrl } from '../config/bullmq.config';
@@ -37,6 +38,7 @@ const workerEnabled =
     AnnualFoldersModule,
     DataExportModule,
     AnnualRankingProgressModule,
+    AuditRetentionModule,
   ],
   providers: [...(workerEnabled ? [BackgroundJobsProcessor] : [])],
 })

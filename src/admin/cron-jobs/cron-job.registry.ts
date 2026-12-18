@@ -1,6 +1,7 @@
 import type { Type } from '@nestjs/common';
 import { SCHEDULE_CRON_OPTIONS } from './schedule-metadata';
 import { ActivitiesReminderService } from '../../activities/activities-reminder.service';
+import { AuditRetentionCronService } from '../../audit-logs/audit-retention/audit-retention-cron.service';
 import { RankingsService } from '../../annual-folders/rankings.service';
 import { AnnualReportsCronService } from '../../annual-reports/annual-reports-cron.service';
 import { CleanupService } from '../../common/services/cleanup.service';
@@ -80,6 +81,16 @@ export const CRON_JOB_DEFINITIONS: readonly CronJobDefinition[] = [
     source: 'annual-reports/annual-reports-cron.service.ts#handleAutoGenerate',
     description:
       'Diario: congela los informes anuales de cada sección de club (uno por sección) de los años eclesiásticos que terminaron hace más de reports.periodic_freeze_grace_days días (requiere el flag de configuración).',
+  },
+  {
+    jobName: 'audit-logs-retention',
+    target: AuditRetentionCronService,
+    method: 'handleRetention',
+    source:
+      'audit-logs/audit-retention/audit-retention-cron.service.ts#handleRetention',
+    description:
+      'Diario: exporta a R2 las filas de auditoría sin event_key con más de AUDIT_RETENTION_MONTHS meses (24 por defecto) y solo después las elimina; los eventos críticos (event_key) nunca se borran (requiere AUDIT_RETENTION_ENABLED y el bucket R2_BUCKET_AUDIT_ARCHIVE).',
+    queueBacked: true,
   },
   {
     jobName: 'cleanup-expired-records',

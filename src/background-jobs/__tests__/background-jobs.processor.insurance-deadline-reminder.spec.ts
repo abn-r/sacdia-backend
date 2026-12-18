@@ -21,6 +21,7 @@ describe('BackgroundJobsProcessor — insurance deadline reminder', () => {
       {} as never,
       { refreshYear: jest.fn() } as never,
       insuranceReminder as never,
+      { runRetention: jest.fn() } as never,
     );
   });
 
