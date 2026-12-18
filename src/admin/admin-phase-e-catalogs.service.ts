@@ -22,6 +22,7 @@ import {
   AppBadRequestException,
 } from '../common/errors/app.exception';
 import { ErrorCode } from '../common/errors/error-codes';
+import { resolveCatalogStatusChange } from './catalog-status.policy';
 import { PrismaService } from '../prisma/prisma.service';
 import { TranslationService } from '../common/services/translation.service';
 import {
@@ -188,9 +189,20 @@ export class AdminPhaseECatalogsService {
     return record;
   }
 
-  async updateClass(id: number, dto: UpdateClassDto, actorId: string) {
+  async updateClass(
+    id: number,
+    dto: UpdateClassDto,
+    actorId: string,
+    canChangeStatus = false,
+  ) {
     this.translationService.validateTranslations(dto.translations);
     const existing = await this.ensureClassExists(id);
+    const statusChange = resolveCatalogStatusChange(
+      existing.active,
+      dto.active,
+      canChangeStatus,
+    );
+    const nextActive = statusChange === 'none' ? undefined : dto.active;
 
     const name = dto.name ? this.normalizeName(dto.name) : undefined;
     if (name) {
@@ -212,9 +224,7 @@ export class AdminPhaseECatalogsService {
           ...(typeof mainDto.description === 'string'
             ? { description: mainDto.description }
             : {}),
-          ...(typeof mainDto.active === 'boolean'
-            ? { active: mainDto.active }
-            : {}),
+          ...(typeof nextActive === 'boolean' ? { active: nextActive } : {}),
           ...(mainDto.club_type_id !== undefined
             ? { club_type_id: mainDto.club_type_id }
             : {}),
@@ -623,9 +633,16 @@ export class AdminPhaseECatalogsService {
     id: number,
     dto: UpdateClassModuleDto,
     actorId: string,
+    canChangeStatus = false,
   ) {
     this.translationService.validateTranslations(dto.translations);
     const existing = await this.ensureClassModuleExists(id);
+    const statusChange = resolveCatalogStatusChange(
+      existing.active,
+      dto.active,
+      canChangeStatus,
+    );
+    const nextActive = statusChange === 'none' ? undefined : dto.active;
 
     const name = dto.name ? this.normalizeName(dto.name) : undefined;
     if (name) {
@@ -649,9 +666,7 @@ export class AdminPhaseECatalogsService {
           ...(mainDto.class_id !== undefined
             ? { class_id: mainDto.class_id }
             : {}),
-          ...(typeof mainDto.active === 'boolean'
-            ? { active: mainDto.active }
-            : {}),
+          ...(typeof nextActive === 'boolean' ? { active: nextActive } : {}),
           modified_at: new Date(),
         },
       });
@@ -796,9 +811,16 @@ export class AdminPhaseECatalogsService {
     id: number,
     dto: UpdateClassSectionDto,
     actorId: string,
+    canChangeStatus = false,
   ) {
     this.translationService.validateTranslations(dto.translations);
     const existing = await this.ensureClassSectionExists(id);
+    const statusChange = resolveCatalogStatusChange(
+      existing.active,
+      dto.active,
+      canChangeStatus,
+    );
+    const nextActive = statusChange === 'none' ? undefined : dto.active;
 
     const name = dto.name ? this.normalizeName(dto.name) : undefined;
     if (name) {
@@ -823,9 +845,7 @@ export class AdminPhaseECatalogsService {
           ...(mainDto.module_id !== undefined
             ? { module_id: mainDto.module_id }
             : {}),
-          ...(typeof mainDto.active === 'boolean'
-            ? { active: mainDto.active }
-            : {}),
+          ...(typeof nextActive === 'boolean' ? { active: nextActive } : {}),
           ...sectionConfig,
           modified_at: new Date(),
         },
@@ -1043,9 +1063,16 @@ export class AdminPhaseECatalogsService {
     id: number,
     dto: UpdateFinanceCategoryDto,
     actorId: string,
+    canChangeStatus = false,
   ) {
     this.translationService.validateTranslations(dto.translations);
     const existing = await this.ensureFinanceCategoryExists(id);
+    const statusChange = resolveCatalogStatusChange(
+      existing.active,
+      dto.active,
+      canChangeStatus,
+    );
+    const nextActive = statusChange === 'none' ? undefined : dto.active;
 
     const name = dto.name ? this.normalizeName(dto.name) : undefined;
     if (name) {
@@ -1068,9 +1095,7 @@ export class AdminPhaseECatalogsService {
             : {}),
           ...(mainDto.type !== undefined ? { type: mainDto.type } : {}),
           ...(mainDto.icon !== undefined ? { icon: mainDto.icon } : {}),
-          ...(typeof mainDto.active === 'boolean'
-            ? { active: mainDto.active }
-            : {}),
+          ...(typeof nextActive === 'boolean' ? { active: nextActive } : {}),
           modified_at: new Date(),
         },
       });
@@ -1203,9 +1228,16 @@ export class AdminPhaseECatalogsService {
     id: number,
     dto: UpdateInventoryCategoryDto,
     actorId: string,
+    canChangeStatus = false,
   ) {
     this.translationService.validateTranslations(dto.translations);
-    await this.ensureInventoryCategoryExists(id);
+    const currentRecord = await this.ensureInventoryCategoryExists(id);
+    const statusChange = resolveCatalogStatusChange(
+      currentRecord.active,
+      dto.active,
+      canChangeStatus,
+    );
+    const nextActive = statusChange === 'none' ? undefined : dto.active;
 
     const name = dto.name ? this.normalizeName(dto.name) : undefined;
     if (name) {
@@ -1220,9 +1252,7 @@ export class AdminPhaseECatalogsService {
         data: {
           ...(name ? { name } : {}),
           ...(mainDto.icon !== undefined ? { icon: mainDto.icon } : {}),
-          ...(typeof mainDto.active === 'boolean'
-            ? { active: mainDto.active }
-            : {}),
+          ...(typeof nextActive === 'boolean' ? { active: nextActive } : {}),
           modified_at: new Date(),
         },
       });
@@ -1350,9 +1380,20 @@ export class AdminPhaseECatalogsService {
     return record;
   }
 
-  async updateHonor(id: number, dto: UpdateHonorCatalogDto, actorId: string) {
+  async updateHonor(
+    id: number,
+    dto: UpdateHonorCatalogDto,
+    actorId: string,
+    canChangeStatus = false,
+  ) {
     this.translationService.validateTranslations(dto.translations);
-    await this.ensureHonorExists(id);
+    const currentRecord = await this.ensureHonorExists(id);
+    const statusChange = resolveCatalogStatusChange(
+      currentRecord.active,
+      dto.active,
+      canChangeStatus,
+    );
+    const nextActive = statusChange === 'none' ? undefined : dto.active;
 
     const name = dto.name ? this.normalizeName(dto.name) : undefined;
     if (name) {
@@ -1379,9 +1420,7 @@ export class AdminPhaseECatalogsService {
           ...(mainDto.material_url
             ? { material_url: mainDto.material_url }
             : {}),
-          ...(typeof mainDto.active === 'boolean'
-            ? { active: mainDto.active }
-            : {}),
+          ...(typeof nextActive === 'boolean' ? { active: nextActive } : {}),
           ...(mainDto.approval !== undefined
             ? { approval: mainDto.approval }
             : {}),
@@ -1584,9 +1623,16 @@ export class AdminPhaseECatalogsService {
     id: number,
     dto: UpdateMasterHonorDto,
     actorId: string,
+    canChangeStatus = false,
   ) {
     this.translationService.validateTranslations(dto.translations);
     const masterHonor = await this.ensureMasterHonorExists(id);
+    const statusChange = resolveCatalogStatusChange(
+      masterHonor.active,
+      dto.active,
+      canChangeStatus,
+    );
+    const nextActive = statusChange === 'none' ? undefined : dto.active;
 
     const name = dto.name ? this.normalizeName(dto.name) : undefined;
     if (name) {
@@ -1637,9 +1683,7 @@ export class AdminPhaseECatalogsService {
           ...(mainDto.master_image !== undefined
             ? { master_image: mainDto.master_image }
             : {}),
-          ...(typeof mainDto.active === 'boolean'
-            ? { active: mainDto.active }
-            : {}),
+          ...(typeof nextActive === 'boolean' ? { active: nextActive } : {}),
           ...(mainDto.applicability_scope !== undefined
             ? { applicability_scope: mainDto.applicability_scope }
             : {}),

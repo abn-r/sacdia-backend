@@ -412,7 +412,11 @@ describe('AdminReferenceService', () => {
 
   describe('updateHonorCategory', () => {
     it('should update an honor category', async () => {
-      const current = { honor_category_id: 5, name: 'Naturaleza' };
+      const current = {
+        honor_category_id: 5,
+        name: 'Naturaleza',
+        active: true,
+      };
       const updated = {
         honor_category_id: 5,
         name: 'Naturaleza renovada',
@@ -436,6 +440,7 @@ describe('AdminReferenceService', () => {
           active: false,
         },
         'actor-2',
+        true,
       );
 
       expect(result).toEqual(updated);
@@ -1364,9 +1369,225 @@ describe('AdminReferenceService', () => {
         active: false,
       });
 
-      await service.updateEcclesiasticalYear(9, { active: false }, ACTOR_ID);
+      await service.updateEcclesiasticalYear(
+        9,
+        { active: false },
+        ACTOR_ID,
+        true,
+      );
 
       expect(prismaMock.ecclesiastical_years.update).toHaveBeenCalled();
+    });
+  });
+
+  // =========================================================
+  // STATUS CHANGE VIA PATCH (D1), ADMIN LISTS, CACHE, SUMMARY
+  // =========================================================
+
+  describe('status change through PATCH', () => {
+    it('forbids a status change without the delete permission', async () => {
+      prismaMock.activity_types.findUnique.mockResolvedValue(baseActivityType);
+
+      await expect(
+        service.updateActivityType(3, { active: false }, ACTOR_ID),
+      ).rejects.toMatchObject({
+        code: ErrorCode.ADMIN_CATALOG_STATUS_FORBIDDEN,
+      });
+      expect(prismaMock.activity_types.update).not.toHaveBeenCalled();
+    });
+
+    it('runs the same guard as delete and reports the count', async () => {
+      prismaMock.activity_types.findUnique.mockResolvedValue(baseActivityType);
+      (prismaMock.activities.count as jest.Mock).mockResolvedValue(4);
+
+      const error = await service
+        .updateActivityType(3, { active: false }, ACTOR_ID, true)
+        .catch((e) => e);
+
+      expect(error.code).toBe(ErrorCode.ADMIN_ACTIVITY_TYPE_IN_USE);
+      expect(error.getResponse().data).toEqual({ id: 3, count: 4 });
+      expect(prismaMock.activity_types.update).not.toHaveBeenCalled();
+    });
+
+    it('keeps the string id for uuid-keyed catalogs in the conflict data', async () => {
+      prismaMock.relationship_types.findUnique.mockResolvedValue(
+        baseRelationshipType,
+      );
+      prismaMock.guardianships.count.mockResolvedValue(2);
+
+      const error = await service
+        .updateRelationshipType(
+          'uuid-rel-type-1',
+          { active: false },
+          ACTOR_ID,
+          true,
+        )
+        .catch((e) => e);
+
+      expect(error.getResponse().data).toEqual({
+        id: 'uuid-rel-type-1',
+        count: 2,
+      });
+    });
+
+    it('deactivates through PATCH when nothing depends on the row', async () => {
+      prismaMock.allergies.findUnique.mockResolvedValue(baseAllergy);
+      prismaMock.users_allergies.count.mockResolvedValue(0);
+      prismaMock.allergies.update.mockResolvedValue({
+        ...baseAllergy,
+        active: false,
+      });
+
+      await service.updateAllergy(1, { active: false }, ACTOR_ID, true);
+
+      expect(prismaMock.allergies.update.mock.calls[0][0].data.active).toBe(
+        false,
+      );
+    });
+
+    it('ignores an unchanged active value without checking anything', async () => {
+      prismaMock.allergies.findUnique.mockResolvedValue(baseAllergy);
+      prismaMock.allergies.findFirst.mockResolvedValue(null);
+      prismaMock.allergies.update.mockResolvedValue(baseAllergy);
+
+      await service.updateAllergy(1, { active: true, name: 'Polen' }, ACTOR_ID);
+
+      expect(prismaMock.users_allergies.count).not.toHaveBeenCalled();
+      expect(
+        prismaMock.allergies.update.mock.calls[0][0].data,
+      ).not.toHaveProperty('active');
+    });
+
+    it('blocks deactivating an ecclesiastical year with active assignments', async () => {
+      prismaMock.ecclesiastical_years.findUnique.mockResolvedValue({
+        year_id: 9,
+        start_date: new Date('2026-01-01T00:00:00.000Z'),
+        end_date: new Date('2026-12-31T00:00:00.000Z'),
+        active: true,
+      });
+      prismaMock.club_role_assignments.count.mockResolvedValue(6);
+
+      const error = await service
+        .updateEcclesiasticalYear(9, { active: false }, ACTOR_ID, true)
+        .catch((e) => e);
+
+      expect(error.code).toBe(
+        ErrorCode.ADMIN_ECCLESIASTICAL_YEAR_HAS_ACTIVE_ASSIGNMENTS,
+      );
+      expect(error.getResponse().data).toEqual({ id: 9, count: 6 });
+    });
+  });
+
+  describe('admin lists', () => {
+    it('lists ecclesiastical years without an active filter', async () => {
+      prismaMock.ecclesiastical_years.findMany.mockResolvedValue([
+        { year_id: 1, active: false },
+        { year_id: 2, active: true },
+      ]);
+
+      const rows = await service.listEcclesiasticalYears();
+
+      expect(rows).toHaveLength(2);
+      expect(
+        prismaMock.ecclesiastical_years.findMany.mock.calls[0][0],
+      ).not.toHaveProperty('where');
+    });
+  });
+
+  describe('medicines public cache', () => {
+    const medicine = {
+      medicine_id: 4,
+      name: 'Ibuprofeno',
+      description: null,
+      active: true,
+    };
+
+    it('invalidates the medicines key on create, update and delete', async () => {
+      prismaMock.medicines.findFirst.mockResolvedValue(null);
+      prismaMock.medicines.create.mockResolvedValue(medicine);
+      prismaMock.medicines.findUnique.mockResolvedValue(medicine);
+      prismaMock.medicines.update.mockResolvedValue(medicine);
+      prismaMock.users_medicines.count.mockResolvedValue(0);
+
+      await service.createMedicine({ name: 'Ibuprofeno' }, ACTOR_ID);
+      await service.updateMedicine(4, { name: 'Ibuprofeno' }, ACTOR_ID);
+      await service.deleteMedicine(4, ACTOR_ID);
+
+      const medicineCalls = cacheMock.invalidate.mock.calls.filter(
+        ([key]) => key === CATALOG_CACHE_KEYS.MEDICINES,
+      );
+      expect(medicineCalls).toHaveLength(3);
+    });
+  });
+
+  describe('getCatalogsSummary', () => {
+    it('returns the 24 panel catalogs with active and inactive counts', async () => {
+      const groupsByTable: Record<string, unknown[]> = {
+        allergies: [
+          { active: true, _count: { _all: 5 } },
+          { active: false, _count: { _all: 2 } },
+        ],
+        certifications: [{ active: true, _count: { _all: 3 } }],
+      };
+      const prisma = new Proxy(
+        {},
+        {
+          get: (_target, table: string) => ({
+            groupBy: jest.fn().mockResolvedValue(groupsByTable[table] ?? []),
+          }),
+        },
+      );
+      const summaryService = new AdminReferenceService(
+        prisma as never,
+        cacheMock as never,
+        translationMock as never,
+        yearsMock as never,
+      );
+
+      const { items } = await summaryService.getCatalogsSummary();
+
+      expect(items).toHaveLength(24);
+      expect(items.map((item) => item.catalog)).toEqual([
+        'divisions',
+        'countries',
+        'unions',
+        'local-fields',
+        'districts',
+        'churches',
+        'club-types',
+        'club-ideals',
+        'classes',
+        'class-modules',
+        'class-sections',
+        'certifications',
+        'ecclesiastical-years',
+        'activity-types',
+        'honor-categories',
+        'honors',
+        'master-honors',
+        'allergies',
+        'diseases',
+        'medicines',
+        'relationship-types',
+        'finance-categories',
+        'inventory-categories',
+        'camporee-event-types',
+      ]);
+      expect(items.find((i) => i.catalog === 'allergies')).toEqual({
+        catalog: 'allergies',
+        active: 5,
+        inactive: 2,
+      });
+      expect(items.find((i) => i.catalog === 'certifications')).toEqual({
+        catalog: 'certifications',
+        active: 3,
+        inactive: 0,
+      });
+      expect(items.find((i) => i.catalog === 'districts')).toEqual({
+        catalog: 'districts',
+        active: 0,
+        inactive: 0,
+      });
     });
   });
 });

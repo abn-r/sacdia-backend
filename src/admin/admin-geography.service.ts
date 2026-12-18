@@ -6,6 +6,11 @@ import {
   AppNotFoundException,
 } from '../common/errors/app.exception';
 import { ErrorCode } from '../common/errors/error-codes';
+import {
+  catalogInUseConflict,
+  catalogParentInactiveConflict,
+  resolveCatalogStatusChange,
+} from './catalog-status.policy';
 import { classifyLocalFieldTimezone } from '../common/validators/iana-timezone.validator';
 import { PrismaService } from '../prisma/prisma.service';
 import {
@@ -49,6 +54,7 @@ type UnionRow = {
   created_at: Date | null;
   modified_at: Date | null;
   translations?: unknown[];
+  active_local_fields_count?: number;
 };
 
 type LockedLocalFieldRow = {
@@ -154,8 +160,18 @@ export class AdminGeographyService {
     divisionId: number,
     dto: UpdateDivisionDto,
     actorId: string,
+    canChangeStatus = false,
   ) {
-    await this.ensureDivisionExists(divisionId);
+    const current = await this.ensureDivisionExists(divisionId);
+    const statusChange = resolveCatalogStatusChange(
+      current.active,
+      dto.active,
+      canChangeStatus,
+    );
+    if (statusChange === 'deactivate') {
+      await this.assertCanDeactivateDivision(divisionId);
+    }
+    const nextActive = statusChange === 'none' ? undefined : dto.active;
 
     const code = dto.code ? this.normalizeCode(dto.code) : undefined;
     const name = dto.name ? this.normalizeName(dto.name) : undefined;
@@ -174,8 +190,8 @@ export class AdminGeographyService {
         ...(code ? [Prisma.sql`code = ${code}`] : []),
         ...(name ? [Prisma.sql`name = ${name}`] : []),
         ...(abbreviation ? [Prisma.sql`abbreviation = ${abbreviation}`] : []),
-        ...(typeof dto.active === 'boolean'
-          ? [Prisma.sql`active = ${dto.active}`]
+        ...(typeof nextActive === 'boolean'
+          ? [Prisma.sql`active = ${nextActive}`]
           : []),
         Prisma.sql`modified_at = NOW()`,
       ];
@@ -216,15 +232,7 @@ export class AdminGeographyService {
 
   async deleteDivision(divisionId: number, actorId: string) {
     await this.ensureDivisionExists(divisionId);
-
-    const activeUnions = await this.countActiveUnionsForDivision(divisionId);
-
-    if (activeUnions > 0) {
-      throw new AppConflictException(
-        ErrorCode.ADMIN_DIVISION_HAS_ACTIVE_UNIONS,
-        { id: divisionId },
-      );
-    }
+    await this.assertCanDeactivateDivision(divisionId);
 
     const rows = await this.prisma.$queryRaw<DivisionRow[]>(Prisma.sql`
       UPDATE divisions
@@ -299,8 +307,18 @@ export class AdminGeographyService {
     countryId: number,
     dto: UpdateCountryDto,
     actorId: string,
+    canChangeStatus = false,
   ) {
-    await this.ensureCountryExists(countryId);
+    const current = await this.ensureCountryExists(countryId);
+    const statusChange = resolveCatalogStatusChange(
+      current.active,
+      dto.active,
+      canChangeStatus,
+    );
+    if (statusChange === 'deactivate') {
+      await this.assertCanDeactivateCountry(countryId);
+    }
+    const nextActive = statusChange === 'none' ? undefined : dto.active;
 
     const name = dto.name ? this.normalizeName(dto.name) : undefined;
     const abbreviation = dto.abbreviation
@@ -319,7 +337,7 @@ export class AdminGeographyService {
         data: {
           ...(name ? { name } : {}),
           ...(abbreviation ? { abbreviation } : {}),
-          ...(typeof dto.active === 'boolean' ? { active: dto.active } : {}),
+          ...(typeof nextActive === 'boolean' ? { active: nextActive } : {}),
           modified_at: new Date(),
         },
       });
@@ -350,20 +368,7 @@ export class AdminGeographyService {
 
   async deleteCountry(countryId: number, actorId: string) {
     await this.ensureCountryExists(countryId);
-
-    const activeUnions = await this.prisma.unions.count({
-      where: {
-        country_id: countryId,
-        active: true,
-      },
-    });
-
-    if (activeUnions > 0) {
-      throw new AppConflictException(
-        ErrorCode.ADMIN_COUNTRY_HAS_ACTIVE_UNIONS,
-        { id: countryId },
-      );
-    }
+    await this.assertCanDeactivateCountry(countryId);
 
     const country = await this.prisma.countries.update({
       where: { country_id: countryId },
@@ -462,8 +467,22 @@ export class AdminGeographyService {
     return result;
   }
 
-  async updateUnion(unionId: number, dto: UpdateUnionDto, actorId: string) {
+  async updateUnion(
+    unionId: number,
+    dto: UpdateUnionDto,
+    actorId: string,
+    canChangeStatus = false,
+  ) {
     const existing = await this.ensureUnionExists(unionId);
+    const statusChange = resolveCatalogStatusChange(
+      existing.active,
+      dto.active,
+      canChangeStatus,
+    );
+    if (statusChange === 'deactivate') {
+      await this.assertCanDeactivateUnion(unionId);
+    }
+    const nextActive = statusChange === 'none' ? undefined : dto.active;
 
     if (dto.country_id) {
       await this.ensureCountryExists(dto.country_id);
@@ -491,8 +510,8 @@ export class AdminGeographyService {
         ...(dto.division_id
           ? [Prisma.sql`division_id = ${dto.division_id}`]
           : []),
-        ...(typeof dto.active === 'boolean'
-          ? [Prisma.sql`active = ${dto.active}`]
+        ...(typeof nextActive === 'boolean'
+          ? [Prisma.sql`active = ${nextActive}`]
           : []),
         Prisma.sql`modified_at = NOW()`,
       ];
@@ -545,20 +564,7 @@ export class AdminGeographyService {
 
   async deleteUnion(unionId: number, actorId: string) {
     const existing = await this.ensureUnionExists(unionId);
-
-    const activeLocalFields = await this.prisma.local_fields.count({
-      where: {
-        union_id: unionId,
-        active: true,
-      },
-    });
-
-    if (activeLocalFields > 0) {
-      throw new AppConflictException(
-        ErrorCode.ADMIN_UNION_HAS_ACTIVE_LOCAL_FIELDS,
-        { id: unionId },
-      );
-    }
+    await this.assertCanDeactivateUnion(unionId);
 
     const union = await this.prisma.unions.update({
       where: { union_id: unionId },
@@ -587,12 +593,32 @@ export class AdminGeographyService {
 
   async listLocalFields(unionId?: number) {
     // Geography catalog: local fields per union are in the tens to low hundreds.
-    return this.prisma.local_fields.findMany({
+    const rows = await this.prisma.local_fields.findMany({
       where: unionId ? { union_id: unionId } : undefined,
       orderBy: { name: 'asc' },
       take: 1000,
       include: { translations: true },
     });
+    const ids = rows.map((row) => row.local_field_id);
+    const [districts, clubs] = await Promise.all([
+      this.prisma.districts.groupBy({
+        by: ['local_field_id'],
+        where: { active: true, local_field_id: { in: ids } },
+        _count: { _all: true },
+      }),
+      this.prisma.clubs.groupBy({
+        by: ['local_field_id'],
+        where: { active: true, local_field_id: { in: ids } },
+        _count: { _all: true },
+      }),
+    ]);
+    const districtCounts = this.toCountMap(districts, 'local_field_id');
+    const clubCounts = this.toCountMap(clubs, 'local_field_id');
+    return rows.map((row) => ({
+      ...row,
+      active_districts_count: districtCounts.get(row.local_field_id) ?? 0,
+      active_clubs_count: clubCounts.get(row.local_field_id) ?? 0,
+    }));
   }
 
   async createLocalField(dto: CreateLocalFieldDto, actorId: string) {
@@ -644,6 +670,7 @@ export class AdminGeographyService {
     localFieldId: number,
     dto: UpdateLocalFieldDto,
     actorId: string,
+    canChangeStatus = false,
   ) {
     if (dto.union_id) {
       await this.ensureUnionExists(dto.union_id);
@@ -666,7 +693,22 @@ export class AdminGeographyService {
       const timezone = timezoneWasProvided
         ? (dto.timezone ?? null)
         : existing.timezone;
-      const active = dto.active ?? existing.active;
+      const statusChange = resolveCatalogStatusChange(
+        existing.active,
+        dto.active,
+        canChangeStatus,
+      );
+      if (statusChange === 'deactivate') {
+        await this.assertCanDeactivateLocalField(localFieldId);
+      }
+      if (statusChange === 'activate') {
+        await this.assertUnionActive(
+          localFieldId,
+          dto.union_id ?? existing.union_id,
+        );
+      }
+      const nextActive = statusChange === 'none' ? undefined : dto.active;
+      const active = nextActive ?? existing.active;
       const validTimezone = this.requireLocalFieldTimezone(timezone, active);
       const updated = await tx.local_fields.update({
         where: { local_field_id: localFieldId },
@@ -674,7 +716,7 @@ export class AdminGeographyService {
           ...(name ? { name } : {}),
           ...(abbreviation ? { abbreviation } : {}),
           ...(dto.union_id ? { union_id: dto.union_id } : {}),
-          ...(typeof dto.active === 'boolean' ? { active: dto.active } : {}),
+          ...(typeof nextActive === 'boolean' ? { active: nextActive } : {}),
           ...(timezoneWasProvided ? { timezone: validTimezone } : {}),
           modified_at: new Date(),
         },
@@ -714,20 +756,7 @@ export class AdminGeographyService {
 
   async deleteLocalField(localFieldId: number, actorId: string) {
     const existing = await this.ensureLocalFieldExists(localFieldId);
-
-    const activeDistricts = await this.prisma.districts.count({
-      where: {
-        local_field_id: localFieldId,
-        active: true,
-      },
-    });
-
-    if (activeDistricts > 0) {
-      throw new AppConflictException(
-        ErrorCode.ADMIN_LOCAL_FIELD_HAS_ACTIVE_DISTRICTS,
-        { id: localFieldId },
-      );
-    }
+    await this.assertCanDeactivateLocalField(localFieldId);
 
     const localField = await this.prisma.local_fields.update({
       where: { local_field_id: localFieldId },
@@ -751,12 +780,32 @@ export class AdminGeographyService {
 
   async listDistricts(localFieldId?: number) {
     // Geography catalog: districts per local field are in the tens.
-    return this.prisma.districts.findMany({
+    const rows = await this.prisma.districts.findMany({
       where: localFieldId ? { local_field_id: localFieldId } : undefined,
       orderBy: { name: 'asc' },
       take: 2000,
       include: { translations: true },
     });
+    const ids = rows.map((row) => row.districlub_type_id);
+    const [churches, clubs] = await Promise.all([
+      this.prisma.churches.groupBy({
+        by: ['districlub_type_id'],
+        where: { active: true, districlub_type_id: { in: ids } },
+        _count: { _all: true },
+      }),
+      this.prisma.clubs.groupBy({
+        by: ['districlub_type_id'],
+        where: { active: true, districlub_type_id: { in: ids } },
+        _count: { _all: true },
+      }),
+    ]);
+    const churchCounts = this.toCountMap(churches, 'districlub_type_id');
+    const clubCounts = this.toCountMap(clubs, 'districlub_type_id');
+    return rows.map((row) => ({
+      ...row,
+      active_churches_count: churchCounts.get(row.districlub_type_id) ?? 0,
+      active_clubs_count: clubCounts.get(row.districlub_type_id) ?? 0,
+    }));
   }
 
   async createDistrict(dto: CreateDistrictDto, actorId: string) {
@@ -813,8 +862,24 @@ export class AdminGeographyService {
     districtId: number,
     dto: UpdateDistrictDto,
     actorId: string,
+    canChangeStatus = false,
   ) {
     const current = await this.ensureDistrictExists(districtId);
+    const statusChange = resolveCatalogStatusChange(
+      current.active,
+      dto.active,
+      canChangeStatus,
+    );
+    if (statusChange === 'deactivate') {
+      await this.assertCanDeactivateDistrict(districtId);
+    }
+    if (statusChange === 'activate') {
+      await this.assertLocalFieldActive(
+        districtId,
+        dto.local_field_id ?? current.local_field_id,
+      );
+    }
+    const nextActive = statusChange === 'none' ? undefined : dto.active;
 
     if (dto.local_field_id) {
       await this.ensureLocalFieldExists(dto.local_field_id);
@@ -846,7 +911,7 @@ export class AdminGeographyService {
         data: {
           ...(name ? { name } : {}),
           ...(dto.local_field_id ? { local_field_id: dto.local_field_id } : {}),
-          ...(typeof dto.active === 'boolean' ? { active: dto.active } : {}),
+          ...(typeof nextActive === 'boolean' ? { active: nextActive } : {}),
           modified_at: new Date(),
         },
       });
@@ -878,20 +943,7 @@ export class AdminGeographyService {
 
   async deleteDistrict(districtId: number, actorId: string) {
     const existing = await this.ensureDistrictExists(districtId);
-
-    const activeChurches = await this.prisma.churches.count({
-      where: {
-        districlub_type_id: districtId,
-        active: true,
-      },
-    });
-
-    if (activeChurches > 0) {
-      throw new AppConflictException(
-        ErrorCode.ADMIN_DISTRICT_HAS_ACTIVE_CHURCHES,
-        { id: districtId },
-      );
-    }
+    await this.assertCanDeactivateDistrict(districtId);
 
     const district = await this.prisma.districts.update({
       where: { districlub_type_id: districtId },
@@ -915,12 +967,22 @@ export class AdminGeographyService {
 
   async listChurches(districtId?: number) {
     // Geography catalog: churches per district are in the tens to low hundreds.
-    return this.prisma.churches.findMany({
+    const rows = await this.prisma.churches.findMany({
       where: districtId ? { districlub_type_id: districtId } : undefined,
       orderBy: { name: 'asc' },
       take: 5000,
       include: { translations: true },
     });
+    const clubs = await this.prisma.clubs.groupBy({
+      by: ['church_id'],
+      where: { active: true, church_id: { in: rows.map((r) => r.church_id) } },
+      _count: { _all: true },
+    });
+    const clubCounts = this.toCountMap(clubs, 'church_id');
+    return rows.map((row) => ({
+      ...row,
+      active_clubs_count: clubCounts.get(row.church_id) ?? 0,
+    }));
   }
 
   async createChurch(dto: CreateChurchDto, actorId: string) {
@@ -973,8 +1035,28 @@ export class AdminGeographyService {
     return result;
   }
 
-  async updateChurch(churchId: number, dto: UpdateChurchDto, actorId: string) {
+  async updateChurch(
+    churchId: number,
+    dto: UpdateChurchDto,
+    actorId: string,
+    canChangeStatus = false,
+  ) {
     const current = await this.ensureChurchExists(churchId);
+    const statusChange = resolveCatalogStatusChange(
+      current.active,
+      dto.active,
+      canChangeStatus,
+    );
+    if (statusChange === 'deactivate') {
+      await this.assertCanDeactivateChurch(churchId);
+    }
+    if (statusChange === 'activate') {
+      await this.assertDistrictActive(
+        churchId,
+        dto.district_id ?? current.districlub_type_id,
+      );
+    }
+    const nextActive = statusChange === 'none' ? undefined : dto.active;
 
     if (dto.district_id) {
       await this.ensureDistrictExists(dto.district_id);
@@ -1006,7 +1088,7 @@ export class AdminGeographyService {
         data: {
           ...(name ? { name } : {}),
           ...(dto.district_id ? { districlub_type_id: dto.district_id } : {}),
-          ...(typeof dto.active === 'boolean' ? { active: dto.active } : {}),
+          ...(typeof nextActive === 'boolean' ? { active: nextActive } : {}),
           modified_at: new Date(),
         },
       });
@@ -1040,6 +1122,7 @@ export class AdminGeographyService {
 
   async deleteChurch(churchId: number, actorId: string) {
     const existing = await this.ensureChurchExists(churchId);
+    await this.assertCanDeactivateChurch(churchId);
 
     const church = await this.prisma.churches.update({
       where: { church_id: churchId },
@@ -1060,6 +1143,122 @@ export class AdminGeographyService {
   }
 
   // ─── PRIVATE GUARDS ────────────────────────────────────────────────────────
+
+  // Shared by DELETE and by PATCH with active:false so both enforce the same rule.
+
+  private async assertCanDeactivateDivision(divisionId: number): Promise<void> {
+    const count = await this.countActiveUnionsForDivision(divisionId);
+    if (count > 0) {
+      throw catalogInUseConflict(
+        ErrorCode.ADMIN_DIVISION_HAS_ACTIVE_UNIONS,
+        divisionId,
+        count,
+      );
+    }
+  }
+
+  private async assertCanDeactivateCountry(countryId: number): Promise<void> {
+    const count = await this.prisma.unions.count({
+      where: { country_id: countryId, active: true },
+    });
+    if (count > 0) {
+      throw catalogInUseConflict(
+        ErrorCode.ADMIN_COUNTRY_HAS_ACTIVE_UNIONS,
+        countryId,
+        count,
+      );
+    }
+  }
+
+  private async assertCanDeactivateUnion(unionId: number): Promise<void> {
+    const count = await this.prisma.local_fields.count({
+      where: { union_id: unionId, active: true },
+    });
+    if (count > 0) {
+      throw catalogInUseConflict(
+        ErrorCode.ADMIN_UNION_HAS_ACTIVE_LOCAL_FIELDS,
+        unionId,
+        count,
+      );
+    }
+  }
+
+  private async assertCanDeactivateLocalField(
+    localFieldId: number,
+  ): Promise<void> {
+    const count = await this.prisma.districts.count({
+      where: { local_field_id: localFieldId, active: true },
+    });
+    if (count > 0) {
+      throw catalogInUseConflict(
+        ErrorCode.ADMIN_LOCAL_FIELD_HAS_ACTIVE_DISTRICTS,
+        localFieldId,
+        count,
+      );
+    }
+  }
+
+  private async assertCanDeactivateDistrict(districtId: number): Promise<void> {
+    const count = await this.prisma.churches.count({
+      where: { districlub_type_id: districtId, active: true },
+    });
+    if (count > 0) {
+      throw catalogInUseConflict(
+        ErrorCode.ADMIN_DISTRICT_HAS_ACTIVE_CHURCHES,
+        districtId,
+        count,
+      );
+    }
+  }
+
+  private async assertCanDeactivateChurch(churchId: number): Promise<void> {
+    const count = await this.prisma.clubs.count({
+      where: { church_id: churchId, active: true },
+    });
+    if (count > 0) {
+      throw catalogInUseConflict(
+        ErrorCode.ADMIN_CHURCH_HAS_ACTIVE_CLUBS,
+        churchId,
+        count,
+      );
+    }
+  }
+
+  // Reactivating a row under an inactive parent would leave it unreachable.
+
+  private async assertUnionActive(
+    localFieldId: number,
+    unionId: number,
+  ): Promise<void> {
+    const union = await this.ensureUnionExists(unionId);
+    if (!union.active) {
+      throw catalogParentInactiveConflict(localFieldId, 'unions', unionId);
+    }
+  }
+
+  private async assertLocalFieldActive(
+    districtId: number,
+    localFieldId: number,
+  ): Promise<void> {
+    const localField = await this.ensureLocalFieldExists(localFieldId);
+    if (!localField.active) {
+      throw catalogParentInactiveConflict(
+        districtId,
+        'local_fields',
+        localFieldId,
+      );
+    }
+  }
+
+  private async assertDistrictActive(
+    churchId: number,
+    districtId: number,
+  ): Promise<void> {
+    const district = await this.ensureDistrictExists(districtId);
+    if (!district.active) {
+      throw catalogParentInactiveConflict(churchId, 'districts', districtId);
+    }
+  }
 
   private requireSingleRow<T>(rows: T[], code: ErrorCode): T {
     const row = rows[0];
@@ -1104,7 +1303,9 @@ export class AdminGeographyService {
   private async queryUnions(
     filters: ListUnionFilters = {},
   ): Promise<UnionRow[]> {
-    const conditions = [Prisma.sql`u.active = TRUE`];
+    // Admin listing: inactive unions stay visible so they can be reactivated.
+    // The public catalog reads through CatalogsService, not through here.
+    const conditions: Prisma.Sql[] = [];
 
     if (filters.countryId) {
       conditions.push(Prisma.sql`u.country_id = ${filters.countryId}`);
@@ -1123,6 +1324,12 @@ export class AdminGeographyService {
         u.division_id,
         u.created_at,
         u.modified_at,
+        (
+          SELECT COUNT(*)::int
+          FROM local_fields lf
+          WHERE lf.union_id = u.union_id
+            AND lf.active = TRUE
+        ) AS active_local_fields_count,
         COALESCE(
           jsonb_agg(
             jsonb_build_object(
@@ -1139,11 +1346,18 @@ export class AdminGeographyService {
         ) AS translations
       FROM unions u
       LEFT JOIN unions_translations ut ON ut.union_id = u.union_id
-      WHERE ${Prisma.join(conditions, ' AND ')}
+      ${conditions.length > 0 ? Prisma.sql`WHERE ${Prisma.join(conditions, ' AND ')}` : Prisma.empty}
       GROUP BY u.union_id
       ORDER BY u.name ASC
       LIMIT 500
     `);
+  }
+
+  private toCountMap<K extends string>(
+    groups: Array<Record<K, number> & { _count: { _all: number } }>,
+    key: K,
+  ): Map<number, number> {
+    return new Map(groups.map((group) => [group[key], group._count._all]));
   }
 
   private async countActiveUnionsForDivision(

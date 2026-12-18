@@ -101,6 +101,7 @@ import {
   UploadHonorAssetQueryDto,
 } from './dto/phase-e-catalogs.dto';
 import { GlobalRole } from '../common/authorization/roles';
+import { canChangeCatalogStatus } from './catalog-status.policy';
 
 @ApiTags('Admin - Phase E Catalogs (i18n)')
 @ApiBearerAuth()
@@ -160,6 +161,7 @@ export class AdminPhaseECatalogsController {
       id,
       dto,
       this.getActorId(req),
+      canChangeCatalogStatus(req, { deletePermission: 'catalogs:delete' }),
     );
     return { status: 'success', data };
   }
@@ -383,6 +385,7 @@ export class AdminPhaseECatalogsController {
       id,
       dto,
       this.getActorId(req),
+      canChangeCatalogStatus(req, { deletePermission: 'catalogs:delete' }),
     );
     return { status: 'success', data };
   }
@@ -454,6 +457,7 @@ export class AdminPhaseECatalogsController {
       id,
       dto,
       this.getActorId(req),
+      canChangeCatalogStatus(req, { deletePermission: 'catalogs:delete' }),
     );
     return { status: 'success', data };
   }
@@ -517,6 +521,7 @@ export class AdminPhaseECatalogsController {
       id,
       dto,
       this.getActorId(req),
+      canChangeCatalogStatus(req, { deletePermission: 'catalogs:delete' }),
     );
     return { status: 'success', data };
   }
@@ -580,6 +585,7 @@ export class AdminPhaseECatalogsController {
       id,
       dto,
       this.getActorId(req),
+      canChangeCatalogStatus(req, { deletePermission: 'catalogs:delete' }),
     );
     return { status: 'success', data };
   }
@@ -682,6 +688,7 @@ export class AdminPhaseECatalogsController {
       id,
       dto,
       this.getActorId(req),
+      canChangeCatalogStatus(req, { deletePermission: 'honors:delete' }),
     );
     return { status: 'success', data };
   }
@@ -743,6 +750,7 @@ export class AdminPhaseECatalogsController {
       id,
       dto,
       this.getActorId(req),
+      canChangeCatalogStatus(req, { deletePermission: 'honors:delete' }),
     );
     return { status: 'success', data };
   }

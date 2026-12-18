@@ -4,6 +4,10 @@ import {
   AppNotFoundException,
 } from '../common/errors/app.exception';
 import { ErrorCode } from '../common/errors/error-codes';
+import {
+  catalogInUseConflict,
+  resolveCatalogStatusChange,
+} from './catalog-status.policy';
 import { PrismaService } from '../prisma/prisma.service';
 import {
   CatalogCacheService,
@@ -104,8 +108,18 @@ export class AdminCamporeeEventTypesService {
     eventTypeId: number,
     dto: UpdateCamporeeEventTypeDto,
     actorId: string,
+    canChangeStatus = false,
   ) {
-    await this.ensureExists(eventTypeId);
+    const currentRecord = await this.ensureExists(eventTypeId);
+    const statusChange = resolveCatalogStatusChange(
+      currentRecord.active,
+      dto.active,
+      canChangeStatus,
+    );
+    if (statusChange === 'deactivate') {
+      await this.assertCanDeactivateCamporeeEventType(eventTypeId);
+    }
+    const nextActive = statusChange === 'none' ? undefined : dto.active;
 
     const name = dto.name ? this.normalizeName(dto.name) : undefined;
     const code = dto.code ? dto.code.trim().toLowerCase() : undefined;
@@ -128,7 +142,7 @@ export class AdminCamporeeEventTypesService {
           ...(typeof dto.display_order === 'number'
             ? { display_order: dto.display_order }
             : {}),
-          ...(typeof dto.active === 'boolean' ? { active: dto.active } : {}),
+          ...(typeof nextActive === 'boolean' ? { active: nextActive } : {}),
           modified_at: new Date(),
         },
       });
@@ -155,16 +169,7 @@ export class AdminCamporeeEventTypesService {
   async deleteCamporeeEventType(eventTypeId: number, actorId: string) {
     await this.ensureExists(eventTypeId);
 
-    const inUseCount = await this.prisma.camporee_events.count({
-      where: { event_type_id: eventTypeId, active: true },
-    });
-
-    if (inUseCount > 0) {
-      throw new AppConflictException(
-        ErrorCode.ADMIN_CAMPOREE_EVENT_TYPE_NOT_FOUND,
-        { id: eventTypeId },
-      );
-    }
+    await this.assertCanDeactivateCamporeeEventType(eventTypeId);
 
     const eventType = await this.prisma.camporee_event_types.update({
       where: { event_type_id: eventTypeId },
@@ -178,6 +183,21 @@ export class AdminCamporeeEventTypesService {
     await this.catalogCache.invalidate(CATALOG_CACHE_KEYS.CAMPOREE_EVENT_TYPES);
 
     return eventType;
+  }
+
+  private async assertCanDeactivateCamporeeEventType(
+    eventTypeId: number,
+  ): Promise<void> {
+    const count = await this.prisma.camporee_events.count({
+      where: { event_type_id: eventTypeId, active: true },
+    });
+    if (count > 0) {
+      throw catalogInUseConflict(
+        ErrorCode.ADMIN_CAMPOREE_EVENT_TYPE_IN_USE,
+        eventTypeId,
+        count,
+      );
+    }
   }
 
   private async ensureExists(eventTypeId: number) {

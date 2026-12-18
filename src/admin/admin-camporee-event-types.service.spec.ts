@@ -5,6 +5,7 @@ import {
   CatalogCacheService,
   CATALOG_CACHE_KEYS,
 } from '../catalogs/catalog-cache.service';
+import { ErrorCode } from '../common/errors/error-codes';
 import { TranslationService } from '../common/services/translation.service';
 import {
   AppConflictException,
@@ -251,6 +252,48 @@ describe('AdminCamporeeEventTypesService', () => {
       expect(cache.invalidate).toHaveBeenCalledWith(
         CATALOG_CACHE_KEYS.CAMPOREE_EVENT_TYPES,
       );
+    });
+  });
+
+  // ── status change through PATCH ──────────────────────────────────────────
+
+  describe('status change through PATCH', () => {
+    it('forbids changing active without the delete permission', async () => {
+      prisma.camporee_event_types.findUnique.mockResolvedValue(baseEventType);
+
+      await expect(
+        service.updateCamporeeEventType(1, { active: false }, ACTOR_ID),
+      ).rejects.toMatchObject({
+        code: ErrorCode.ADMIN_CATALOG_STATUS_FORBIDDEN,
+      });
+      expect(prisma.camporee_event_types.update).not.toHaveBeenCalled();
+    });
+
+    it('reports an event type in use as IN_USE with the count, on PATCH and DELETE', async () => {
+      prisma.camporee_event_types.findUnique.mockResolvedValue(baseEventType);
+      prisma.camporee_events.count.mockResolvedValue(3);
+
+      const viaPatch = await service
+        .updateCamporeeEventType(1, { active: false }, ACTOR_ID, true)
+        .catch((e) => e);
+      const viaDelete = await service
+        .deleteCamporeeEventType(1, ACTOR_ID)
+        .catch((e) => e);
+
+      for (const error of [viaPatch, viaDelete]) {
+        expect(error.code).toBe(ErrorCode.ADMIN_CAMPOREE_EVENT_TYPE_IN_USE);
+        expect(error.getResponse().data).toEqual({ id: 1, count: 3 });
+      }
+    });
+
+    it('still reports NOT_FOUND for a missing event type', async () => {
+      prisma.camporee_event_types.findUnique.mockResolvedValue(null);
+
+      await expect(
+        service.updateCamporeeEventType(9, { active: false }, ACTOR_ID, true),
+      ).rejects.toMatchObject({
+        code: ErrorCode.ADMIN_CAMPOREE_EVENT_TYPE_NOT_FOUND,
+      });
     });
   });
 });

@@ -6909,6 +6909,34 @@
         ]
       }
     },
+    "/api/v1/admin/catalogs/summary": {
+      "get": {
+        "description": "One entry per catalog slug managed by the panel. certifications counts certification definitions (certifications.active).",
+        "operationId": "AdminReferenceController_getCatalogsSummary_v1",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CatalogsSummaryDto"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Active and inactive row counts for every admin catalog",
+        "tags": [
+          "admin-reference"
+        ]
+      }
+    },
     "/api/v1/admin/coordination/local-fields/{localFieldId}/zones": {
       "get": {
         "operationId": "AdminCoordinationController_listZones_v1",
@@ -60300,6 +60328,45 @@
         "required": [
           "status",
           "data"
+        ]
+      },
+      "CatalogSummaryItemDto": {
+        "type": "object",
+        "properties": {
+          "catalog": {
+            "type": "string",
+            "example": "allergies",
+            "description": "Panel slug of the catalog"
+          },
+          "active": {
+            "type": "number",
+            "example": 42,
+            "description": "Rows with active = true"
+          },
+          "inactive": {
+            "type": "number",
+            "example": 3,
+            "description": "Rows with active = false"
+          }
+        },
+        "required": [
+          "catalog",
+          "active",
+          "inactive"
+        ]
+      },
+      "CatalogsSummaryDto": {
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CatalogSummaryItemDto"
+            }
+          }
+        },
+        "required": [
+          "items"
         ]
       }
     }
