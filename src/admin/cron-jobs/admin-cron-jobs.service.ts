@@ -1,5 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ModuleRef } from '@nestjs/core';
+import { SchedulerRegistry } from '@nestjs/schedule';
 import { AuditLogsService } from '../../audit-logs/audit-logs.service';
 import { AppNotFoundException } from '../../common/errors/app.exception';
 import { ErrorCode } from '../../common/errors/error-codes';
@@ -14,6 +15,7 @@ import {
   CRON_JOB_DEFINITIONS,
   describeCronJob,
   findCronJob,
+  readCronOptions,
   type CronJobDefinition,
   type CronJobListItem,
 } from './cron-job.registry';
@@ -41,6 +43,8 @@ export interface CronJobRunResult {
   enqueued: boolean;
 }
 
+type CronJob = ReturnType<SchedulerRegistry['getCronJob']>;
+
 type CronHandler = () => Promise<unknown>;
 
 @Injectable()
@@ -51,13 +55,58 @@ export class AdminCronJobsService {
     private readonly moduleRef: ModuleRef,
     private readonly runLock: CronRunLock,
     private readonly auditLogs: AuditLogsService,
+    private readonly schedulerRegistry: SchedulerRegistry,
   ) {}
 
   list(): CronJobListItem[] {
     return CRON_JOB_DEFINITIONS.map((def) => ({
       ...describeCronJob(def),
       runnable: this.resolveProvider(def) !== null,
+      next_run_at: this.resolveNextRun(def),
     }));
+  }
+
+  /**
+   * Next tick from the LIVE scheduler. Unnamed `@Cron`s are registered under
+   * random UUIDs, so the live CronJob is matched by its raw cronTime source
+   * and time zone. Never throws: any failure means "unknown" (null).
+   */
+  private resolveNextRun(def: CronJobDefinition): string | null {
+    try {
+      const options = readCronOptions(def);
+      if (!options) return null;
+
+      let live: CronJob | undefined;
+      if (options.name) {
+        try {
+          live = this.schedulerRegistry.getCronJob(options.name);
+        } catch {
+          live = undefined;
+        }
+      }
+      if (!live) {
+        const wantedSource = String(options.cronTime);
+        const wantedZone = options.timeZone ?? null;
+        for (const candidate of this.schedulerRegistry.getCronJobs().values()) {
+          const cronTime = candidate.cronTime as unknown as {
+            source: unknown;
+            timeZone?: string | null;
+          };
+          if (
+            String(cronTime.source) === wantedSource &&
+            (cronTime.timeZone ?? null) === wantedZone
+          ) {
+            live = candidate;
+            break;
+          }
+        }
+      }
+      if (!live) return null;
+
+      return live.nextDate().toJSDate().toISOString();
+    } catch {
+      return null;
+    }
   }
 
   /**

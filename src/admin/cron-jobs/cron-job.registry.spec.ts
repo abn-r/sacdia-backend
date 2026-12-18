@@ -116,6 +116,7 @@ describe('cron job registry', () => {
         time_zone: 'UTC',
         runnable: true,
         description: def.description,
+        next_run_at: null,
       });
     });
 
@@ -135,6 +136,7 @@ describe('cron job registry', () => {
         time_zone: 'UTC',
         runnable: true,
         description: def.description,
+        next_run_at: null,
       });
       expect(def.queueBacked).toBe(true);
     });

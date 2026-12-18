@@ -1,5 +1,6 @@
 import { CACHE_MANAGER } from '@nestjs/cache-manager';
 import { getQueueToken } from '@nestjs/bullmq';
+import { SchedulerRegistry } from '@nestjs/schedule';
 import { Test, type TestingModule } from '@nestjs/testing';
 import { ErrorCode } from '../../common/errors/error-codes';
 import { CronRunLock } from '../../common/services/cron-run-lock.service';
@@ -38,6 +39,10 @@ describe('AdminCronJobsService', () => {
   const monthlyReports = { runAutoGeneration: jest.fn() };
   const queue = { add: jest.fn() };
   const auditLogs = { recordEvent: jest.fn() };
+  const scheduler = {
+    getCronJob: jest.fn(),
+    getCronJobs: jest.fn(),
+  };
 
   let testingModule: TestingModule;
   let service: AdminCronJobsService;
@@ -54,6 +59,10 @@ describe('AdminCronJobsService', () => {
     membershipRequests.expireStaleRequests.mockResolvedValue(3);
     auditLogs.recordEvent.mockResolvedValue(undefined);
     queue.add.mockResolvedValue({});
+    scheduler.getCronJob.mockImplementation(() => {
+      throw new Error('not found');
+    });
+    scheduler.getCronJobs.mockReturnValue(new Map());
 
     testingModule = await Test.createTestingModule({
       providers: [
@@ -66,6 +75,7 @@ describe('AdminCronJobsService', () => {
         { provide: CACHE_MANAGER, useValue: cache },
         { provide: PrismaService, useValue: prisma },
         { provide: AuditLogsService, useValue: auditLogs },
+        { provide: SchedulerRegistry, useValue: scheduler },
         { provide: MembershipRequestsService, useValue: membershipRequests },
         { provide: MonthlyReportsService, useValue: monthlyReports },
         { provide: getQueueToken(BACKGROUND_JOBS_QUEUE), useValue: queue },
@@ -86,6 +96,7 @@ describe('AdminCronJobsService', () => {
         time_zone: 'UTC',
         runnable: true,
         description: expect.any(String),
+        next_run_at: null,
       });
     });
 
@@ -105,6 +116,60 @@ describe('AdminCronJobsService', () => {
       expect(
         jobs.find((j) => j.job_name === 'ecclesiastical-year-cut'),
       ).toMatchObject({ runnable: false });
+    });
+  });
+
+  describe('list: next_run_at (live scheduler)', () => {
+    const next = new Date('2026-12-18T03:03:00.000Z');
+    const live = (source: string, timeZone?: string | null) => ({
+      cronTime: { source, timeZone },
+      nextDate: () => ({ toJSDate: () => next }),
+    });
+    const expiry = () => service.list().find((j) => j.job_name === EXPIRY_JOB)!;
+
+    it('matches the live job by raw cronTime source and time zone', () => {
+      scheduler.getCronJobs.mockReturnValue(
+        new Map([
+          ['uuid-other', live('1 * * * *', 'UTC')],
+          ['uuid-1', live('3 * * * *', 'UTC')],
+        ]),
+      );
+
+      expect(expiry().next_run_at).toBe('2026-12-18T03:03:00.000Z');
+    });
+
+    it('does not match a job with the same expression but another time zone', () => {
+      scheduler.getCronJobs.mockReturnValue(
+        new Map([['uuid-1', live('3 * * * *', 'America/Mexico_City')]]),
+      );
+
+      expect(expiry().next_run_at).toBeNull();
+    });
+
+    it('prefers the registry lookup by name when the @Cron has one', () => {
+      scheduler.getCronJob.mockImplementation((name: string) => {
+        if (name === 'fcm-tokens-stale-cleanup') return live('x', null);
+        throw new Error('not found');
+      });
+
+      const job = service
+        .list()
+        .find((j) => j.job_name === 'fcm-tokens-stale-cleanup')!;
+
+      expect(job.next_run_at).toBe('2026-12-18T03:03:00.000Z');
+      expect(scheduler.getCronJob).toHaveBeenCalledWith(
+        'fcm-tokens-stale-cleanup',
+      );
+    });
+
+    it('is null when the job is not scheduled, and never throws', () => {
+      expect(expiry().next_run_at).toBeNull();
+
+      scheduler.getCronJobs.mockImplementation(() => {
+        throw new Error('boom');
+      });
+      expect(() => service.list()).not.toThrow();
+      expect(expiry().next_run_at).toBeNull();
     });
   });
 

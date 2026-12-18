@@ -31,24 +31,27 @@ import { GlobalRole } from '../../common/authorization/roles';
 /**
  * Scheduled jobs on demand ("Ejecutar ahora").
  *
- * Super-admin only. No `@ActingScope` anywhere: a guardian acting for a
+ * The catalog (GET) is readable by admin and assistant-admin; running a job
+ * is super-admin only. Roles are declared per method so the POST can never be
+ * widened by a class-level change. No `@ActingScope` anywhere: a guardian acting for a
  * dependent, a supervised teen and a linked device are denied by default
  * (admin routes are "never-scope").
  */
 @ApiTags('admin')
 @ApiBearerAuth()
 @UseGuards(JwtAuthGuard, GlobalRolesGuard)
-@GlobalRoles(GlobalRole.SUPER_ADMIN)
 @SkipPermissions()
 @Controller('admin/cron-jobs')
 export class AdminCronJobsController {
   constructor(private readonly cronJobsService: AdminCronJobsService) {}
 
   @Get()
+  @GlobalRoles(GlobalRole.ADMIN, GlobalRole.SUPER_ADMIN)
   @ApiOperation({
-    summary: 'List the scheduled jobs that can be run on demand (super-admin)',
+    summary:
+      'List the scheduled jobs that can be run on demand (admin, super-admin)',
     description:
-      'Allowlist of every @Cron job with its cron expression (5 fields) and time zone. `runnable` is false when the owning provider is not running in this app.',
+      'Allowlist of every @Cron job with its cron expression (5 fields), time zone and `next_run_at` (ISO 8601 UTC from the live scheduler; null when unknown). `runnable` is false when the owning provider is not running in this app.',
   })
   @ApiOkResponse({
     description: 'Allowlisted jobs',
@@ -69,6 +72,7 @@ export class AdminCronJobsController {
                   'time_zone',
                   'runnable',
                   'description',
+                  'next_run_at',
                 ],
                 properties: {
                   job_name: { type: 'string' },
@@ -84,6 +88,13 @@ export class AdminCronJobsController {
                   },
                   runnable: { type: 'boolean' },
                   description: { type: 'string' },
+                  next_run_at: {
+                    type: 'string',
+                    format: 'date-time',
+                    nullable: true,
+                    description:
+                      'Next scheduled tick (ISO 8601 UTC); null when the job is not scheduled in this app',
+                  },
                 },
               },
             },
@@ -92,12 +103,16 @@ export class AdminCronJobsController {
       },
     },
   })
-  @ApiResponse({ status: 403, description: 'Caller is not a super-admin' })
+  @ApiResponse({
+    status: 403,
+    description: 'Caller is not an admin or super-admin',
+  })
   list(): { status: 'success'; data: { jobs: CronJobListItem[] } } {
     return { status: 'success', data: { jobs: this.cronJobsService.list() } };
   }
 
   @Post(':jobName/run')
+  @GlobalRoles(GlobalRole.SUPER_ADMIN)
   @HttpCode(200)
   @Throttle(namedThrottle({ ttl: 60000, limit: 10 }))
   @ApiOperation({

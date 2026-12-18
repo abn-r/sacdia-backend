@@ -99,4 +99,19 @@ describe('CronRunsService.getSummary: how each recent run was triggered', () => 
 
     expect(result.stats).toBe(stats);
   });
+
+  it('asks for failures_7d and consecutive_failures as ints, ignoring skipped/running', async () => {
+    queryRaw.mockResolvedValue([]);
+
+    await service.getSummary();
+
+    const sql = (queryRaw.mock.calls[1][0] as string[]).join(' ');
+    expect(sql).toContain('AS failures_7d');
+    expect(sql).toContain('AS consecutive_failures');
+    expect(sql).toMatch(/\)::int AS failures_7d/);
+    expect(sql).toMatch(/\)::int AS consecutive_failures/);
+    // streak is anchored on the last completed row only
+    expect(sql).toContain("status = 'completed'");
+    expect(sql).not.toContain("'skipped'");
+  });
 });

@@ -6,6 +6,7 @@ import {
   AppForbiddenException,
 } from '../common/errors/app.exception';
 import { ErrorCode } from '../common/errors/error-codes';
+import { CronRunLogger } from '../common/services/cron-run-logger.service';
 import { CronRunLock } from '../common/services/cron-run-lock.service';
 import { DEFAULT_FCM_TOKEN_KIND, type FcmTokenKind } from './fcm-targets';
 
@@ -43,6 +44,7 @@ export class FcmTokensService {
   constructor(
     private prisma: PrismaService,
     private readonly runLock: CronRunLock,
+    private readonly cronLogger: CronRunLogger,
   ) {}
 
   /**
@@ -258,39 +260,43 @@ export class FcmTokensService {
    */
   @Cron('0 3 * * 0', { name: 'fcm-tokens-stale-cleanup' })
   async cleanupOldTokens(): Promise<void> {
-    // This job writes no cron_run_log row, so a skipped tick is only logged.
-    await this.runLock.runExclusive(
-      'fcm-tokens-stale-cleanup',
-      STALE_CLEANUP_RUN_LOCK_TTL_MS,
-      () => this.removeStaleTokens(),
-      { logsRuns: false },
-    );
+    try {
+      // A skipped tick (lock held) leaves the same `skipped` row as the other jobs.
+      await this.runLock.runExclusive(
+        'fcm-tokens-stale-cleanup',
+        STALE_CLEANUP_RUN_LOCK_TTL_MS,
+        () =>
+          this.cronLogger.track('fcm-tokens-stale-cleanup', () =>
+            this.removeStaleTokens(),
+          ),
+      );
+    } catch (error) {
+      // `track` already stored the failed row; the cron must not crash the process.
+      this.logger.error(
+        `FCM token cleanup failed: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
   }
 
-  private async removeStaleTokens(): Promise<void> {
+  private async removeStaleTokens(): Promise<{ itemsProcessed: number }> {
     this.logger.log(
       'FCM token cleanup cron triggered — removing tokens unused for 90+ days...',
     );
 
-    try {
-      const ninetyDaysAgo = new Date();
-      ninetyDaysAgo.setDate(ninetyDaysAgo.getDate() - 90);
+    const ninetyDaysAgo = new Date();
+    ninetyDaysAgo.setDate(ninetyDaysAgo.getDate() - 90);
 
-      const result = await this.prisma.user_fcm_tokens.deleteMany({
-        where: {
-          last_used: {
-            lt: ninetyDaysAgo,
-          },
+    const result = await this.prisma.user_fcm_tokens.deleteMany({
+      where: {
+        last_used: {
+          lt: ninetyDaysAgo,
         },
-      });
+      },
+    });
 
-      this.logger.log(
-        `FCM token cleanup complete — deleted ${result.count} stale token(s)`,
-      );
-    } catch (error) {
-      const errorMessage =
-        error instanceof Error ? error.message : String(error);
-      this.logger.error(`FCM token cleanup failed: ${errorMessage}`);
-    }
+    this.logger.log(
+      `FCM token cleanup complete — deleted ${result.count} stale token(s)`,
+    );
+    return { itemsProcessed: result.count };
   }
 }
