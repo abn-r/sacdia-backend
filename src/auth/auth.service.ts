@@ -12,7 +12,11 @@ import {
   BetterAuthService,
   type SessionRequestContext,
 } from '../better-auth/better-auth.service';
-import { isPresentedAccessJwtForUser } from './presented-access-jwt';
+import {
+  isPresentedAccessJwtForUser,
+  presentedAccessJwtSubject,
+} from './presented-access-jwt';
+import { AuthAuditService } from './auth-audit.service';
 import { RegisterDto } from './dto/register.dto';
 import { LoginDto, loginIdentifierOf } from './dto/login.dto';
 import { LoginFailureCounter } from './login-failure-counter';
@@ -87,6 +91,10 @@ import type { LinkedDeviceSessionInfo } from '../better-auth/better-auth.service
 import { adminPanelPageBase } from '../better-auth/better-auth.service';
 import { GlobalRole } from '../common/authorization/roles';
 
+/** Path the HTTP interceptor would store for POST /auth/login. */
+const LOGIN_AUDIT_PATH = '/api/v1/auth/login';
+const LOGOUT_AUDIT_PATH = '/api/v1/auth/logout';
+
 const LEGACY_SNAKE_CASE_REMOVED_AT = '2026-03-01';
 const LEGACY_SNAKE_CASE_REMOVED_CODE = 'LEGACY_SNAKE_CASE_REMOVED';
 
@@ -107,6 +115,8 @@ export type LogoutRequest = {
   accessToken?: string;
   refreshToken?: string;
   userAgent?: string;
+  /** Client IP, only for the LOGOUT audit event. */
+  ipAddress?: string;
 };
 
 type LogoutPath = 'session' | 'access_only' | 'none';
@@ -144,6 +154,7 @@ export class AuthService {
     private readonly assignmentEffectivity: ClubAssignmentEffectivityPolicy,
     private readonly temporalContexts: TemporalContextFactory,
     private readonly onboardingMode: OnboardingModeService,
+    private readonly authAudit: AuthAuditService,
     // REQUIRED (no @Optional): an unbound token must fail at boot, not turn
     // every guardian security notice into a silent no-op (FP3-23).
     @Inject(SUPERVISED_LOGIN_EVENTS)
@@ -431,6 +442,14 @@ export class AuthService {
       );
       if (error instanceof AppUnauthorizedException) {
         await this.recordLoginFailureBestEffort(identifier, ip);
+        // Attributed audit row. Not awaited (the answer must not wait for it)
+        // and it never rejects; the 401 below is identical for every cause.
+        void this.authAudit.recordLoginFailed({
+          identifier,
+          context,
+          path: LOGIN_AUDIT_PATH,
+          statusCode: HttpStatus.UNAUTHORIZED,
+        });
       }
       throw new AppUnauthorizedException(ErrorCode.AUTH_INVALID_CREDENTIALS);
     }
@@ -522,6 +541,15 @@ export class AuthService {
       baResult.session.expiresAt.getTime() / 1000,
     );
 
+    // Attributed audit row (replaces the generic HTTP one). Not awaited, never rejects.
+    void this.authAudit.recordLoginSucceeded({
+      userId: user.user_id,
+      roleName: this.loginAuditRoleName(user.users_roles ?? []),
+      context,
+      path: LOGIN_AUDIT_PATH,
+      statusCode: HttpStatus.OK,
+    });
+
     return {
       status: 'success',
       data: {
@@ -549,6 +577,21 @@ export class AuthService {
         onboarding_mode: mode,
       },
     };
+  }
+
+  /**
+   * Role stored with the LOGIN event: the first active global role that is not
+   * the baseline one (a person with a real role is audited under it), else the
+   * baseline. Null when the person has no role.
+   */
+  private loginAuditRoleName(
+    assignments: Array<{ roles: { role_name: string; role_category: string } }>,
+  ): string | null {
+    const global = assignments
+      .map((a) => a.roles)
+      .filter((role) => role.role_category === 'GLOBAL');
+    const names = global.map((role) => role.role_name);
+    return names.find((name) => name !== GlobalRole.USER) ?? names[0] ?? null;
   }
 
   /** A lockout counting problem must never turn into a 500 on the login path. */
@@ -793,6 +836,12 @@ export class AuthService {
     //   If only accessToken present → nothing to revoke on BA side; return success.
     //   The JWT will expire naturally within 8h.
 
+    // Who is signing out, resolved BEFORE the session row is deleted.
+    const actorUserId = await this.resolveLogoutActor(
+      refreshToken,
+      accessToken,
+    );
+
     let path: LogoutPath = 'none';
     let revocationAttempted = false;
     let revocationSucceeded = false;
@@ -870,6 +919,15 @@ export class AuthService {
       }),
     );
 
+    if (actorUserId) {
+      void this.authAudit.recordLogout({
+        userId: actorUserId,
+        context: { ipAddress: input.ipAddress, userAgent: input.userAgent },
+        path: LOGOUT_AUDIT_PATH,
+        statusCode: HttpStatus.OK,
+      });
+    }
+
     return {
       success: true,
       message: 'Sesión cerrada (best effort)',
@@ -877,6 +935,35 @@ export class AuthService {
       revocationSucceeded,
       path,
     };
+  }
+
+  /**
+   * The verified owner of the tokens a logout presents: the session of the
+   * refresh token, else the subject of a genuine access JWT. Null when neither
+   * proves who it is (nothing is attributed on an unverified claim). Never throws.
+   */
+  private async resolveLogoutActor(
+    refreshToken: string | undefined,
+    accessToken: string | undefined,
+  ): Promise<string | null> {
+    try {
+      if (refreshToken) {
+        const owner =
+          await this.betterAuthService.getSessionOwnerId(refreshToken);
+        if (owner) return owner;
+      }
+      if (accessToken) {
+        return presentedAccessJwtSubject(
+          accessToken,
+          this.config.getOrThrow<string>('BETTER_AUTH_SECRET'),
+        );
+      }
+    } catch (error) {
+      this.logger.warn(
+        `Could not resolve the logout actor: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+    return null;
   }
 
   /** The ACTIVE linked device behind a logout refresh token, or null (never throws). */

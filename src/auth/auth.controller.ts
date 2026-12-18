@@ -210,11 +210,13 @@ export class AuthController {
     @Headers('authorization') authorization?: string,
     @Body() dto: LogoutDto = {},
     @Headers('user-agent') userAgent?: string,
+    @Req() req?: SessionContextRequest,
   ) {
     return this.authService.logout({
       accessToken: this.extractBearerToken(authorization),
       refreshToken: dto.refreshToken,
       userAgent,
+      ipAddress: sessionContextFromRequest(req).ipAddress,
     });
   }
 

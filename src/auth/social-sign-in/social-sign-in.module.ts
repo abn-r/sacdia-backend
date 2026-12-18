@@ -5,6 +5,7 @@ import { BetterAuthModule } from '../../better-auth/better-auth.module';
 import { GuardianshipsModule } from '../../guardianships/guardianships.module';
 import { OnboardingModeModule } from '../../post-registration/onboarding/onboarding-mode.module';
 import { ActingForModule } from '../acting-for/acting-for.module';
+import { AuthAuditModule } from '../auth-audit.module';
 import {
   AppleIdTokenVerifier,
   APPLE_JWKS_URL,
@@ -39,6 +40,7 @@ const JWKS_OPTIONS = { timeoutDuration: 5_000 };
     ActingForModule,
     GuardianshipsModule,
     OnboardingModeModule,
+    AuthAuditModule,
   ],
   controllers: [SocialSignInController],
   providers: [
