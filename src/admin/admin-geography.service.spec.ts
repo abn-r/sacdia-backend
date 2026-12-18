@@ -44,6 +44,7 @@ const makePrismaMock = () => ({
     create: jest.fn(),
     update: jest.fn(),
     count: jest.fn(),
+    groupBy: jest.fn(),
   },
   churches: {
     findMany: jest.fn(),
@@ -52,6 +53,11 @@ const makePrismaMock = () => ({
     create: jest.fn(),
     update: jest.fn(),
     count: jest.fn(),
+    groupBy: jest.fn(),
+  },
+  clubs: {
+    count: jest.fn(),
+    groupBy: jest.fn(),
   },
   $transaction: jest.fn(),
 });
@@ -703,6 +709,238 @@ describe('AdminGeographyService', () => {
       ).rejects.toThrow(AppBadRequestException);
 
       expect(prismaMock.churches.update).not.toHaveBeenCalled();
+    });
+  });
+
+  // =========================================================
+  // STATUS CHANGE VIA PATCH (D1 / D2), COUNTS, ADMIN LISTS
+  // =========================================================
+
+  describe('status change through PATCH', () => {
+    it('forbids changing active without the delete permission and writes nothing', async () => {
+      prismaMock.countries.findUnique.mockResolvedValue(baseCountry);
+
+      await expect(
+        service.updateCountry(1, { active: false }, ACTOR_ID),
+      ).rejects.toMatchObject({
+        code: ErrorCode.ADMIN_CATALOG_STATUS_FORBIDDEN,
+      });
+
+      expect(prismaMock.unions.count).not.toHaveBeenCalled();
+      expect(prismaMock.countries.update).not.toHaveBeenCalled();
+    });
+
+    it('runs the in-use guard with the permission and reports the count', async () => {
+      prismaMock.countries.findUnique.mockResolvedValue(baseCountry);
+      prismaMock.unions.count.mockResolvedValue(3);
+
+      const error = await service
+        .updateCountry(1, { active: false }, ACTOR_ID, true)
+        .catch((e) => e);
+
+      expect(error.code).toBe(ErrorCode.ADMIN_COUNTRY_HAS_ACTIVE_UNIONS);
+      expect(error.getResponse().data).toEqual({ id: 1, count: 3 });
+      expect(prismaMock.countries.update).not.toHaveBeenCalled();
+    });
+
+    it('deactivates with the permission when nothing depends on the row', async () => {
+      prismaMock.countries.findUnique.mockResolvedValue(baseCountry);
+      prismaMock.unions.count.mockResolvedValue(0);
+      prismaMock.countries.update.mockResolvedValue({
+        ...baseCountry,
+        active: false,
+      });
+
+      await service.updateCountry(1, { active: false }, ACTOR_ID, true);
+
+      expect(prismaMock.countries.update.mock.calls[0][0].data.active).toBe(
+        false,
+      );
+    });
+
+    it('ignores an unchanged active value: no error, no guard, no write of active', async () => {
+      prismaMock.countries.findUnique.mockResolvedValue(baseCountry);
+      prismaMock.countries.update.mockResolvedValue(baseCountry);
+
+      await service.updateCountry(
+        1,
+        { active: true, name: 'Argentina' },
+        ACTOR_ID,
+      );
+
+      expect(prismaMock.unions.count).not.toHaveBeenCalled();
+      expect(
+        prismaMock.countries.update.mock.calls[0][0].data,
+      ).not.toHaveProperty('active');
+    });
+
+    it('blocks reactivating a local field whose union is inactive', async () => {
+      // ensureUnionExists reads through $queryRaw; second call is the union.
+      prismaMock.$queryRaw
+        .mockResolvedValueOnce([{ ...baseLocalField, active: false }])
+        .mockResolvedValueOnce([{ ...baseUnion, active: false }]);
+
+      const error = await service
+        .updateLocalField(1, { active: true }, ACTOR_ID, true)
+        .catch((e) => e);
+
+      expect(error.code).toBe(ErrorCode.ADMIN_CATALOG_PARENT_INACTIVE);
+      expect(error.getResponse().data).toEqual({
+        id: 1,
+        parent: 'unions',
+        parentId: 1,
+      });
+    });
+
+    it('blocks reactivating a district whose local field is inactive', async () => {
+      prismaMock.districts.findUnique.mockResolvedValue({
+        ...baseDistrict,
+        active: false,
+      });
+      prismaMock.local_fields.findUnique.mockResolvedValue({
+        ...baseLocalField,
+        active: false,
+      });
+
+      const error = await service
+        .updateDistrict(1, { active: true }, ACTOR_ID, true)
+        .catch((e) => e);
+
+      expect(error.code).toBe(ErrorCode.ADMIN_CATALOG_PARENT_INACTIVE);
+      expect(error.getResponse().data).toEqual({
+        id: 1,
+        parent: 'local_fields',
+        parentId: 1,
+      });
+      expect(prismaMock.districts.update).not.toHaveBeenCalled();
+    });
+
+    it('blocks reactivating a church whose district is inactive, and allows it when active', async () => {
+      prismaMock.churches.findUnique.mockResolvedValue({
+        ...baseChurch,
+        active: false,
+      });
+      prismaMock.districts.findUnique.mockResolvedValueOnce({
+        ...baseDistrict,
+        active: false,
+      });
+
+      await expect(
+        service.updateChurch(1, { active: true }, ACTOR_ID, true),
+      ).rejects.toMatchObject({
+        code: ErrorCode.ADMIN_CATALOG_PARENT_INACTIVE,
+      });
+
+      prismaMock.districts.findUnique.mockResolvedValueOnce(baseDistrict);
+      prismaMock.churches.update.mockResolvedValue(baseChurch);
+      await service.updateChurch(1, { active: true }, ACTOR_ID, true);
+      expect(prismaMock.churches.update.mock.calls[0][0].data.active).toBe(
+        true,
+      );
+    });
+
+    it('D2: deactivating a church with active clubs is blocked on PATCH and on DELETE', async () => {
+      prismaMock.churches.findUnique.mockResolvedValue(baseChurch);
+      prismaMock.clubs.count.mockResolvedValue(2);
+
+      const viaPatch = await service
+        .updateChurch(1, { active: false }, ACTOR_ID, true)
+        .catch((e) => e);
+      const viaDelete = await service.deleteChurch(1, ACTOR_ID).catch((e) => e);
+
+      for (const error of [viaPatch, viaDelete]) {
+        expect(error.code).toBe(ErrorCode.ADMIN_CHURCH_HAS_ACTIVE_CLUBS);
+        expect(error.getResponse().data).toEqual({ id: 1, count: 2 });
+      }
+      expect(prismaMock.clubs.count).toHaveBeenCalledWith({
+        where: { church_id: 1, active: true },
+      });
+      expect(prismaMock.churches.update).not.toHaveBeenCalled();
+    });
+
+    it('deletes a church without active clubs', async () => {
+      prismaMock.churches.findUnique.mockResolvedValue(baseChurch);
+      prismaMock.clubs.count.mockResolvedValue(0);
+      prismaMock.churches.update.mockResolvedValue({
+        ...baseChurch,
+        active: false,
+      });
+
+      await expect(service.deleteChurch(1, ACTOR_ID)).resolves.toMatchObject({
+        active: false,
+      });
+    });
+  });
+
+  describe('admin lists', () => {
+    it('lists unions without an active filter and keeps the child count', async () => {
+      prismaMock.$queryRaw.mockResolvedValue([
+        { ...baseUnion, active: false, active_local_fields_count: 0 },
+        { ...baseUnion, union_id: 2, active_local_fields_count: 4 },
+      ]);
+
+      const rows = await service.listUnions({ divisionId: 1 });
+
+      const sql = (prismaMock.$queryRaw.mock.calls[0][0] as { sql: string })
+        .sql;
+      expect(sql).not.toMatch(/u\.active\s*=\s*TRUE/);
+      expect(sql).toContain('active_local_fields_count');
+      expect(rows.map((r) => r.active)).toEqual([false, true]);
+      expect(rows[1].active_local_fields_count).toBe(4);
+    });
+
+    it('adds active district and club counts to local fields with grouped queries', async () => {
+      prismaMock.local_fields.findMany.mockResolvedValue([
+        { ...baseLocalField, local_field_id: 1 },
+        { ...baseLocalField, local_field_id: 2 },
+      ]);
+      prismaMock.districts.groupBy.mockResolvedValue([
+        { local_field_id: 1, _count: { _all: 3 } },
+      ]);
+      prismaMock.clubs.groupBy.mockResolvedValue([
+        { local_field_id: 2, _count: { _all: 5 } },
+      ]);
+
+      const rows = await service.listLocalFields();
+
+      expect(rows[0]).toMatchObject({
+        active_districts_count: 3,
+        active_clubs_count: 0,
+      });
+      expect(rows[1]).toMatchObject({
+        active_districts_count: 0,
+        active_clubs_count: 5,
+      });
+      expect(prismaMock.districts.groupBy).toHaveBeenCalledTimes(1);
+      expect(prismaMock.clubs.groupBy).toHaveBeenCalledTimes(1);
+    });
+
+    it('adds active church and club counts to districts', async () => {
+      prismaMock.districts.findMany.mockResolvedValue([baseDistrict]);
+      prismaMock.churches.groupBy.mockResolvedValue([
+        { districlub_type_id: 1, _count: { _all: 7 } },
+      ]);
+      prismaMock.clubs.groupBy.mockResolvedValue([
+        { districlub_type_id: 1, _count: { _all: 9 } },
+      ]);
+
+      const rows = await service.listDistricts();
+
+      expect(rows[0]).toMatchObject({
+        active_churches_count: 7,
+        active_clubs_count: 9,
+      });
+    });
+
+    it('adds the active club count to churches', async () => {
+      prismaMock.churches.findMany.mockResolvedValue([baseChurch]);
+      prismaMock.clubs.groupBy.mockResolvedValue([
+        { church_id: 1, _count: { _all: 2 } },
+      ]);
+
+      const rows = await service.listChurches();
+
+      expect(rows[0].active_clubs_count).toBe(2);
     });
   });
 });

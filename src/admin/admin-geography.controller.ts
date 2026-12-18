@@ -48,6 +48,7 @@ import {
   UpdateUnionDto,
 } from './dto';
 import { GlobalRole } from '../common/authorization/roles';
+import { canChangeCatalogStatus } from './catalog-status.policy';
 
 @ApiTags('admin-geography')
 @ApiBearerAuth()
@@ -92,6 +93,7 @@ export class AdminGeographyController {
       divisionId,
       dto,
       req.user.sub,
+      canChangeCatalogStatus(req, { deletePermission: 'countries:delete' }),
     );
     return { status: 'success', data };
   }
@@ -138,6 +140,7 @@ export class AdminGeographyController {
       countryId,
       dto,
       req.user.sub,
+      canChangeCatalogStatus(req, { deletePermission: 'countries:delete' }),
     );
     return { status: 'success', data };
   }
@@ -194,6 +197,7 @@ export class AdminGeographyController {
       unionId,
       dto,
       req.user.sub,
+      canChangeCatalogStatus(req, { deletePermission: 'unions:delete' }),
     );
     return { status: 'success', data };
   }
@@ -258,6 +262,7 @@ export class AdminGeographyController {
       localFieldId,
       dto,
       req.user.sub,
+      canChangeCatalogStatus(req, { deletePermission: 'local_fields:delete' }),
     );
     return { status: 'success', data };
   }
@@ -289,7 +294,7 @@ export class AdminGeographyController {
   }
 
   @Post('districts')
-  @RequirePermissions('local_fields:update')
+  @RequirePermissions('local_fields:create')
   @ApiOperation({ summary: 'Create district' })
   async createDistrict(@Body() dto: CreateDistrictDto, @Request() req) {
     const data = await this.geographyService.createDistrict(dto, req.user.sub);
@@ -308,6 +313,7 @@ export class AdminGeographyController {
       districtId,
       dto,
       req.user.sub,
+      canChangeCatalogStatus(req, { deletePermission: 'local_fields:delete' }),
     );
     return { status: 'success', data };
   }
@@ -358,6 +364,7 @@ export class AdminGeographyController {
       churchId,
       dto,
       req.user.sub,
+      canChangeCatalogStatus(req, { deletePermission: 'churches:delete' }),
     );
     return { status: 'success', data };
   }

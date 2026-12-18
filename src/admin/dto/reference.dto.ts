@@ -481,3 +481,22 @@ export class UpdateClubIdealDto {
   @ArrayMaxSize(3)
   translations?: ClubIdealTranslationDto[];
 }
+
+export class CatalogSummaryItemDto {
+  @ApiProperty({
+    example: 'allergies',
+    description: 'Panel slug of the catalog',
+  })
+  declare catalog: string;
+
+  @ApiProperty({ example: 42, description: 'Rows with active = true' })
+  declare active: number;
+
+  @ApiProperty({ example: 3, description: 'Rows with active = false' })
+  declare inactive: number;
+}
+
+export class CatalogsSummaryDto {
+  @ApiProperty({ type: [CatalogSummaryItemDto] })
+  declare items: CatalogSummaryItemDto[];
+}

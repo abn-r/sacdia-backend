@@ -29,6 +29,7 @@ import {
 import { AdminCamporeeEventTypesService } from './admin-camporee-event-types.service';
 import { CreateCamporeeEventTypeDto, UpdateCamporeeEventTypeDto } from './dto';
 import { GlobalRole } from '../common/authorization/roles';
+import { canChangeCatalogStatus } from './catalog-status.policy';
 
 @ApiTags('admin-camporee-event-types')
 @ApiBearerAuth()
@@ -68,6 +69,9 @@ export class AdminCamporeeEventTypesController {
       eventTypeId,
       dto,
       req.user.sub,
+      canChangeCatalogStatus(req, {
+        deletePermission: 'camporee_event_types:delete',
+      }),
     );
     return { status: 'success', data };
   }

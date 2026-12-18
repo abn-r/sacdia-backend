@@ -5,6 +5,10 @@ import {
   AppNotFoundException,
 } from '../common/errors/app.exception';
 import { ErrorCode } from '../common/errors/error-codes';
+import {
+  catalogInUseConflict,
+  resolveCatalogStatusChange,
+} from './catalog-status.policy';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import {
@@ -47,6 +51,19 @@ import { lockInvestitureAuthorizationYear } from '../investiture-requests/invest
 /** activity_types.code is VARCHAR(50). */
 const ACTIVITY_TYPE_CODE_MAX_LENGTH = 50;
 
+export type CatalogSummaryItem = {
+  catalog: string;
+  active: number;
+  inactive: number;
+};
+
+type ActiveGroups = Array<{ active: boolean; _count: { _all: number } }>;
+
+const activeGroup = () => ({
+  by: ['active' as const],
+  _count: { _all: true as const },
+});
+
 type HonorCategoryRecord = Prisma.honors_categoriesGetPayload<{
   include: { _count: { select: { honors: true } } };
 }>;
@@ -81,6 +98,70 @@ export class AdminReferenceService {
         timestamp: new Date().toISOString(),
       }),
     );
+  }
+
+  // ========================================
+  // SUMMARY
+  // ========================================
+
+  /**
+   * Active/inactive row counts for every catalog the admin panel manages.
+   * `certifications` counts certification definitions (`certifications.active`).
+   * Not cached: it is read once per panel load and must reflect a status
+   * change made a moment ago.
+   */
+  async getCatalogsSummary(): Promise<{ items: CatalogSummaryItem[] }> {
+    const p = this.prisma;
+    const sources: Array<readonly [string, () => PromiseLike<unknown>]> = [
+      ['divisions', () => p.divisions.groupBy(activeGroup())],
+      ['countries', () => p.countries.groupBy(activeGroup())],
+      ['unions', () => p.unions.groupBy(activeGroup())],
+      ['local-fields', () => p.local_fields.groupBy(activeGroup())],
+      ['districts', () => p.districts.groupBy(activeGroup())],
+      ['churches', () => p.churches.groupBy(activeGroup())],
+      ['club-types', () => p.club_types.groupBy(activeGroup())],
+      ['club-ideals', () => p.club_ideals.groupBy(activeGroup())],
+      ['classes', () => p.classes.groupBy(activeGroup())],
+      ['class-modules', () => p.class_modules.groupBy(activeGroup())],
+      ['class-sections', () => p.class_sections.groupBy(activeGroup())],
+      ['certifications', () => p.certifications.groupBy(activeGroup())],
+      [
+        'ecclesiastical-years',
+        () => p.ecclesiastical_years.groupBy(activeGroup()),
+      ],
+      ['activity-types', () => p.activity_types.groupBy(activeGroup())],
+      ['honor-categories', () => p.honors_categories.groupBy(activeGroup())],
+      ['honors', () => p.honors.groupBy(activeGroup())],
+      ['master-honors', () => p.master_honors.groupBy(activeGroup())],
+      ['allergies', () => p.allergies.groupBy(activeGroup())],
+      ['diseases', () => p.diseases.groupBy(activeGroup())],
+      ['medicines', () => p.medicines.groupBy(activeGroup())],
+      ['relationship-types', () => p.relationship_types.groupBy(activeGroup())],
+      [
+        'finance-categories',
+        () => p.finances_categories.groupBy(activeGroup()),
+      ],
+      [
+        'inventory-categories',
+        () => p.inventory_categories.groupBy(activeGroup()),
+      ],
+      [
+        'camporee-event-types',
+        () => p.camporee_event_types.groupBy(activeGroup()),
+      ],
+    ];
+
+    const groups = (await Promise.all(
+      sources.map(([, count]) => count()),
+    )) as ActiveGroups[];
+
+    return {
+      items: sources.map(([catalog], index) => ({
+        catalog,
+        active: groups[index].find((g) => g.active)?._count._all ?? 0,
+        inactive: groups[index].find((g) => !g.active)?._count._all ?? 0,
+      })),
+    };
   }
 
   // ========================================
@@ -144,8 +225,18 @@ export class AdminReferenceService {
     activityTypeId: number,
     dto: UpdateActivityTypeDto,
     actorId: string,
+    canChangeStatus = false,
   ) {
-    await this.ensureActivityTypeExists(activityTypeId);
+    const currentRecord = await this.ensureActivityTypeExists(activityTypeId);
+    const statusChange = resolveCatalogStatusChange(
+      currentRecord.active,
+      dto.active,
+      canChangeStatus,
+    );
+    if (statusChange === 'deactivate') {
+      await this.assertCanDeactivateActivityType(activityTypeId);
+    }
+    const nextActive = statusChange === 'none' ? undefined : dto.active;
 
     const name = dto.name ? this.normalizeName(dto.name) : undefined;
     const code = dto.code ? dto.code.trim() : undefined;
@@ -169,7 +260,7 @@ export class AdminReferenceService {
           ...(typeof dto.description === 'string'
             ? { description: dto.description }
             : {}),
-          ...(typeof dto.active === 'boolean' ? { active: dto.active } : {}),
+          ...(typeof nextActive === 'boolean' ? { active: nextActive } : {}),
           modified_at: new Date(),
         },
       });
@@ -197,15 +288,7 @@ export class AdminReferenceService {
   async deleteActivityType(activityTypeId: number, actorId: string) {
     await this.ensureActivityTypeExists(activityTypeId);
 
-    const inUseCount = await this.prisma.activities.count({
-      where: { activity_type_id: activityTypeId, active: true },
-    });
-
-    if (inUseCount > 0) {
-      throw new AppConflictException(ErrorCode.ADMIN_ACTIVITY_TYPE_IN_USE, {
-        id: activityTypeId,
-      });
-    }
+    await this.assertCanDeactivateActivityType(activityTypeId);
 
     const activityType = await this.prisma.activity_types.update({
       where: { activity_type_id: activityTypeId },
@@ -220,6 +303,21 @@ export class AdminReferenceService {
     await this.catalogCache.invalidate(CATALOG_CACHE_KEYS.ACTIVITY_TYPES);
 
     return activityType;
+  }
+
+  private async assertCanDeactivateActivityType(
+    activityTypeId: number,
+  ): Promise<void> {
+    const count = await this.prisma.activities.count({
+      where: { activity_type_id: activityTypeId, active: true },
+    });
+    if (count > 0) {
+      throw catalogInUseConflict(
+        ErrorCode.ADMIN_ACTIVITY_TYPE_IN_USE,
+        activityTypeId,
+        count,
+      );
+    }
   }
 
   private async ensureActivityTypeExists(activityTypeId: number) {
@@ -349,8 +447,20 @@ export class AdminReferenceService {
     relationshipTypeId: string,
     dto: UpdateRelationshipTypeDto,
     actorId: string,
+    canChangeStatus = false,
   ) {
-    await this.ensureRelationshipTypeExists(relationshipTypeId);
+    const currentRecord =
+      await this.ensureRelationshipTypeExists(relationshipTypeId);
+    const statusChange = resolveCatalogStatusChange(
+      currentRecord.active,
+      dto.active,
+      canChangeStatus,
+    );
+    if (statusChange === 'deactivate') {
+      await this.assertCanDeactivateRelationshipType(relationshipTypeId);
+    }
+    const nextActive = statusChange === 'none' ? undefined : dto.active;
+
     const name = dto.name ? this.normalizeName(dto.name) : undefined;
 
     if (name) {
@@ -367,7 +477,7 @@ export class AdminReferenceService {
           ...(typeof dto.description === 'string'
             ? { description: dto.description }
             : {}),
-          ...(typeof dto.active === 'boolean' ? { active: dto.active } : {}),
+          ...(typeof nextActive === 'boolean' ? { active: nextActive } : {}),
           modified_at: new Date(),
         },
       });
@@ -401,15 +511,7 @@ export class AdminReferenceService {
     await this.ensureRelationshipTypeExists(relationshipTypeId);
 
     // Guardianships reference the relationship type: any row blocks the delete.
-    const guardianshipCount = await this.prisma.guardianships.count({
-      where: { relationship_type_id: relationshipTypeId },
-    });
-
-    if (guardianshipCount > 0) {
-      throw new AppConflictException(ErrorCode.ADMIN_RELATIONSHIP_TYPE_IN_USE, {
-        id: relationshipTypeId,
-      });
-    }
+    await this.assertCanDeactivateRelationshipType(relationshipTypeId);
 
     const relationshipType = await this.prisma.relationship_types.update({
       where: { relationship_type_id: relationshipTypeId },
@@ -429,6 +531,21 @@ export class AdminReferenceService {
     await this.catalogCache.invalidate(CATALOG_CACHE_KEYS.RELATIONSHIP_TYPES);
 
     return relationshipType;
+  }
+
+  private async assertCanDeactivateRelationshipType(
+    relationshipTypeId: string,
+  ): Promise<void> {
+    const count = await this.prisma.guardianships.count({
+      where: { relationship_type_id: relationshipTypeId },
+    });
+    if (count > 0) {
+      throw catalogInUseConflict(
+        ErrorCode.ADMIN_RELATIONSHIP_TYPE_IN_USE,
+        relationshipTypeId,
+        count,
+      );
+    }
   }
 
   async listAllergies() {
@@ -478,8 +595,18 @@ export class AdminReferenceService {
     allergyId: number,
     dto: UpdateAllergyDto,
     actorId: string,
+    canChangeStatus = false,
   ) {
-    await this.ensureAllergyExists(allergyId);
+    const currentRecord = await this.ensureAllergyExists(allergyId);
+    const statusChange = resolveCatalogStatusChange(
+      currentRecord.active,
+      dto.active,
+      canChangeStatus,
+    );
+    if (statusChange === 'deactivate') {
+      await this.assertCanDeactivateAllergy(allergyId);
+    }
+    const nextActive = statusChange === 'none' ? undefined : dto.active;
 
     const name = dto.name ? this.normalizeName(dto.name) : undefined;
     if (name) {
@@ -496,7 +623,7 @@ export class AdminReferenceService {
           ...(typeof dto.description === 'string'
             ? { description: dto.description }
             : {}),
-          ...(typeof dto.active === 'boolean' ? { active: dto.active } : {}),
+          ...(typeof nextActive === 'boolean' ? { active: nextActive } : {}),
           modified_at: new Date(),
         },
       });
@@ -524,18 +651,7 @@ export class AdminReferenceService {
   async deleteAllergy(allergyId: number, actorId: string) {
     await this.ensureAllergyExists(allergyId);
 
-    const inUseCount = await this.prisma.users_allergies.count({
-      where: {
-        allergy_id: allergyId,
-        active: true,
-      },
-    });
-
-    if (inUseCount > 0) {
-      throw new AppConflictException(ErrorCode.ADMIN_ALLERGY_IN_USE, {
-        id: allergyId,
-      });
-    }
+    await this.assertCanDeactivateAllergy(allergyId);
 
     const allergy = await this.prisma.allergies.update({
       where: { allergy_id: allergyId },
@@ -550,6 +666,22 @@ export class AdminReferenceService {
     await this.catalogCache.invalidate(CATALOG_CACHE_KEYS.ALLERGIES);
 
     return allergy;
+  }
+
+  private async assertCanDeactivateAllergy(allergyId: number): Promise<void> {
+    const count = await this.prisma.users_allergies.count({
+      where: {
+        allergy_id: allergyId,
+        active: true,
+      },
+    });
+    if (count > 0) {
+      throw catalogInUseConflict(
+        ErrorCode.ADMIN_ALLERGY_IN_USE,
+        allergyId,
+        count,
+      );
+    }
   }
 
   async listDiseases() {
@@ -599,8 +731,18 @@ export class AdminReferenceService {
     diseaseId: number,
     dto: UpdateDiseaseDto,
     actorId: string,
+    canChangeStatus = false,
   ) {
-    await this.ensureDiseaseExists(diseaseId);
+    const currentRecord = await this.ensureDiseaseExists(diseaseId);
+    const statusChange = resolveCatalogStatusChange(
+      currentRecord.active,
+      dto.active,
+      canChangeStatus,
+    );
+    if (statusChange === 'deactivate') {
+      await this.assertCanDeactivateDisease(diseaseId);
+    }
+    const nextActive = statusChange === 'none' ? undefined : dto.active;
 
     const name = dto.name ? this.normalizeName(dto.name) : undefined;
     if (name) {
@@ -617,7 +759,7 @@ export class AdminReferenceService {
           ...(typeof dto.description === 'string'
             ? { description: dto.description }
             : {}),
-          ...(typeof dto.active === 'boolean' ? { active: dto.active } : {}),
+          ...(typeof nextActive === 'boolean' ? { active: nextActive } : {}),
           modified_at: new Date(),
         },
       });
@@ -645,18 +787,7 @@ export class AdminReferenceService {
   async deleteDisease(diseaseId: number, actorId: string) {
     await this.ensureDiseaseExists(diseaseId);
 
-    const inUseCount = await this.prisma.users_diseases.count({
-      where: {
-        disease_id: diseaseId,
-        active: true,
-      },
-    });
-
-    if (inUseCount > 0) {
-      throw new AppConflictException(ErrorCode.ADMIN_DISEASE_IN_USE, {
-        id: diseaseId,
-      });
-    }
+    await this.assertCanDeactivateDisease(diseaseId);
 
     const disease = await this.prisma.diseases.update({
       where: { disease_id: diseaseId },
@@ -671,6 +802,22 @@ export class AdminReferenceService {
     await this.catalogCache.invalidate(CATALOG_CACHE_KEYS.DISEASES);
 
     return disease;
+  }
+
+  private async assertCanDeactivateDisease(diseaseId: number): Promise<void> {
+    const count = await this.prisma.users_diseases.count({
+      where: {
+        disease_id: diseaseId,
+        active: true,
+      },
+    });
+    if (count > 0) {
+      throw catalogInUseConflict(
+        ErrorCode.ADMIN_DISEASE_IN_USE,
+        diseaseId,
+        count,
+      );
+    }
   }
 
   async listMedicines() {
@@ -710,6 +857,9 @@ export class AdminReferenceService {
     });
 
     this.logMutation('create', 'medicines', medicine.medicine_id, actorId);
+
+    await this.catalogCache.invalidate(CATALOG_CACHE_KEYS.MEDICINES);
+
     return medicine;
   }
 
@@ -717,8 +867,18 @@ export class AdminReferenceService {
     medicineId: number,
     dto: UpdateMedicineDto,
     actorId: string,
+    canChangeStatus = false,
   ) {
-    await this.ensureMedicineExists(medicineId);
+    const currentRecord = await this.ensureMedicineExists(medicineId);
+    const statusChange = resolveCatalogStatusChange(
+      currentRecord.active,
+      dto.active,
+      canChangeStatus,
+    );
+    if (statusChange === 'deactivate') {
+      await this.assertCanDeactivateMedicine(medicineId);
+    }
+    const nextActive = statusChange === 'none' ? undefined : dto.active;
 
     const name = dto.name ? this.normalizeName(dto.name) : undefined;
     if (name) {
@@ -735,7 +895,7 @@ export class AdminReferenceService {
           ...(typeof dto.description === 'string'
             ? { description: dto.description }
             : {}),
-          ...(typeof dto.active === 'boolean' ? { active: dto.active } : {}),
+          ...(typeof nextActive === 'boolean' ? { active: nextActive } : {}),
           modified_at: new Date(),
         },
       });
@@ -754,24 +914,16 @@ export class AdminReferenceService {
     });
 
     this.logMutation('update', 'medicines', medicineId, actorId);
+
+    await this.catalogCache.invalidate(CATALOG_CACHE_KEYS.MEDICINES);
+
     return medicine;
   }
 
   async deleteMedicine(medicineId: number, actorId: string) {
     await this.ensureMedicineExists(medicineId);
 
-    const inUseCount = await this.prisma.users_medicines.count({
-      where: {
-        medicine_id: medicineId,
-        active: true,
-      },
-    });
-
-    if (inUseCount > 0) {
-      throw new AppConflictException(ErrorCode.ADMIN_MEDICINE_IN_USE, {
-        id: medicineId,
-      });
-    }
+    await this.assertCanDeactivateMedicine(medicineId);
 
     const medicine = await this.prisma.medicines.update({
       where: { medicine_id: medicineId },
@@ -782,15 +934,33 @@ export class AdminReferenceService {
     });
 
     this.logMutation('delete', 'medicines', medicineId, actorId);
+
+    await this.catalogCache.invalidate(CATALOG_CACHE_KEYS.MEDICINES);
+
     return medicine;
+  }
+
+  private async assertCanDeactivateMedicine(medicineId: number): Promise<void> {
+    const count = await this.prisma.users_medicines.count({
+      where: {
+        medicine_id: medicineId,
+        active: true,
+      },
+    });
+    if (count > 0) {
+      throw catalogInUseConflict(
+        ErrorCode.ADMIN_MEDICINE_IN_USE,
+        medicineId,
+        count,
+      );
+    }
   }
 
   async listEcclesiasticalYears() {
     // One record per year: expected to grow by at most one row per year.
-    // Filter to active=true so deactivated/historical years are not surfaced
-    // for new administrative selections.
+    // Admin view: inactive years are listed too so the panel can show and
+    // reactivate them. Public selectors read through CatalogsService.
     return this.prisma.ecclesiastical_years.findMany({
-      where: { active: true },
       orderBy: { start_date: 'desc' },
       take: 100,
     });
@@ -855,8 +1025,18 @@ export class AdminReferenceService {
     clubTypeId: number,
     dto: UpdateClubTypeDto,
     actorId: string,
+    canChangeStatus = false,
   ) {
-    await this.ensureClubTypeExists(clubTypeId);
+    const currentRecord = await this.ensureClubTypeExists(clubTypeId);
+    const statusChange = resolveCatalogStatusChange(
+      currentRecord.active,
+      dto.active,
+      canChangeStatus,
+    );
+    if (statusChange === 'deactivate') {
+      await this.assertCanDeactivateClubType(clubTypeId);
+    }
+    const nextActive = statusChange === 'none' ? undefined : dto.active;
 
     const name = dto.name ? this.normalizeName(dto.name) : undefined;
     if (name) {
@@ -870,7 +1050,7 @@ export class AdminReferenceService {
         where: { club_type_id: clubTypeId },
         data: {
           ...(name ? { name } : {}),
-          ...(typeof dto.active === 'boolean' ? { active: dto.active } : {}),
+          ...(typeof nextActive === 'boolean' ? { active: nextActive } : {}),
           modified_at: new Date(),
         },
       });
@@ -899,15 +1079,7 @@ export class AdminReferenceService {
   async deleteClubType(clubTypeId: number, actorId: string) {
     await this.ensureClubTypeExists(clubTypeId);
 
-    const inUseCount = await this.prisma.club_sections.count({
-      where: { club_type_id: clubTypeId, active: true },
-    });
-
-    if (inUseCount > 0) {
-      throw new AppConflictException(ErrorCode.ADMIN_CLUB_TYPE_IN_USE, {
-        id: clubTypeId,
-      });
-    }
+    await this.assertCanDeactivateClubType(clubTypeId);
 
     const clubType = await this.prisma.club_types.update({
       where: { club_type_id: clubTypeId },
@@ -923,6 +1095,19 @@ export class AdminReferenceService {
     await this.catalogCache.bumpEpoch(CLASSES_CACHE_NAMESPACE);
 
     return clubType;
+  }
+
+  private async assertCanDeactivateClubType(clubTypeId: number): Promise<void> {
+    const count = await this.prisma.club_sections.count({
+      where: { club_type_id: clubTypeId, active: true },
+    });
+    if (count > 0) {
+      throw catalogInUseConflict(
+        ErrorCode.ADMIN_CLUB_TYPE_IN_USE,
+        clubTypeId,
+        count,
+      );
+    }
   }
 
   private async ensureClubTypeExists(clubTypeId: number) {
@@ -1002,8 +1187,15 @@ export class AdminReferenceService {
     clubIdealId: number,
     dto: UpdateClubIdealDto,
     actorId: string,
+    canChangeStatus = false,
   ) {
     const existing = await this.ensureClubIdealExists(clubIdealId);
+    const statusChange = resolveCatalogStatusChange(
+      existing.active,
+      dto.active,
+      canChangeStatus,
+    );
+    const nextActive = statusChange === 'none' ? undefined : dto.active;
 
     const name = dto.name ? this.normalizeName(dto.name) : undefined;
 
@@ -1018,7 +1210,7 @@ export class AdminReferenceService {
             ? { ideal_order: dto.ideal_order }
             : {}),
           ...(typeof dto.ideal === 'string' ? { ideal: dto.ideal } : {}),
-          ...(typeof dto.active === 'boolean' ? { active: dto.active } : {}),
+          ...(typeof nextActive === 'boolean' ? { active: nextActive } : {}),
           modified_at: new Date(),
         },
       });
@@ -1166,8 +1358,18 @@ export class AdminReferenceService {
     yearId: number,
     dto: UpdateEcclesiasticalYearDto,
     actorId: string,
+    canChangeStatus = false,
   ) {
     const current = await this.ensureEcclesiasticalYearExists(yearId);
+    const statusChange = resolveCatalogStatusChange(
+      current.active,
+      dto.active,
+      canChangeStatus,
+    );
+    if (statusChange === 'deactivate') {
+      await this.assertCanDeactivateEcclesiasticalYear(yearId);
+    }
+    const nextActive = statusChange === 'none' ? undefined : dto.active;
 
     const startDate = dto.start_date
       ? this.parseCatalogDate(dto.start_date)
@@ -1201,11 +1403,11 @@ export class AdminReferenceService {
           );
         }
         const closing = [yearId];
-        if (dto.active === true) {
+        if (nextActive === true) {
           closing.push(...(await this.activeYearIds(tx, yearId)));
         }
         await this.lockEcclesiasticalYears(tx, closing);
-        if (dto.active === true) {
+        if (nextActive === true) {
           await tx.ecclesiastical_years.updateMany({
             where: { active: true, NOT: { year_id: yearId } },
             data: { active: false, modified_at: new Date() },
@@ -1217,7 +1419,7 @@ export class AdminReferenceService {
           data: {
             ...(dto.start_date ? { start_date: startDate } : {}),
             ...(dto.end_date ? { end_date: endDate } : {}),
-            ...(typeof dto.active === 'boolean' ? { active: dto.active } : {}),
+            ...(typeof nextActive === 'boolean' ? { active: nextActive } : {}),
             modified_at: new Date(),
           },
         });
@@ -1240,19 +1442,7 @@ export class AdminReferenceService {
   async deleteEcclesiasticalYear(yearId: number, actorId: string) {
     await this.ensureEcclesiasticalYearExists(yearId);
 
-    const activeAssignments = await this.prisma.club_role_assignments.count({
-      where: {
-        ecclesiastical_year_id: yearId,
-        active: true,
-      },
-    });
-
-    if (activeAssignments > 0) {
-      throw new AppConflictException(
-        ErrorCode.ADMIN_ECCLESIASTICAL_YEAR_HAS_ACTIVE_ASSIGNMENTS,
-        { id: yearId },
-      );
-    }
+    await this.assertCanDeactivateEcclesiasticalYear(yearId);
 
     const year = await this.prisma.$transaction(async (tx) => {
       await lockInvestitureAuthorizationYear(tx, yearId);
@@ -1276,6 +1466,24 @@ export class AdminReferenceService {
     this.ecclesiasticalYears.invalidateCurrentYearCache();
 
     return year;
+  }
+
+  private async assertCanDeactivateEcclesiasticalYear(
+    yearId: number,
+  ): Promise<void> {
+    const count = await this.prisma.club_role_assignments.count({
+      where: {
+        ecclesiastical_year_id: yearId,
+        active: true,
+      },
+    });
+    if (count > 0) {
+      throw catalogInUseConflict(
+        ErrorCode.ADMIN_ECCLESIASTICAL_YEAR_HAS_ACTIVE_ASSIGNMENTS,
+        yearId,
+        count,
+      );
+    }
   }
 
   async listHonorCategories(
@@ -1378,9 +1586,19 @@ export class AdminReferenceService {
     id: number,
     dto: UpdateHonorCategoryDto,
     actorId: string,
+    canChangeStatus = false,
   ): Promise<HonorCategoryRecord> {
     this.translationService.validateTranslations(dto.translations);
-    await this.ensureHonorCategoryExists(id);
+    const currentRecord = await this.ensureHonorCategoryExists(id);
+    const statusChange = resolveCatalogStatusChange(
+      currentRecord.active,
+      dto.active,
+      canChangeStatus,
+    );
+    if (statusChange === 'deactivate') {
+      await this.assertCanDeactivateHonorCategory(id);
+    }
+    const nextActive = statusChange === 'none' ? undefined : dto.active;
 
     const name = dto.name ? this.normalizeName(dto.name) : undefined;
     if (name) {
@@ -1398,9 +1616,7 @@ export class AdminReferenceService {
             ? { description: mainDto.description }
             : {}),
           ...(mainDto.icon !== undefined ? { icon: mainDto.icon } : {}),
-          ...(typeof mainDto.active === 'boolean'
-            ? { active: mainDto.active }
-            : {}),
+          ...(typeof nextActive === 'boolean' ? { active: nextActive } : {}),
           modified_at: new Date(),
         },
         include: {
@@ -1433,18 +1649,7 @@ export class AdminReferenceService {
   ): Promise<HonorCategoryRecord> {
     await this.ensureHonorCategoryExists(id);
 
-    const inUseCount = await this.prisma.honors.count({
-      where: {
-        honors_category_id: id,
-        active: true,
-      },
-    });
-
-    if (inUseCount > 0) {
-      throw new AppConflictException(ErrorCode.ADMIN_HONOR_CATEGORY_IN_USE, {
-        id,
-      });
-    }
+    await this.assertCanDeactivateHonorCategory(id);
 
     const category = await this.prisma.honors_categories.update({
       where: { honor_category_id: id },
@@ -1462,6 +1667,22 @@ export class AdminReferenceService {
     this.logMutation('delete', 'honors_categories', id, actorId);
     await this.catalogCache.bumpEpoch(HONORS_CACHE_NAMESPACE);
     return category;
+  }
+
+  private async assertCanDeactivateHonorCategory(id: number): Promise<void> {
+    const count = await this.prisma.honors.count({
+      where: {
+        honors_category_id: id,
+        active: true,
+      },
+    });
+    if (count > 0) {
+      throw catalogInUseConflict(
+        ErrorCode.ADMIN_HONOR_CATEGORY_IN_USE,
+        id,
+        count,
+      );
+    }
   }
 
   private parseCatalogDate(value: string): Date {

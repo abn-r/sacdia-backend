@@ -15,7 +15,12 @@ import {
 } from '@nestjs/common';
 import { ParseUuidParamPipe } from '../common/pipes/parse-uuid-param.pipe';
 import type { Request as ExpressRequest } from 'express';
-import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
+import {
+  ApiBearerAuth,
+  ApiOkResponse,
+  ApiOperation,
+  ApiTags,
+} from '@nestjs/swagger';
 import {
   AuthorizationResource,
   RequirePermissions,
@@ -38,6 +43,7 @@ import {
   CreateHonorCategoryDto,
   HonorCategoryListQueryDto,
   CreateMedicineDto,
+  CatalogsSummaryDto,
   CreateRelationshipTypeDto,
   UpdateActivityTypeDto,
   UpdateAllergyDto,
@@ -50,6 +56,7 @@ import {
   UpdateRelationshipTypeDto,
 } from './dto';
 import { GlobalRole } from '../common/authorization/roles';
+import { canChangeCatalogStatus } from './catalog-status.policy';
 
 @ApiTags('admin-reference')
 @ApiBearerAuth()
@@ -82,6 +89,19 @@ export class AdminReferenceController {
   async invalidateCatalogCache() {
     await this.catalogCache.invalidateAll();
     return { status: 'success', message: 'Caché de catálogos invalidado' };
+  }
+
+  @Get('catalogs/summary')
+  @RequirePermissions('catalogs:read')
+  @ApiOperation({
+    summary: 'Active and inactive row counts for every admin catalog',
+    description:
+      'One entry per catalog slug managed by the panel. certifications counts certification definitions (certifications.active).',
+  })
+  @ApiOkResponse({ type: CatalogsSummaryDto })
+  async getCatalogsSummary() {
+    const data = await this.referenceService.getCatalogsSummary();
+    return { status: 'success', data };
   }
 
   // ========================================
@@ -122,6 +142,7 @@ export class AdminReferenceController {
       activityTypeId,
       dto,
       this.getActorId(req),
+      canChangeCatalogStatus(req, { deletePermission: 'catalogs:delete' }),
     );
     return { status: 'success', data };
   }
@@ -174,6 +195,7 @@ export class AdminReferenceController {
       relationshipTypeId,
       dto,
       this.getActorId(req),
+      canChangeCatalogStatus(req, { deletePermission: 'catalogs:delete' }),
     );
     return { status: 'success', data };
   }
@@ -226,6 +248,7 @@ export class AdminReferenceController {
       allergyId,
       dto,
       this.getActorId(req),
+      canChangeCatalogStatus(req, { deletePermission: 'catalogs:delete' }),
     );
     return { status: 'success', data };
   }
@@ -278,6 +301,7 @@ export class AdminReferenceController {
       diseaseId,
       dto,
       this.getActorId(req),
+      canChangeCatalogStatus(req, { deletePermission: 'catalogs:delete' }),
     );
     return { status: 'success', data };
   }
@@ -333,6 +357,10 @@ export class AdminReferenceController {
       clubIdealId,
       dto,
       this.getActorId(req),
+      canChangeCatalogStatus(req, {
+        deletePermission: 'catalogs:delete',
+        superAdminOnly: true,
+      }),
     );
     return { status: 'success', data };
   }
@@ -393,6 +421,10 @@ export class AdminReferenceController {
       clubTypeId,
       dto,
       this.getActorId(req),
+      canChangeCatalogStatus(req, {
+        deletePermission: 'catalogs:delete',
+        superAdminOnly: true,
+      }),
     );
     return { status: 'success', data };
   }
@@ -454,6 +486,9 @@ export class AdminReferenceController {
       id,
       dto,
       this.getActorId(req),
+      canChangeCatalogStatus(req, {
+        deletePermission: 'honor_categories:delete',
+      }),
     );
     return { status: 'success', data };
   }
@@ -506,6 +541,7 @@ export class AdminReferenceController {
       medicineId,
       dto,
       this.getActorId(req),
+      canChangeCatalogStatus(req, { deletePermission: 'catalogs:delete' }),
     );
     return { status: 'success', data };
   }
@@ -559,6 +595,10 @@ export class AdminReferenceController {
       yearId,
       dto,
       this.getActorId(req),
+      canChangeCatalogStatus(req, {
+        deletePermission: 'ecclesiastical_years:delete',
+        superAdminOnly: true,
+      }),
     );
     return { status: 'success', data };
   }

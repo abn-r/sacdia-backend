@@ -323,10 +323,11 @@ describe('AdminPhaseECatalogsService', () => {
         name: 'Amigo',
         min_duration_years: 1,
         max_duration_years: 2,
+        active: true,
       });
       txMock.classes.update.mockResolvedValue({ class_id: 7, name: 'Amigo' });
 
-      await service.updateClass(7, { active: false }, ACTOR_ID);
+      await service.updateClass(7, { active: false }, ACTOR_ID, true);
 
       const updateArg = txMock.classes.update.mock.calls[0][0];
       expect(updateArg.data).not.toHaveProperty('available_from_year_id');
@@ -920,6 +921,56 @@ describe('AdminPhaseECatalogsService', () => {
       ).rejects.toMatchObject({
         code: ErrorCode.ADMIN_CLASS_PREREQUISITE_NOT_FOUND,
       });
+    });
+  });
+
+  describe('status change through PATCH', () => {
+    it('forbids changing active on a class without the delete permission', async () => {
+      prismaMock.classes.findUnique.mockResolvedValue({
+        class_id: 7,
+        name: 'Amigo',
+        active: true,
+      });
+
+      await expect(
+        service.updateClass(7, { active: false }, ACTOR_ID),
+      ).rejects.toMatchObject({
+        code: ErrorCode.ADMIN_CATALOG_STATUS_FORBIDDEN,
+      });
+      expect(txMock.classes.update).not.toHaveBeenCalled();
+    });
+
+    it('lets a permitted actor reactivate a class module', async () => {
+      prismaMock.class_modules.findUnique.mockResolvedValue({
+        module_id: 3,
+        name: 'Módulo',
+        active: false,
+      });
+      txMock.class_modules.update.mockResolvedValue({
+        module_id: 3,
+        active: true,
+      });
+
+      await service.updateClassModule(3, { active: true }, ACTOR_ID, true);
+
+      expect(txMock.class_modules.update.mock.calls[0][0].data.active).toBe(
+        true,
+      );
+    });
+
+    it('ignores an unchanged active value on a master honor', async () => {
+      prismaMock.master_honors.findUnique.mockResolvedValue({
+        master_honor_id: 5,
+        name: 'Máster',
+        active: true,
+      });
+      txMock.master_honors.update.mockResolvedValue({ master_honor_id: 5 });
+
+      await service.updateMasterHonor(5, { active: true }, ACTOR_ID);
+
+      expect(
+        txMock.master_honors.update.mock.calls[0][0].data,
+      ).not.toHaveProperty('active');
     });
   });
 });
