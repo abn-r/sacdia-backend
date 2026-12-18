@@ -23267,7 +23267,7 @@
     },
     "/api/v1/admin/cron-jobs": {
       "get": {
-        "description": "Allowlist of every @Cron job with its cron expression (5 fields) and time zone. `runnable` is false when the owning provider is not running in this app.",
+        "description": "Allowlist of every @Cron job with its cron expression (5 fields), time zone and `next_run_at` (ISO 8601 UTC from the live scheduler; null when unknown). `runnable` is false when the owning provider is not running in this app.",
         "operationId": "AdminCronJobsController_list_v1",
         "parameters": [],
         "responses": {
@@ -23294,7 +23294,8 @@
                               "schedule",
                               "time_zone",
                               "runnable",
-                              "description"
+                              "description",
+                              "next_run_at"
                             ],
                             "properties": {
                               "job_name": {
@@ -23314,6 +23315,12 @@
                               },
                               "description": {
                                 "type": "string"
+                              },
+                              "next_run_at": {
+                                "type": "string",
+                                "format": "date-time",
+                                "nullable": true,
+                                "description": "Next scheduled tick (ISO 8601 UTC); null when the job is not scheduled in this app"
                               }
                             }
                           }
@@ -23326,7 +23333,7 @@
             }
           },
           "403": {
-            "description": "Caller is not a super-admin"
+            "description": "Caller is not an admin or super-admin"
           }
         },
         "security": [
@@ -23334,7 +23341,7 @@
             "bearer": []
           }
         ],
-        "summary": "List the scheduled jobs that can be run on demand (super-admin)",
+        "summary": "List the scheduled jobs that can be run on demand (admin, super-admin)",
         "tags": [
           "admin"
         ]
