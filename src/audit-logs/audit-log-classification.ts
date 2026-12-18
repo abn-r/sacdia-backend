@@ -146,6 +146,7 @@ const CATEGORY_BY_ENTITY_TYPE: Readonly<Record<string, AuditCategory>> = {
 
   // Sistema (`admin` is NOT here: see ADMIN_ENTITY_TYPES / categoryOfRow)
   'system-config': 'system',
+  system_config: 'system',
   cron_job: 'system',
   notifications: 'system',
   notification_category_settings: 'system',
