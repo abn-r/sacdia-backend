@@ -133,13 +133,14 @@ const cases: JobCase[] = [
   },
   {
     jobName: 'fcm-tokens-stale-cleanup',
-    logsRuns: false,
+    logsRuns: true,
     build: (h) => {
       const work = jest.fn().mockResolvedValue({ count: 0 });
       return {
         instance: new FcmTokensService(
           { user_fcm_tokens: { deleteMany: work } } as never,
           h.runLock,
+          passThroughLogger as never,
         ),
         method: 'cleanupOldTokens',
         work,
@@ -184,7 +185,12 @@ describe.each(cases)('run lock of $jobName', (jobCase) => {
         throw new Error('not found');
       },
     } as unknown as ModuleRef;
-    admin = new AdminCronJobsService(moduleRef, h.runLock, auditLogs as never);
+    admin = new AdminCronJobsService(
+      moduleRef,
+      h.runLock,
+      auditLogs as never,
+      { getCronJob: jest.fn(), getCronJobs: () => new Map() } as never,
+    );
   });
 
   it('is registered under the same name its handler locks with', () => {

@@ -1,6 +1,7 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { ErrorCode } from '../common/errors/error-codes';
 import { CronRunLock } from '../common/services/cron-run-lock.service';
+import { CronRunLogger } from '../common/services/cron-run-logger.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { FcmTokensService } from './fcm-tokens.service';
 
@@ -23,6 +24,11 @@ const mockRunLock = {
       value: await fn(),
     }),
   ),
+};
+
+// Pass-through tracker that mimics CronRunLogger.track (result passthrough, rethrow).
+const mockCronLogger = {
+  track: jest.fn(async (_job: string, fn: () => Promise<unknown>) => fn()),
 };
 
 describe('FcmTokensService', () => {
@@ -63,6 +69,7 @@ describe('FcmTokensService', () => {
         FcmTokensService,
         { provide: PrismaService, useValue: mockPrismaService },
         { provide: CronRunLock, useValue: mockRunLock },
+        { provide: CronRunLogger, useValue: mockCronLogger },
       ],
     }).compile();
 
@@ -499,6 +506,51 @@ describe('FcmTokensService', () => {
         success: true,
         message: 'FCM token unregistered successfully',
       });
+    });
+  });
+
+  describe('cleanupOldTokens (weekly stale cleanup)', () => {
+    it('runs under the run lock and records a cron_run_log row with the deleted count', async () => {
+      mockPrismaService.user_fcm_tokens.deleteMany.mockResolvedValue({
+        count: 4,
+      });
+
+      await service.cleanupOldTokens();
+
+      expect(mockRunLock.runExclusive).toHaveBeenCalledWith(
+        'fcm-tokens-stale-cleanup',
+        expect.any(Number),
+        expect.any(Function),
+      );
+      expect(mockCronLogger.track).toHaveBeenCalledWith(
+        'fcm-tokens-stale-cleanup',
+        expect.any(Function),
+      );
+      await expect(mockCronLogger.track.mock.results[0].value).resolves.toEqual(
+        { itemsProcessed: 4 },
+      );
+    });
+
+    it('lets track record the failure and does not throw out of the cron', async () => {
+      mockPrismaService.user_fcm_tokens.deleteMany.mockRejectedValue(
+        new Error('db down'),
+      );
+
+      await expect(service.cleanupOldTokens()).resolves.toBeUndefined();
+      await expect(mockCronLogger.track.mock.results[0].value).rejects.toThrow(
+        'db down',
+      );
+    });
+
+    it('does not run the delete when the lock is held (runLock records the skipped row)', async () => {
+      mockRunLock.runExclusive.mockResolvedValueOnce({ ran: false });
+
+      await service.cleanupOldTokens();
+
+      expect(mockCronLogger.track).not.toHaveBeenCalled();
+      expect(
+        mockPrismaService.user_fcm_tokens.deleteMany,
+      ).not.toHaveBeenCalled();
     });
   });
 });

@@ -231,8 +231,7 @@ export const CRON_JOB_DEFINITIONS: readonly CronJobDefinition[] = [
     target: FcmTokensService,
     method: 'cleanupOldTokens',
     source: 'notifications/fcm-tokens.service.ts#cleanupOldTokens',
-    description:
-      'Elimina los tokens FCM sin uso en 90 días (no registra ejecución en cron_run_log).',
+    description: 'Semanal: elimina los tokens FCM sin uso en 90 días.',
   },
   {
     jobName: 'quarterly-reports-auto-generate',
@@ -267,9 +266,12 @@ export interface CronJobListItem {
   time_zone: string | null;
   runnable: boolean;
   description: string;
+  /** ISO 8601 UTC of the next scheduled tick; null when not scheduled here. */
+  next_run_at: string | null;
 }
 
-interface CronDecoratorOptions {
+export interface CronDecoratorOptions {
+  name?: string;
   cronTime: unknown;
   timeZone?: string;
 }
@@ -293,12 +295,17 @@ export function toFiveFieldCron(expression: string): string {
     .join(' ');
 }
 
-export function describeCronJob(def: CronJobDefinition): CronJobListItem {
+/** Raw `@Cron` options of the job's method (cronTime exactly as written). */
+export function readCronOptions(
+  def: CronJobDefinition,
+): CronDecoratorOptions | undefined {
   const method = (def.target.prototype as Record<string, unknown>)[def.method];
-  const options = Reflect.getMetadata(
-    SCHEDULE_CRON_OPTIONS,
-    method as object,
-  ) as CronDecoratorOptions | undefined;
+  return Reflect.getMetadata(SCHEDULE_CRON_OPTIONS, method as object) as
+    CronDecoratorOptions | undefined;
+}
+
+export function describeCronJob(def: CronJobDefinition): CronJobListItem {
+  const options = readCronOptions(def);
 
   return {
     job_name: def.jobName,
@@ -306,5 +313,6 @@ export function describeCronJob(def: CronJobDefinition): CronJobListItem {
     time_zone: options?.timeZone ?? null,
     runnable: true,
     description: def.description,
+    next_run_at: null,
   };
 }

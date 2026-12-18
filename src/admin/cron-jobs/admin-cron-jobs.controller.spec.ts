@@ -28,6 +28,7 @@ describe('AdminCronJobsController', () => {
         time_zone: 'UTC',
         runnable: true,
         description: 'x',
+        next_run_at: null,
       },
     ];
     service.list.mockReturnValue(jobs);
@@ -127,7 +128,7 @@ describe('AdminCronJobsController', () => {
     });
   });
 
-  describe('super-admin only', () => {
+  describe('role gate: list = admin + super-admin, run = super-admin only', () => {
     const authorization = {
       isSuperAdmin: jest.fn(),
       hasAnyGlobalRole: jest.fn(),
@@ -146,11 +147,15 @@ describe('AdminCronJobsController', () => {
       }) as unknown as ExecutionContext;
 
     it.each([
-      ['list', AdminCronJobsController.prototype.list],
-      ['run', AdminCronJobsController.prototype.run],
+      [
+        'list',
+        AdminCronJobsController.prototype.list,
+        ['admin', 'assistant-admin', 'super-admin'],
+      ],
+      ['run', AdminCronJobsController.prototype.run, ['super-admin']],
     ])(
-      '%s denies a plain admin (403 GUARD_PERMISSION_DENIED)',
-      async (_n, handler) => {
+      '%s denies a caller without the allowed roles (403 GUARD_PERMISSION_DENIED)',
+      async (_n, handler, roles) => {
         authorization.isSuperAdmin.mockResolvedValue(false);
         authorization.hasAnyGlobalRole.mockResolvedValue(false);
 
@@ -160,12 +165,39 @@ describe('AdminCronJobsController', () => {
           code: ErrorCode.GUARD_PERMISSION_DENIED,
           status: 403,
         });
-        // Only super-admin is accepted: an `admin` role must not be offered.
-        expect(authorization.hasAnyGlobalRole).toHaveBeenCalledWith('someone', [
-          'super-admin',
-        ]);
+        // run must never offer the `admin` role; list offers admin (expanded to assistant-admin) + super-admin.
+        expect(authorization.hasAnyGlobalRole).toHaveBeenCalledWith(
+          'someone',
+          roles,
+        );
       },
     );
+
+    it('run denies an admin even when hasAnyGlobalRole would accept the admin alias', async () => {
+      authorization.isSuperAdmin.mockResolvedValue(false);
+      authorization.hasAnyGlobalRole.mockImplementation(
+        (_u: string, roles: string[]) =>
+          Promise.resolve(roles.includes('admin')),
+      );
+
+      await expect(
+        guard.canActivate(
+          contextFor(AdminCronJobsController.prototype.run as never),
+        ),
+      ).rejects.toMatchObject({ status: 403 });
+    });
+
+    it('list lets an admin through', async () => {
+      authorization.isSuperAdmin.mockResolvedValue(false);
+      authorization.hasAnyGlobalRole.mockImplementation(
+        (_u: string, roles: string[]) =>
+          Promise.resolve(roles.includes('admin')),
+      );
+
+      await expect(
+        guard.canActivate(contextFor(AdminCronJobsController.prototype.list)),
+      ).resolves.toBe(true);
+    });
 
     it.each([
       ['list', AdminCronJobsController.prototype.list],
