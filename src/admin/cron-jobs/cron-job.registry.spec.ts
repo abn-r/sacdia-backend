@@ -141,6 +141,20 @@ describe('cron job registry', () => {
       expect(def.queueBacked).toBe(true);
     });
 
+    it('reads the daily audit retention cron (03:30 Mexico City, queue-backed)', () => {
+      const def = findCronJob('audit-logs-retention')!;
+
+      expect(describeCronJob(def)).toEqual({
+        job_name: 'audit-logs-retention',
+        schedule: '30 3 * * *',
+        time_zone: 'America/Mexico_City',
+        runnable: true,
+        description: def.description,
+        next_run_at: null,
+      });
+      expect(def.queueBacked).toBe(true);
+    });
+
     it('returns a null time zone when the decorator sets none', () => {
       const info = describeCronJob(findCronJob('cron-alert-check')!);
 

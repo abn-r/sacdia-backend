@@ -14,6 +14,7 @@ import { PrismaModule } from './prisma/prisma.module';
 import { PosthogModule } from './posthog/posthog.module';
 import { CommonModule } from './common/common.module';
 import { AuditLogsModule } from './audit-logs/audit-logs.module';
+import { AuditRetentionModule } from './audit-logs/audit-retention/audit-retention.module';
 import { AuthModule } from './auth/auth.module';
 import { UsersModule } from './users/users.module';
 import { EmergencyContactsModule } from './emergency-contacts/emergency-contacts.module';
@@ -226,6 +227,7 @@ import { PermissionsGuard } from './common/guards/permissions.guard';
     CommonModule,
     // Registers HttpAuditInterceptor globally via APP_INTERCEPTOR.
     AuditLogsModule,
+    AuditRetentionModule,
     AuthModule,
     UsersModule,
     EmergencyContactsModule,

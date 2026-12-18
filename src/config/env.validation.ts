@@ -268,6 +268,20 @@ export const envValidationSchema = Joi.object({
   // FAMILY_MAJORITY_RELEASE_DRY_RUN: the release cron computes and logs only.
   FAMILY_MAJORITY_RELEASE_DRY_RUN: Joi.boolean().default(false),
 
+  // Audit-log retention (daily cron, see src/audit-logs/audit-retention).
+  // AUDIT_RETENTION_ENABLED: default false (destructive job, like the FAMILY_*
+  // flags): exports rows without event_key older than AUDIT_RETENTION_MONTHS to
+  // R2 and then deletes them. Rows with event_key (critical) are never deleted.
+  AUDIT_RETENTION_ENABLED: Joi.boolean().default(false),
+  // AUDIT_RETENTION_MONTHS: default 24. Not range-checked here on purpose: the
+  // job treats an invalid or <= 0 value as "disabled" and logs a warning.
+  AUDIT_RETENTION_MONTHS: Joi.number().default(24),
+  // Private archive bucket of the exported rows. Optional at boot: without it
+  // the retention job fails closed and deletes nothing.
+  R2_BUCKET_AUDIT_ARCHIVE: Joi.string().optional(),
+  R2_PUBLIC_URL_AUDIT_ARCHIVE: Joi.string().uri().optional(),
+  R2_KEY_PREFIX_AUDIT_ARCHIVE: Joi.string().allow('').optional(),
+
   // BullMQ workers - idle Redis command budget (see bullmq-workers.config.ts).
   // Master switch: false creates no worker in this process (producers still
   // enqueue, nothing consumes). Default true.

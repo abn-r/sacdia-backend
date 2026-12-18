@@ -847,6 +847,17 @@ export class R2FileStorageService implements FileStorageService {
           ),
           isPublic: false,
         };
+      case StorageBucketAlias.AUDIT_ARCHIVE:
+        return {
+          bucket: this.getRequiredEnv('R2_BUCKET_AUDIT_ARCHIVE'),
+          // PRIVATE bucket: never served from a public URL.
+          publicBaseUrl: this.getOptionalEnv('R2_PUBLIC_URL_AUDIT_ARCHIVE'),
+          keyPrefix: this.getOptionalEnv(
+            'R2_KEY_PREFIX_AUDIT_ARCHIVE',
+            'audit-logs/archive',
+          ),
+          isPublic: false,
+        };
       default:
         throw new AppInternalServerErrorException(
           ErrorCode.R2_VALIDATION_FAILED,

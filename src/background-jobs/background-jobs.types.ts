@@ -23,6 +23,7 @@ export const BackgroundJobName = {
   INSURANCE_DEADLINE_REMINDER: 'insurance-deadline-reminder.hourly',
   RANKINGS_RECALCULATE: 'rankings.recalculate',
   DATA_EXPORT_GENERATE: 'data-export.generate',
+  AUDIT_LOGS_RETENTION: 'audit-logs.retention',
 } as const;
 
 export type BackgroundJobName =
@@ -72,6 +73,10 @@ export interface DataExportGeneratePayload {
   userId: string;
 }
 
+export interface AuditLogsRetentionPayload extends ManualTriggerPayload {
+  triggeredAt: string; // ISO 8601
+}
+
 // ---------------------------------------------------------------------------
 // Discriminated-union payload map — allows typed job.data per job.name
 // ---------------------------------------------------------------------------
@@ -84,6 +89,7 @@ export type BackgroundJobPayloadMap = {
   [BackgroundJobName.INSURANCE_DEADLINE_REMINDER]: InsuranceDeadlineReminderPayload;
   [BackgroundJobName.RANKINGS_RECALCULATE]: RankingsRecalculatePayload;
   [BackgroundJobName.DATA_EXPORT_GENERATE]: DataExportGeneratePayload;
+  [BackgroundJobName.AUDIT_LOGS_RETENTION]: AuditLogsRetentionPayload;
 };
 
 // ---------------------------------------------------------------------------
@@ -99,4 +105,5 @@ export const MAP_JOB_TO_CRON_KEY: Partial<Record<BackgroundJobName, string>> = {
   [BackgroundJobName.INSURANCE_DEADLINE_REMINDER]:
     'insurance-deadline-reminder',
   [BackgroundJobName.RANKINGS_RECALCULATE]: 'rankings-recalculate',
+  [BackgroundJobName.AUDIT_LOGS_RETENTION]: 'audit-logs-retention',
 };

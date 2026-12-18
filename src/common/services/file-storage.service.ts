@@ -79,6 +79,17 @@ export enum StorageBucketAlias {
    * R2_KEY_PREFIX_CAMPOREE_EVENT_ATTACHMENTS (default camporee-events).
    */
   CAMPOREE_EVENT_ATTACHMENTS = 'CAMPOREE_EVENT_ATTACHMENTS',
+  /**
+   * PRIVATE archive of audit_logs rows exported by the retention job
+   * (NDJSON gzip, key audit-logs/archive/YYYY/MM/<run>-part-<n>.ndjson.gz).
+   * Never public, never served by the API. Do NOT put a lifecycle/expiry rule
+   * on it: it is the only copy of the purged rows.
+   * Env vars: R2_BUCKET_AUDIT_ARCHIVE (required to use the retention job; the
+   * job fails closed and deletes nothing without it). Optional:
+   * R2_PUBLIC_URL_AUDIT_ARCHIVE (never used to serve files),
+   * R2_KEY_PREFIX_AUDIT_ARCHIVE (default audit-logs/archive).
+   */
+  AUDIT_ARCHIVE = 'AUDIT_ARCHIVE',
 }
 
 export type UploadFileOptions = {
