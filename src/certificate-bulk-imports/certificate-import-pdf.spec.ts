@@ -1,8 +1,9 @@
-import { spawnSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { ChildProcess, spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync, symlinkSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { createRequire } from 'node:module';
 import { deflateSync } from 'node:zlib';
-import { Worker } from 'node:worker_threads';
 import { HttpException } from '@nestjs/common';
 import { PDFDocument } from 'pdf-lib';
 import PDFKit from 'pdfkit';
@@ -15,8 +16,10 @@ import {
   PDF_VALIDATION_RSS_BUDGET_BYTES,
   PDF_WORKER_BUNDLE_MISSING,
   PDF_WORKER_EXIT_TIMEOUT,
+  PDF_WORKER_HEAP_UNCAPPED,
   PDF_WORKER_MAX_WAITING,
   PDF_WORKER_STARTUP_DEADLINE_MS,
+  buildPdfChildEnv,
   pdfValidationActiveWorkers,
   pdfValidationWorkerPeak,
   resetPdfValidationWorkerPeak,
@@ -611,13 +614,66 @@ describe('assertCertificateImportPdf', () => {
       backendRoot,
       'test/certificate-bulk-imports/rss-budget-probe.ts',
     );
+    // Render runs the compiled worker, not tsx, whose loader adds ~25 MiB to
+    // the child. Transpile the worker with the esbuild that tsx ships into a
+    // temp dir (never next to the module); node_modules is linked so its
+    // external imports resolve.
+    const compiledDir = mkdtempSync(join(tmpdir(), 'pdf-worker-'));
+    try {
+      symlinkSync(
+        join(backendRoot, 'node_modules'),
+        join(compiledDir, 'node_modules'),
+      );
+      const esbuildPath = createRequire(__filename).resolve('esbuild', {
+        paths: [dirname(createRequire(__filename).resolve('tsx'))],
+      });
+      const { buildSync } = require(esbuildPath) as typeof import('esbuild');
+      const workerFile = join(compiledDir, 'certificate-import-pdf.worker.js');
+      buildSync({
+        entryPoints: [join(__dirname, 'certificate-import-pdf.worker.ts')],
+        bundle: true,
+        platform: 'node',
+        packages: 'external',
+        format: 'cjs',
+        target: 'node24',
+        outfile: workerFile,
+      });
+      assertRssBudget(backendRoot, probe, workerFile);
+    } finally {
+      rmSync(compiledDir, { recursive: true, force: true });
+    }
+  }, 300_000);
+
+  function assertRssBudget(
+    backendRoot: string,
+    probe: string,
+    workerFile: string,
+  ): void {
     // One process per scenario: pages freed by an earlier scenario would be
-    // reused and hide the next one's growth.
+    // reused and hide the next one's growth. The probe parent runs with the
+    // flags of Render's start command (render.yaml) and no heap flags in
+    // NODE_OPTIONS, so it reproduces production whatever launched jest.
     const rows = RSS_PROBE_ROWS.map((name) => {
       const result = spawnSync(
         process.execPath,
-        ['--expose-gc', '--import', 'tsx', probe, name],
-        { cwd: backendRoot, encoding: 'utf8', timeout: 60_000 },
+        [
+          '--max-old-space-size=320',
+          '--max-semi-space-size=2',
+          '--expose-gc',
+          '--import',
+          'tsx',
+          probe,
+          name,
+        ],
+        {
+          cwd: backendRoot,
+          encoding: 'utf8',
+          timeout: 60_000,
+          env: {
+            ...buildPdfChildEnv(process.env),
+            RSS_PROBE_WORKER_FILE: workerFile,
+          },
+        },
       );
       expect(result.status).toBe(0);
       const [row] = JSON.parse(result.stdout) as {
@@ -658,7 +714,7 @@ describe('assertCertificateImportPdf', () => {
     // expected result, so 'ok' means all three agreed.
     expect(outcome('xref20Mx3')).toBe('ok');
     expect(outcome('inflateBombx3')).toBe('ok');
-  }, 300_000);
+  }
 
   it('does not keep the xref ref pool in the calling process', () => {
     const backendRoot = join(__dirname, '../..');
@@ -683,7 +739,7 @@ describe('assertCertificateImportPdf', () => {
     expect(measured.delta).toBeLessThan(16 * 1024 * 1024);
   }, 60_000);
 
-  it('cuts a huge xref field width with one worker and still validates the next PDF', async () => {
+  it('cuts a huge xref field width with one child and still validates the next PDF', async () => {
     resetPdfValidationWorkerPeak();
     const bomb = xrefHugeFieldWidth(1_500_000_000);
     const normal = await pdf(1);
@@ -764,7 +820,7 @@ describe('assertCertificateImportPdf', () => {
     };
   }
 
-  it('rejects the validation that does not fit behind the single worker', async () => {
+  it('rejects the validation that does not fit behind the single child', async () => {
     resetPdfValidationWorkerPeak();
     const files = await Promise.all(Array.from({ length: 6 }, () => pdf(1)));
     const results = await Promise.all(
@@ -790,9 +846,9 @@ describe('assertCertificateImportPdf', () => {
     expect(pdfValidationWorkerPeak()).toBe(1);
   });
 
-  it('rejects a worker that misses the startup deadline and terminates it', async () => {
+  it('rejects a child that misses the startup deadline and kills it', async () => {
     const clock = manualClock();
-    const terminate = jest.spyOn(Worker.prototype, 'terminate');
+    const kill = jest.spyOn(ChildProcess.prototype, 'kill');
     try {
       const pending = assertCertificateImportPdf(await pdf(1), {
         schedule: clock.schedule,
@@ -802,9 +858,9 @@ describe('assertCertificateImportPdf', () => {
       clock.advance(10_000);
       await expect(pending).rejects.toThrow('CERTIFICATE_IMPORT_PDF_INVALID');
       expect(Date.now() - started).toBeLessThan(500);
-      expect(terminate).toHaveBeenCalled();
+      expect(kill).toHaveBeenCalledWith('SIGKILL');
     } finally {
-      terminate.mockRestore();
+      kill.mockRestore();
     }
   });
 
@@ -817,6 +873,90 @@ describe('assertCertificateImportPdf', () => {
     });
     clock.advance(9_000);
     await expect(pending).resolves.toBe(1);
+  });
+
+  it('rejects as invalid when the child dies before its result', async () => {
+    await expect(
+      assertCertificateImportPdf(await pdf(1), {
+        onChildSpawned: (child) => child.kill('SIGKILL'),
+      }),
+    ).rejects.toThrow('CERTIFICATE_IMPORT_PDF_INVALID');
+    expect(pdfValidationActiveWorkers()).toBe(0);
+  });
+
+  it('refuses to parse when a heap flag uncaps the child and reports a service failure', async () => {
+    const logs: string[] = [];
+    const failure = await assertCertificateImportPdf(await pdf(1), {
+      extraExecArgv: ['--max-old-space-size=512'],
+      logError: (message) => logs.push(message),
+    }).catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(Error);
+    expect(failure).not.toBeInstanceOf(HttpException);
+    expect((failure as Error).message).toBe(PDF_WORKER_HEAP_UNCAPPED);
+    expect(logs).toHaveLength(1);
+    expect(logs[0]).toMatch(
+      new RegExp(`^${PDF_WORKER_HEAP_UNCAPPED}: \\d+ MiB$`),
+    );
+    expect(Number(logs[0].match(/(\d+) MiB/)![1])).toBeGreaterThan(128);
+    expect(JSON.stringify(logs)).not.toContain('%PDF');
+  });
+
+  it('still validates when the parent runs with a larger --max-old-space-size', () => {
+    const backendRoot = join(__dirname, '../..');
+    const probe = join(
+      backendRoot,
+      'test/certificate-bulk-imports/rss-budget-probe.ts',
+    );
+    const result = spawnSync(
+      process.execPath,
+      ['--import', 'tsx', probe, 'pages1'],
+      {
+        cwd: backendRoot,
+        encoding: 'utf8',
+        timeout: 60_000,
+        env: { ...process.env, NODE_OPTIONS: '--max-old-space-size=1024' },
+      },
+    );
+    expect(result.status).toBe(0);
+    const [row] = JSON.parse(result.stdout) as { outcome: string }[];
+    expect(row.outcome).toBe('ok');
+  }, 60_000);
+
+  describe('buildPdfChildEnv', () => {
+    it('passes only the allowlisted variables', () => {
+      expect(
+        buildPdfChildEnv({
+          PATH: '/bin',
+          NODE_ENV: 'production',
+          TZ: 'UTC',
+          LANG: 'en_US.UTF-8',
+          LC_ALL: 'C',
+          DATABASE_URL: 'postgres://secret',
+          BETTER_AUTH_SECRET: 'secret',
+        }),
+      ).toEqual({
+        PATH: '/bin',
+        NODE_ENV: 'production',
+        TZ: 'UTC',
+        LANG: 'en_US.UTF-8',
+        LC_ALL: 'C',
+      });
+    });
+
+    it('drops NODE_OPTIONS whatever it holds', () => {
+      const env = buildPdfChildEnv({
+        PATH: '/bin',
+        NODE_OPTIONS: '--max-old-space-size=6000 --no-warnings',
+      });
+      expect('NODE_OPTIONS' in env).toBe(false);
+      expect(env).toEqual({ PATH: '/bin' });
+    });
+
+    it('omits absent variables and never mutates its input', () => {
+      const input = { DATABASE_URL: 'x', NODE_OPTIONS: '--trace-gc' };
+      expect(buildPdfChildEnv(input)).toEqual({});
+      expect(input).toEqual({ DATABASE_URL: 'x', NODE_OPTIONS: '--trace-gc' });
+    });
   });
 
   it('does not charge queue wait against the parse deadline', async () => {
@@ -974,15 +1114,15 @@ describe('assertCertificateImportPdf', () => {
     }
   });
 
-  it('does not start the next worker before terminate exits', async () => {
+  it('does not start the next child before the killed one exits', async () => {
     const clock = manualClock();
     const logs: string[] = [];
-    const leaked: Worker[] = [];
-    const terminate = jest
-      .spyOn(Worker.prototype, 'terminate')
-      .mockImplementation(function (this: Worker) {
+    const leaked: ChildProcess[] = [];
+    const kill = jest
+      .spyOn(ChildProcess.prototype, 'kill')
+      .mockImplementation(function (this: ChildProcess) {
         leaked.push(this);
-        return new Promise<number>(() => undefined);
+        return true;
       });
     try {
       resetPdfValidationWorkerPeak();
@@ -992,7 +1132,6 @@ describe('assertCertificateImportPdf', () => {
         startupDeadlineMs: 10_000,
         parseDeadlineMs: 2_000,
         workerExitWaitMs: 8_000,
-        holdExit: true,
         logError: (message) => logs.push(message),
       });
       await expect(first).resolves.toBe(1);
@@ -1002,7 +1141,6 @@ describe('assertCertificateImportPdf', () => {
         parseDeadlineMs: 2_000,
         workerExitWaitMs: 8_000,
         queueWaitMs: 30_000,
-        holdExit: true,
         beforeWorker: () => {
           secondEntered = true;
         },
@@ -1028,20 +1166,20 @@ describe('assertCertificateImportPdf', () => {
       expect(pdfValidationWorkerPeak()).toBe(1);
       expect(logs).toEqual([]);
     } finally {
-      terminate.mockRestore();
-      await Promise.all(leaked.map((worker) => worker.terminate()));
+      kill.mockRestore();
+      for (const child of leaked) child.kill('SIGKILL');
     }
   });
 
-  it('logs and releases the slot when terminate misses its deadline', async () => {
+  it('logs and releases the slot when the kill misses its deadline', async () => {
     const clock = manualClock();
     const logs: string[] = [];
-    const leaked: Worker[] = [];
-    const terminate = jest
-      .spyOn(Worker.prototype, 'terminate')
-      .mockImplementation(function (this: Worker) {
+    const leaked: ChildProcess[] = [];
+    const kill = jest
+      .spyOn(ChildProcess.prototype, 'kill')
+      .mockImplementation(function (this: ChildProcess) {
         leaked.push(this);
-        return new Promise<number>(() => undefined);
+        return true;
       });
     try {
       resetPdfValidationWorkerPeak();
@@ -1051,7 +1189,6 @@ describe('assertCertificateImportPdf', () => {
         startupDeadlineMs: 10_000,
         parseDeadlineMs: 2_000,
         workerExitWaitMs: 8_000,
-        holdExit: true,
         logError: (message) => logs.push(message),
       });
       await expect(first).resolves.toBe(1);
@@ -1061,7 +1198,6 @@ describe('assertCertificateImportPdf', () => {
         parseDeadlineMs: 2_000,
         workerExitWaitMs: 8_000,
         queueWaitMs: 30_000,
-        holdExit: true,
         beforeWorker: () => {
           secondEntered = true;
         },
@@ -1077,12 +1213,12 @@ describe('assertCertificateImportPdf', () => {
       await expect(second).resolves.toBe(1);
       expect(pdfValidationWorkerPeak()).toBe(1);
     } finally {
-      terminate.mockRestore();
-      await Promise.all(leaked.map((worker) => worker.terminate()));
+      kill.mockRestore();
+      for (const child of leaked) child.kill('SIGKILL');
     }
   });
 
-  it('rejects a full confirm queue with 429 PDF_BUSY and no worker', async () => {
+  it('rejects a full confirm queue with 429 PDF_BUSY and no child', async () => {
     const clock = manualClock();
     let releaseHold: () => void = () => undefined;
     const hold = new Promise<void>((resolve) => {

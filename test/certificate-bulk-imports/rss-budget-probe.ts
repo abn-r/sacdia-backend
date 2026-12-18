@@ -1,6 +1,10 @@
+import { execFile, type ChildProcess } from 'node:child_process';
 import { performance } from 'node:perf_hooks';
 import { PDFDocument, PDFName } from 'pdf-lib';
-import { assertCertificateImportPdf } from '../../src/certificate-bulk-imports/certificate-import-pdf';
+import {
+  assertCertificateImportPdf,
+  type PdfValidationOptions,
+} from '../../src/certificate-bulk-imports/certificate-import-pdf';
 import {
   flateObjStmAtCap,
   flateObjStmOverCap,
@@ -15,8 +19,60 @@ type Row = {
   name: string;
   fileBytes: number;
   ms: number;
+  /** Parent peak growth plus the largest child peak RSS. */
   rssDelta: number;
+  parentDelta: number;
+  childPeak: number;
   outcome: string;
+};
+
+/**
+ * One validation adds the parent's growth plus the child's whole RSS. The
+ * child reports its kernel peak (`maxRSS`, KiB) with the result, which a
+ * child killed by V8 OOM never sends, so `ps` samples every child too and the
+ * larger of the two counts. Children run one at a time (single slot), so the
+ * largest peak is the one that adds to the instance.
+ */
+let childPeak = 0;
+
+function psRssBytes(pid: number): Promise<number> {
+  return new Promise((resolve) => {
+    execFile('ps', ['-o', 'rss=', '-p', String(pid)], (error, stdout) => {
+      const kb = Number(stdout.trim());
+      resolve(error || !Number.isFinite(kb) ? 0 : kb * 1024);
+    });
+  });
+}
+
+function trackChild(child: ChildProcess): void {
+  child.on('message', (message: { maxRssKb?: number }) => {
+    if (typeof message?.maxRssKb === 'number') {
+      childPeak = Math.max(childPeak, message.maxRssKb * 1024);
+    }
+  });
+  const pid = child.pid;
+  if (pid === undefined) return;
+  let alive = true;
+  child.once('exit', () => {
+    alive = false;
+  });
+  void (async () => {
+    while (alive) {
+      childPeak = Math.max(childPeak, await psRssBytes(pid));
+      await new Promise((resolve) => setTimeout(resolve, 2));
+    }
+  })();
+}
+
+/**
+ * RSS_PROBE_WORKER_FILE launches that compiled worker file instead of the
+ * .ts one under tsx, which is the baseline Render runs.
+ */
+const probeOptions: PdfValidationOptions = {
+  onChildSpawned: trackChild,
+  ...(process.env.RSS_PROBE_WORKER_FILE
+    ? { workerFilename: process.env.RSS_PROBE_WORKER_FILE }
+    : {}),
 };
 
 async function textPdf(pages: number): Promise<Buffer> {
@@ -55,6 +111,7 @@ async function peakRss(
 ): Promise<Row> {
   const collect = (global as typeof globalThis & { gc?: () => void }).gc;
   collect?.();
+  childPeak = 0;
   const before = process.memoryUsage().rss;
   let peak = before;
   const timer = setInterval(() => {
@@ -79,19 +136,21 @@ async function peakRss(
     name,
     fileBytes,
     ms: Math.round(performance.now() - started),
-    rssDelta: peak - before,
+    rssDelta: peak - before + childPeak,
+    parentDelta: peak - before,
+    childPeak,
     outcome,
   };
 }
 
 async function settled(bytes: Buffer): Promise<string> {
-  return assertCertificateImportPdf(bytes).then(
+  return assertCertificateImportPdf(bytes, probeOptions).then(
     () => 'accepted',
     (error: unknown) => (error instanceof Error ? error.message : 'error'),
   );
 }
 
-/** Three callers at once. The single worker slot serializes them. */
+/** Three callers at once. The single child slot serializes them. */
 async function threeAtOnce(bytes: Buffer, expected: string): Promise<void> {
   const results = await Promise.all([
     settled(bytes),
@@ -104,9 +163,11 @@ async function threeAtOnce(bytes: Buffer, expected: string): Promise<void> {
 }
 
 /**
- * Largest heavy legitimate shapes the 48/16 MiB worker heap still parses:
- * 5 pages and 14000 link annotations (16000 still parse; 18000 dies with
- * ERR_WORKER_OUT_OF_MEMORY before any decode cap matters).
+ * Heavy legitimate shape: 5 pages and 14000 link annotations. With the child
+ * heap caps (old space 48 MiB, semi-space 5 MiB) measured 2026-12-18 on the
+ * compiled worker: 5 pages with 14000, 16000, 18000 and 20000 annotations
+ * validate, 25000 and above are rejected. The old 48/16 worker thread
+ * stopped near 16000. Re-measure if the heap caps change.
  */
 const HEAVY_ANNOTATIONS_PER_PAGE = 2800;
 
@@ -188,7 +249,7 @@ async function main(): Promise<void> {
     const bytes = await scenario.make();
     const run = scenario.concurrent
       ? () => threeAtOnce(bytes, scenario.concurrent as string)
-      : () => assertCertificateImportPdf(bytes);
+      : () => assertCertificateImportPdf(bytes, probeOptions);
     rows.push(await peakRss(name, bytes, run));
   }
   process.stdout.write(JSON.stringify(rows));
