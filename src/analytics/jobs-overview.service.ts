@@ -11,6 +11,8 @@ import { NOTIFICATIONS_QUEUE } from '../notifications/notifications.processor';
 import { ACHIEVEMENTS_QUEUE } from '../achievements/achievements.constants';
 import { EMAIL_QUEUE } from '../common/email/email.queue';
 import { BACKGROUND_JOBS_QUEUE } from '../background-jobs/background-jobs.types';
+import { MASTER_HONORS_QUEUE } from '../honors/master-honors.constants';
+import { CERTIFICATE_OCR_QUEUE } from '../certificate-bulk-imports/ocr/certificate-ocr.queue';
 import { sanitizeFailureReason } from '../common/utils/sanitize-failure-reason';
 
 export interface JobCounts {
@@ -48,15 +50,29 @@ export class JobsOverviewService {
     private readonly emailQueue: Queue,
     @InjectQueue(BACKGROUND_JOBS_QUEUE)
     private readonly backgroundJobsQueue: Queue,
+    @InjectQueue(MASTER_HONORS_QUEUE)
+    private readonly masterHonorsQueue: Queue,
+    @InjectQueue(CERTIFICATE_OCR_QUEUE)
+    private readonly certificateOcrQueue: Queue,
   ) {}
 
+  /** Single name -> queue map; insertion order is the order of the response. */
+  private queueMap(): Record<string, Queue> {
+    return {
+      [NOTIFICATIONS_QUEUE]: this.notificationsQueue,
+      [EMAIL_QUEUE]: this.emailQueue,
+      [ACHIEVEMENTS_QUEUE]: this.achievementsQueue,
+      [BACKGROUND_JOBS_QUEUE]: this.backgroundJobsQueue,
+      [MASTER_HONORS_QUEUE]: this.masterHonorsQueue,
+      [CERTIFICATE_OCR_QUEUE]: this.certificateOcrQueue,
+    };
+  }
+
   async getOverview(): Promise<JobsOverviewDto> {
-    const queues: Array<{ name: string; queue: Queue }> = [
-      { name: NOTIFICATIONS_QUEUE, queue: this.notificationsQueue },
-      { name: ACHIEVEMENTS_QUEUE, queue: this.achievementsQueue },
-      { name: EMAIL_QUEUE, queue: this.emailQueue },
-      { name: BACKGROUND_JOBS_QUEUE, queue: this.backgroundJobsQueue },
-    ];
+    const queues = Object.entries(this.queueMap()).map(([name, queue]) => ({
+      name,
+      queue,
+    }));
 
     const queueStats: JobCounts[] = await Promise.all(
       queues.map(async ({ name, queue }) => {
@@ -99,7 +115,7 @@ export class JobsOverviewService {
     const recent_failed = failedGroups
       .flat()
       .sort((a, b) => (b.timestamp ?? '').localeCompare(a.timestamp ?? ''))
-      .slice(0, 20);
+      .slice(0, 50);
 
     return { queues: queueStats, recent_failed };
   }
@@ -117,14 +133,7 @@ export class JobsOverviewService {
     delayed: number;
     paused: boolean;
   }> {
-    const queueMap: Record<string, Queue> = {
-      [NOTIFICATIONS_QUEUE]: this.notificationsQueue,
-      [ACHIEVEMENTS_QUEUE]: this.achievementsQueue,
-      [EMAIL_QUEUE]: this.emailQueue,
-      [BACKGROUND_JOBS_QUEUE]: this.backgroundJobsQueue,
-    };
-
-    const queue = queueMap[queueName];
+    const queue = this.queueMap()[queueName];
     if (!queue) {
       throw new AppNotFoundException(ErrorCode.ANALYTICS_QUEUE_NOT_FOUND);
     }
@@ -152,13 +161,7 @@ export class JobsOverviewService {
       );
     }
 
-    const queueMap: Record<string, Queue> = {
-      [NOTIFICATIONS_QUEUE]: this.notificationsQueue,
-      [ACHIEVEMENTS_QUEUE]: this.achievementsQueue,
-      [EMAIL_QUEUE]: this.emailQueue,
-      [BACKGROUND_JOBS_QUEUE]: this.backgroundJobsQueue,
-    };
-    const queue = queueMap[queueName];
+    const queue = this.queueMap()[queueName];
     if (!queue)
       throw new AppNotFoundException(ErrorCode.ANALYTICS_QUEUE_NOT_FOUND);
 
