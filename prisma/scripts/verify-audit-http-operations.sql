@@ -37,11 +37,16 @@ BEGIN
     RAISE EXCEPTION '_prisma_migrations row for 20260812190000_audit_http_operations is missing or unfinished';
   END IF;
 
-  -- Round-trip probe: insert an http-source row and remove it.
-  INSERT INTO audit_logs (entity_type, entity_id, action, source, request_context, result, actor_kind, summary)
-  VALUES ('audit_verify', 'probe', 'UPDATED', 'http',
-          '{"method": "PATCH", "status_code": 200}', 'succeeded', 'user',
-          'verify-audit-http-operations probe');
-  DELETE FROM audit_logs
-  WHERE entity_type = 'audit_verify' AND entity_id = 'probe';
+  -- Round-trip probe: insert an http-source row inside a subtransaction and
+  -- roll it back. audit_logs is append-only (20261217190000), so the probe
+  -- cannot be deleted afterwards; raising inside the block undoes the insert.
+  BEGIN
+    INSERT INTO audit_logs (entity_type, entity_id, action, source, request_context, result, actor_kind, summary)
+    VALUES ('audit_verify', 'probe', 'UPDATED', 'http',
+            '{"method": "PATCH", "status_code": 200}', 'succeeded', 'user',
+            'verify-audit-http-operations probe');
+    RAISE EXCEPTION USING ERRCODE = 'P0099', MESSAGE = 'audit_verify probe rollback';
+  EXCEPTION WHEN SQLSTATE 'P0099' THEN
+    NULL;
+  END;
 END $$;

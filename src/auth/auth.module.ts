@@ -21,6 +21,7 @@ import { LoginFailureCounter } from './login-failure-counter';
 import { OnboardingModeModule } from '../post-registration/onboarding/onboarding-mode.module';
 import { LinkedDeviceModule } from './device/linked-device.module';
 import { DeviceAuthController } from './device/device-auth.controller';
+import { AuthAuditModule } from './auth-audit.module';
 
 @Module({
   imports: [
@@ -57,6 +58,8 @@ import { DeviceAuthController } from './device/device-auth.controller';
     // The per-request device check (JwtStrategy), device refresh/logout and the
     // session revoke hooks. Auth -> LinkedDevice only: that module never imports Auth.
     LinkedDeviceModule,
+    // Attributed LOGIN / LOGIN_FAILED / LOGOUT audit events.
+    AuthAuditModule,
   ],
   controllers: [
     AuthController,

@@ -1080,7 +1080,7 @@
             "name": "actor_user_id",
             "required": false,
             "in": "query",
-            "description": "Filter by actor user UUID",
+            "description": "Filter by actor user UUID, or `none` for rows without an actor",
             "schema": {
               "type": "string"
             }
@@ -1155,6 +1155,82 @@
             }
           },
           {
+            "name": "q",
+            "required": false,
+            "in": "query",
+            "description": "Free text (max 100). Matches summary, exact entity_id, exact audit_log_id (numeric), exact IP or the actor name",
+            "schema": {
+              "maxLength": 100,
+              "type": "string"
+            }
+          },
+          {
+            "name": "category",
+            "required": false,
+            "in": "query",
+            "description": "Theme of the entity_type (derived; unknown types are `other`)",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "access",
+                "permissions",
+                "people",
+                "family",
+                "clubs",
+                "activities",
+                "certificates",
+                "finance",
+                "system",
+                "other"
+              ]
+            }
+          },
+          {
+            "name": "target_user_id",
+            "required": false,
+            "in": "query",
+            "description": "Rows whose affected person (target_user_id) is this user",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "ip",
+            "required": false,
+            "in": "query",
+            "description": "Exact match on request_context.ip",
+            "schema": {
+              "maxLength": 64,
+              "type": "string"
+            }
+          },
+          {
+            "name": "entity_id",
+            "required": false,
+            "in": "query",
+            "description": "Exact entity_id; combine with entity_type for a record history",
+            "schema": {
+              "maxLength": 100,
+              "type": "string"
+            }
+          },
+          {
+            "name": "kind",
+            "required": false,
+            "in": "query",
+            "description": "sessions = auth/supervised_login rows; changes = the rest that succeeded; failed = the rest that did not",
+            "schema": {
+              "default": "all",
+              "type": "string",
+              "enum": [
+                "changes",
+                "failed",
+                "sessions",
+                "all"
+              ]
+            }
+          },
+          {
             "name": "limit",
             "required": false,
             "in": "query",
@@ -1197,9 +1273,232 @@
         ]
       }
     },
+    "/api/v1/admin/audit-logs/counts": {
+      "get": {
+        "description": "Super-admin only. Same filters as the list minus kind, limit and cursor: totals per kind, distinct people, denied rows and the account with most failed logins.",
+        "operationId": "AdminAuditLogsController_counts_v1",
+        "parameters": [
+          {
+            "name": "entity_type",
+            "required": false,
+            "in": "query",
+            "description": "Filter by entity_type",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "actor_user_id",
+            "required": false,
+            "in": "query",
+            "description": "Filter by actor user UUID, or `none` for rows without an actor",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "action",
+            "required": false,
+            "in": "query",
+            "description": "Filter by action (CREATED, UPDATED, DELETED, or domain)",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "result",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "succeeded",
+                "failed"
+              ]
+            }
+          },
+          {
+            "name": "source",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "http",
+                "service"
+              ]
+            }
+          },
+          {
+            "name": "from",
+            "required": false,
+            "in": "query",
+            "description": "Inclusive lower bound (ISO date or datetime)",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "to",
+            "required": false,
+            "in": "query",
+            "description": "Inclusive upper bound (ISO date or datetime)",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "club_id",
+            "required": false,
+            "in": "query",
+            "description": "Filter by club_id",
+            "schema": {
+              "type": "number"
+            }
+          },
+          {
+            "name": "correlation_id",
+            "required": false,
+            "in": "query",
+            "description": "Filter by correlation UUID",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "q",
+            "required": false,
+            "in": "query",
+            "description": "Free text (max 100). Matches summary, exact entity_id, exact audit_log_id (numeric), exact IP or the actor name",
+            "schema": {
+              "maxLength": 100,
+              "type": "string"
+            }
+          },
+          {
+            "name": "category",
+            "required": false,
+            "in": "query",
+            "description": "Theme of the entity_type (derived; unknown types are `other`)",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "access",
+                "permissions",
+                "people",
+                "family",
+                "clubs",
+                "activities",
+                "certificates",
+                "finance",
+                "system",
+                "other"
+              ]
+            }
+          },
+          {
+            "name": "target_user_id",
+            "required": false,
+            "in": "query",
+            "description": "Rows whose affected person (target_user_id) is this user",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "ip",
+            "required": false,
+            "in": "query",
+            "description": "Exact match on request_context.ip",
+            "schema": {
+              "maxLength": 64,
+              "type": "string"
+            }
+          },
+          {
+            "name": "entity_id",
+            "required": false,
+            "in": "query",
+            "description": "Exact entity_id; combine with entity_type for a record history",
+            "schema": {
+              "maxLength": 100,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminAuditCountsDto"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Audit log totals for the same filters as the list",
+        "tags": [
+          "admin-audit-logs"
+        ]
+      }
+    },
+    "/api/v1/admin/audit-logs/actors": {
+      "get": {
+        "description": "Super-admin only. Top 100 actors by number of rows in the period, plus how many rows have no actor.",
+        "operationId": "AdminAuditLogsController_actors_v1",
+        "parameters": [
+          {
+            "name": "from",
+            "required": false,
+            "in": "query",
+            "description": "Inclusive lower bound (ISO date or datetime)",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "to",
+            "required": false,
+            "in": "query",
+            "description": "Inclusive upper bound (ISO date or datetime)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminAuditActorsDto"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Top actors of a period",
+        "tags": [
+          "admin-audit-logs"
+        ]
+      }
+    },
     "/api/v1/admin/audit-logs/{id}": {
       "get": {
-        "description": "Includes changes (domain events only) and request_context. Never a request body.",
+        "description": "Includes changes (domain events only), request_context and pivots (totals of rows sharing actor, target, entity, IP or correlation id). Never a request body.",
         "operationId": "AdminAuditLogsController_getById_v1",
         "parameters": [
           {
@@ -1218,7 +1517,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/AdminAuditLogDetailDto"
+                  "$ref": "#/components/schemas/AdminAuditLogDetailWithPivotsDto"
                 }
               }
             }
@@ -43663,6 +43962,92 @@
           "created_at": {
             "type": "string",
             "description": "ISO 8601 timestamp"
+          },
+          "actor_kind": {
+            "type": "string",
+            "description": "user, anonymous, system, guardian_acting, supervised_user, linked_device, released_user"
+          },
+          "actor_role_name": {
+            "type": "string",
+            "nullable": true,
+            "description": "Role of the actor when acting"
+          },
+          "target": {
+            "nullable": true,
+            "description": "Affected person (target_user_id)",
+            "type": "object",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/AuditActorDto"
+              }
+            ]
+          },
+          "on_behalf_of": {
+            "nullable": true,
+            "description": "Who the actor represented: the dependent while a guardian acts (request_context.acting_for.dependent_user_id, else target_user_id). Null otherwise",
+            "type": "object",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/AuditActorDto"
+              }
+            ]
+          },
+          "club": {
+            "nullable": true,
+            "type": "object",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/AdminAuditClubDto"
+              }
+            ]
+          },
+          "category": {
+            "type": "string",
+            "enum": [
+              "access",
+              "permissions",
+              "people",
+              "family",
+              "clubs",
+              "activities",
+              "certificates",
+              "finance",
+              "system",
+              "other"
+            ],
+            "description": "Theme. HTTP rows with entity_type `admin` or `[REDACTED]` are classified by the route segment after /admin/ in the summary; unknown -> other"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "changes",
+              "failed",
+              "sessions"
+            ]
+          },
+          "client": {
+            "type": "string",
+            "enum": [
+              "panel",
+              "app",
+              "system",
+              "other"
+            ],
+            "nullable": true,
+            "description": "Where the action came from. `system` only for the system actor or a service row with no actor; null = unknown (a person acted but no User-Agent was stored)"
+          },
+          "status_code": {
+            "type": "number",
+            "nullable": true
+          },
+          "changes_count": {
+            "type": "number",
+            "description": "Data points that changed: before/after -> keys whose value differs; added/removed -> added+removed lengths; from_X/to_X pairs count once; flat -> number of keys; 0 when no object"
+          },
+          "login_identifier": {
+            "type": "string",
+            "nullable": true,
+            "description": "Masked identifier of a login attempt"
           }
         },
         "required": [
@@ -43672,29 +44057,168 @@
           "action",
           "result",
           "source",
-          "created_at"
+          "created_at",
+          "actor_kind",
+          "category",
+          "kind",
+          "changes_count"
         ]
       },
-      "AdminAuditLogPageDto": {
+      "AdminAuditClubDto": {
+        "type": "object",
+        "properties": {
+          "club_id": {
+            "type": "number"
+          },
+          "name": {
+            "type": "string",
+            "nullable": true
+          }
+        },
+        "required": [
+          "club_id"
+        ]
+      },
+      "AdminAuditFailedLoginsTopDto": {
+        "type": "object",
+        "properties": {
+          "user": {
+            "nullable": true,
+            "type": "object",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/AuditActorDto"
+              }
+            ]
+          },
+          "login_identifier": {
+            "type": "string",
+            "nullable": true
+          },
+          "count": {
+            "type": "number"
+          },
+          "last_success_at": {
+            "type": "string",
+            "nullable": true,
+            "description": "Last successful login after the last failure (ISO 8601)"
+          }
+        },
+        "required": [
+          "count"
+        ]
+      },
+      "AdminAuditCountsDto": {
+        "type": "object",
+        "properties": {
+          "changes": {
+            "type": "number"
+          },
+          "failed": {
+            "type": "number"
+          },
+          "sessions": {
+            "type": "number"
+          },
+          "all": {
+            "type": "number"
+          },
+          "people": {
+            "type": "number",
+            "description": "Distinct actors (no anonymous, no system)"
+          },
+          "denied": {
+            "type": "number",
+            "description": "Rows with status_code 403 or action AUTHORIZATION_DENIED"
+          },
+          "failed_logins_top": {
+            "nullable": true,
+            "type": "object",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/AdminAuditFailedLoginsTopDto"
+              }
+            ]
+          }
+        },
+        "required": [
+          "changes",
+          "failed",
+          "sessions",
+          "all",
+          "people",
+          "denied"
+        ]
+      },
+      "AdminAuditActorCountDto": {
+        "type": "object",
+        "properties": {
+          "user_id": {
+            "type": "string",
+            "description": "UUID of the actor user"
+          },
+          "name": {
+            "type": "string",
+            "nullable": true
+          },
+          "paternal_last_name": {
+            "type": "string",
+            "nullable": true
+          },
+          "count": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "user_id",
+          "count"
+        ]
+      },
+      "AdminAuditActorsDto": {
         "type": "object",
         "properties": {
           "items": {
             "type": "array",
             "items": {
-              "$ref": "#/components/schemas/AdminAuditLogListItemDto"
+              "$ref": "#/components/schemas/AdminAuditActorCountDto"
             }
           },
-          "next_cursor": {
-            "type": "string",
-            "nullable": true,
-            "description": "Pass as cursor= to fetch the next page"
+          "none_count": {
+            "type": "number",
+            "description": "Rows without actor in the period"
           }
         },
         "required": [
-          "items"
+          "items",
+          "none_count"
         ]
       },
-      "AdminAuditLogDetailDto": {
+      "AdminAuditPivotsDto": {
+        "type": "object",
+        "properties": {
+          "actor": {
+            "type": "number",
+            "nullable": true
+          },
+          "target": {
+            "type": "number",
+            "nullable": true
+          },
+          "entity": {
+            "type": "number",
+            "nullable": true
+          },
+          "ip": {
+            "type": "number",
+            "nullable": true
+          },
+          "correlation": {
+            "type": "number",
+            "nullable": true
+          }
+        }
+      },
+      "AdminAuditLogDetailWithPivotsDto": {
         "type": "object",
         "properties": {
           "audit_log_id": {
@@ -43741,6 +44265,92 @@
             "type": "string",
             "description": "ISO 8601 timestamp"
           },
+          "actor_kind": {
+            "type": "string",
+            "description": "user, anonymous, system, guardian_acting, supervised_user, linked_device, released_user"
+          },
+          "actor_role_name": {
+            "type": "string",
+            "nullable": true,
+            "description": "Role of the actor when acting"
+          },
+          "target": {
+            "nullable": true,
+            "description": "Affected person (target_user_id)",
+            "type": "object",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/AuditActorDto"
+              }
+            ]
+          },
+          "on_behalf_of": {
+            "nullable": true,
+            "description": "Who the actor represented: the dependent while a guardian acts (request_context.acting_for.dependent_user_id, else target_user_id). Null otherwise",
+            "type": "object",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/AuditActorDto"
+              }
+            ]
+          },
+          "club": {
+            "nullable": true,
+            "type": "object",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/AdminAuditClubDto"
+              }
+            ]
+          },
+          "category": {
+            "type": "string",
+            "enum": [
+              "access",
+              "permissions",
+              "people",
+              "family",
+              "clubs",
+              "activities",
+              "certificates",
+              "finance",
+              "system",
+              "other"
+            ],
+            "description": "Theme. HTTP rows with entity_type `admin` or `[REDACTED]` are classified by the route segment after /admin/ in the summary; unknown -> other"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "changes",
+              "failed",
+              "sessions"
+            ]
+          },
+          "client": {
+            "type": "string",
+            "enum": [
+              "panel",
+              "app",
+              "system",
+              "other"
+            ],
+            "nullable": true,
+            "description": "Where the action came from. `system` only for the system actor or a service row with no actor; null = unknown (a person acted but no User-Agent was stored)"
+          },
+          "status_code": {
+            "type": "number",
+            "nullable": true
+          },
+          "changes_count": {
+            "type": "number",
+            "description": "Data points that changed: before/after -> keys whose value differs; added/removed -> added+removed lengths; from_X/to_X pairs count once; flat -> number of keys; 0 when no object"
+          },
+          "login_identifier": {
+            "type": "string",
+            "nullable": true,
+            "description": "Masked identifier of a login attempt"
+          },
           "changes": {
             "type": "object",
             "nullable": true,
@@ -43751,6 +44361,14 @@
             "type": "object",
             "nullable": true,
             "additionalProperties": true
+          },
+          "pivots": {
+            "description": "Total rows sharing the actor, target, entity, IP or correlation id (no date limit); null when not applicable",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/AdminAuditPivotsDto"
+              }
+            ]
           }
         },
         "required": [
@@ -43760,7 +44378,31 @@
           "action",
           "result",
           "source",
-          "created_at"
+          "created_at",
+          "actor_kind",
+          "category",
+          "kind",
+          "changes_count",
+          "pivots"
+        ]
+      },
+      "AdminAuditLogPageDto": {
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AdminAuditLogListItemDto"
+            }
+          },
+          "next_cursor": {
+            "type": "string",
+            "nullable": true,
+            "description": "Pass as cursor= to fetch the next page"
+          }
+        },
+        "required": [
+          "items"
         ]
       },
       "RegisterDto": {

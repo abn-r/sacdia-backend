@@ -45,8 +45,6 @@ export const TENANT_BODY_ALLOWLIST: Readonly<Record<string, string>> = {
     PENDING_BODY_REVIEW,
   'annual-reports/annual-reports.controller.ts POST /admin/annual-reports/generate':
     PENDING_BODY_REVIEW,
-  'audit-logs/admin-audit-logs.controller.ts GET /admin/audit-logs':
-    PENDING_BODY_REVIEW,
   'camporee-event-templates/camporee-event-templates.controller.ts GET /camporee-event-templates':
     PENDING_BODY_REVIEW,
   'camporee-event-templates/camporee-event-templates.controller.ts POST /camporee-event-templates':

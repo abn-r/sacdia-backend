@@ -5,7 +5,10 @@ import {
   accessJwtClaims,
   deviceJwtClaims,
 } from '../common/constants/jwt-audiences';
-import { isPresentedAccessJwtForUser } from './presented-access-jwt';
+import {
+  isPresentedAccessJwtForUser,
+  presentedAccessJwtSubject,
+} from './presented-access-jwt';
 
 const SECRET = 'test-secret-min-32-chars-for-hs256';
 const OTHER_SECRET = 'other-secret-min-32-chars-hs256!!';
@@ -167,5 +170,25 @@ describe('isPresentedAccessJwtForUser', () => {
 
     expect(isPresentedAccessJwtForUser(token, 'user-123', SECRET)).toBe(false);
     expect(ACCESS_JWT_AUDIENCE).toBe('sacdia:access');
+  });
+});
+
+describe('presentedAccessJwtSubject', () => {
+  it('returns the subject of a genuine access JWT', () => {
+    expect(presentedAccessJwtSubject(signAccess(), SECRET)).toBe('user-123');
+  });
+
+  it('returns null for a forged signature, a QR token or garbage', () => {
+    expect(
+      presentedAccessJwtSubject(signAccess({}, OTHER_SECRET), SECRET),
+    ).toBeNull();
+    expect(
+      presentedAccessJwtSubject(
+        signAccess({ aud: QR_MEMBER_AUDIENCE }),
+        SECRET,
+      ),
+    ).toBeNull();
+    expect(presentedAccessJwtSubject('not-a-jwt', SECRET)).toBeNull();
+    expect(presentedAccessJwtSubject('', SECRET)).toBeNull();
   });
 });

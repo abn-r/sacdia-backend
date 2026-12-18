@@ -11,7 +11,11 @@ describe('AuditLogsService', () => {
       create: jest.fn(),
       findMany: jest.fn(),
       findUnique: jest.fn(),
+      findFirst: jest.fn(),
+      count: jest.fn(),
+      groupBy: jest.fn(),
     },
+    $queryRaw: jest.fn(),
     users: {
       findMany: jest.fn(),
     },
@@ -745,9 +749,15 @@ describe('AuditLogsService', () => {
       correlation_id: null,
       actor_user_id: null,
       created_at: new Date('2026-08-23T10:00:00Z'),
+      actor_kind: 'user',
+      actor_role_name: null,
+      target_user_id: null,
+      request_context: null,
+      changes: null,
+      clubs: { club_id: 42, name: 'Orion' },
     });
 
-    it('does not persist rows and omits changes from the list select', async () => {
+    it('does not persist rows and never echoes changes or request_context', async () => {
       mockPrisma.audit_logs.findMany.mockResolvedValue([makeRow(3n)]);
       mockPrisma.users.findMany.mockResolvedValue([]);
 
@@ -775,10 +785,6 @@ describe('AuditLogsService', () => {
               gte: new Date('2026-08-01T00:00:00.000Z'),
               lte: new Date('2026-08-23T23:59:59.999Z'),
             },
-          }),
-          select: expect.not.objectContaining({
-            changes: true,
-            request_context: true,
           }),
         }),
       );
@@ -834,6 +840,634 @@ describe('AuditLogsService', () => {
       await expect(service.getById('99')).rejects.toMatchObject({
         code: 'RECORD_NOT_FOUND',
       });
+    });
+  });
+
+  describe('recordEvent actor_role_name', () => {
+    it('stores the role only when the caller knows it', async () => {
+      mockPrisma.audit_logs.create.mockResolvedValue({ audit_log_id: 1n });
+
+      await service.recordEvent({
+        entity_type: 'auth',
+        entity_id: 'u1',
+        action: 'LOGIN',
+        actor_user_id: 'u1',
+        actor_role_name: 'super-admin',
+        source: 'http',
+      });
+      await service.recordEvent({
+        entity_type: 'auth',
+        entity_id: 'u1',
+        action: 'LOGOUT',
+        source: 'http',
+      });
+
+      const [first, second] = mockPrisma.audit_logs.create.mock.calls.map(
+        (call) => call[0].data,
+      );
+      expect(first.actor_role_name).toBe('super-admin');
+      expect(second).not.toHaveProperty('actor_role_name');
+    });
+
+    it('an http-source event does not flag the request as explicitly audited by itself', async () => {
+      mockPrisma.audit_logs.create.mockResolvedValue({ audit_log_id: 1n });
+
+      await runWithAuditContext(async () => {
+        await service.recordEvent({
+          entity_type: 'auth',
+          entity_id: 'u1',
+          action: 'LOGIN',
+          source: 'http',
+        });
+        expect(getAuditContext()?.explicitAuditRecorded).toBe(false);
+      });
+    });
+  });
+
+  describe('listAdmin (Auditoria V2)', () => {
+    const baseRow = {
+      audit_log_id: 10n,
+      entity_type: 'club',
+      entity_id: '42',
+      action: 'UPDATED',
+      result: 'succeeded',
+      source: 'http',
+      summary: 'PATCH /api/v1/clubs/42',
+      club_id: 42,
+      correlation_id: null,
+      actor_user_id: 'guardian-1',
+      created_at: new Date('2026-12-17T10:00:00Z'),
+      actor_kind: 'guardian_acting',
+      actor_role_name: 'parent',
+      target_user_id: 'child-1',
+      request_context: {
+        status_code: 200,
+        ip: '203.0.113.7',
+        user_agent: 'SACDIA/1.2 (iOS 19)',
+        acting_for: { dependent_user_id: 'child-9' },
+      },
+      changes: { name: { from: 'A', to: 'B' }, active: true },
+      clubs: { club_id: 42, name: 'Orion' },
+    };
+    const whereOf = () => mockPrisma.audit_logs.findMany.mock.calls[0][0].where;
+
+    beforeEach(() => {
+      mockPrisma.audit_logs.findMany.mockResolvedValue([]);
+      mockPrisma.users.findMany.mockResolvedValue([]);
+    });
+
+    it('returns the derived fields and hydrates actor, target and on_behalf_of', async () => {
+      mockPrisma.audit_logs.findMany.mockResolvedValue([baseRow]);
+      mockPrisma.users.findMany.mockResolvedValue([
+        { user_id: 'guardian-1', name: 'Rosa', paternal_last_name: 'Vega' },
+        { user_id: 'child-1', name: 'Leo', paternal_last_name: 'Vega' },
+        { user_id: 'child-9', name: 'Ana', paternal_last_name: 'Vega' },
+      ]);
+
+      const { items } = await service.listAdmin({});
+
+      expect(items[0]).toMatchObject({
+        audit_log_id: '10',
+        actor: { user_id: 'guardian-1', name: 'Rosa' },
+        actor_kind: 'guardian_acting',
+        actor_role_name: 'parent',
+        target: { user_id: 'child-1', name: 'Leo' },
+        // The acting_for attribution (request_context) wins over target_user_id.
+        on_behalf_of: { user_id: 'child-9', name: 'Ana' },
+        club: { club_id: 42, name: 'Orion' },
+        category: 'clubs',
+        kind: 'changes',
+        client: 'app',
+        status_code: 200,
+        changes_count: 2,
+        login_identifier: null,
+      });
+      expect(items[0]).not.toHaveProperty('changes');
+      expect(items[0]).not.toHaveProperty('request_context');
+    });
+
+    it('derives the category of admin HTTP rows from the summary and a null client when no agent', async () => {
+      mockPrisma.audit_logs.findMany.mockResolvedValue([
+        {
+          ...baseRow,
+          entity_type: 'admin',
+          summary: 'PATCH /api/v1/admin/rbac/roles/[REDACTED]',
+        },
+        {
+          ...baseRow,
+          audit_log_id: 8n,
+          entity_type: '[REDACTED]',
+          summary: 'POST /api/v1/admin/[REDACTED]/[REDACTED]/approve',
+          source: 'service',
+          request_context: null,
+          changes: { before: { a: 1 }, after: { a: 2 } },
+        },
+      ]);
+
+      const { items } = await service.listAdmin({});
+
+      expect(items[0].category).toBe('permissions');
+      expect(items[1].category).toBe('other');
+      expect(items[1].client).toBeNull();
+      expect(items[1].changes_count).toBe(1);
+    });
+
+    it('on_behalf_of falls back to the target while a guardian acts, and is null otherwise', async () => {
+      mockPrisma.audit_logs.findMany.mockResolvedValue([
+        { ...baseRow, request_context: { status_code: 200 } },
+        { ...baseRow, audit_log_id: 9n, actor_kind: 'user' },
+      ]);
+
+      const { items } = await service.listAdmin({});
+
+      expect(items[0].on_behalf_of).toMatchObject({ user_id: 'child-1' });
+      expect(items[1].on_behalf_of).toBeNull();
+    });
+
+    it('a failed login row is a session with the masked identifier, no actor and an unknown club', async () => {
+      mockPrisma.audit_logs.findMany.mockResolvedValue([
+        {
+          ...baseRow,
+          entity_type: 'auth',
+          entity_id: '-',
+          action: 'LOGIN_FAILED',
+          result: 'failed',
+          actor_user_id: null,
+          actor_kind: 'anonymous',
+          actor_role_name: null,
+          club_id: null,
+          clubs: null,
+          request_context: {
+            status_code: 401,
+            user_agent: 'node',
+            login_identifier: 'toma\u2022\u2022\u2022@correo.org',
+          },
+          changes: null,
+        },
+      ]);
+
+      const { items } = await service.listAdmin({});
+
+      expect(items[0]).toMatchObject({
+        kind: 'sessions',
+        category: 'access',
+        client: 'panel',
+        status_code: 401,
+        login_identifier: 'toma\u2022\u2022\u2022@correo.org',
+        actor: null,
+        club: null,
+        changes_count: 0,
+        on_behalf_of: null,
+      });
+    });
+
+    it('stays backwards compatible: old filters remain flat on the where, no AND without new filters', async () => {
+      await service.listAdmin({
+        entity_type: 'club',
+        actor_user_id: 'u1',
+        action: 'UPDATED',
+        result: 'succeeded',
+        source: 'http',
+        club_id: 4,
+        correlation_id: 'c1',
+      });
+
+      expect(whereOf()).toEqual({
+        entity_type: 'club',
+        actor_user_id: 'u1',
+        action: 'UPDATED',
+        result: 'succeeded',
+        source: 'http',
+        club_id: 4,
+        correlation_id: 'c1',
+      });
+    });
+
+    it('kind=sessions limits to auth and supervised_login', async () => {
+      await service.listAdmin({ kind: 'sessions' });
+      expect(whereOf().AND).toEqual([
+        { entity_type: { in: ['auth', 'supervised_login'] } },
+      ]);
+    });
+
+    it('kind=changes excludes sessions and keeps the succeeded rows', async () => {
+      await service.listAdmin({ kind: 'changes' });
+      expect(whereOf().AND).toEqual([
+        {
+          entity_type: { notIn: ['auth', 'supervised_login'] },
+          result: 'succeeded',
+        },
+      ]);
+    });
+
+    it('kind=failed excludes sessions and keeps the rows that did not succeed', async () => {
+      await service.listAdmin({ kind: 'failed' });
+      expect(whereOf().AND).toEqual([
+        {
+          entity_type: { notIn: ['auth', 'supervised_login'] },
+          result: { not: 'succeeded' },
+        },
+      ]);
+    });
+
+    it('kind=all adds no condition', async () => {
+      await service.listAdmin({ kind: 'all' });
+      expect(whereOf()).toEqual({});
+    });
+
+    it('category filters by its entity types; `other` is "none of the classified ones"', async () => {
+      await service.listAdmin({ category: 'family' });
+      const family = whereOf().AND[0].OR[0].entity_type.in;
+      expect(family).toEqual(
+        expect.arrayContaining(['guardianships', 'dependent_profile']),
+      );
+      expect(family).not.toContain('clubs');
+      mockPrisma.audit_logs.findMany.mockClear();
+      await service.listAdmin({ category: 'access' });
+      // access has no /admin/ segment: no admin-route branch
+      expect(whereOf().AND[0].OR).toHaveLength(1);
+
+      mockPrisma.audit_logs.findMany.mockClear();
+      await service.listAdmin({ category: 'other' });
+      const [unclassified, adminUnknown] = whereOf().AND[0].OR;
+      expect(unclassified.entity_type.notIn).toEqual(
+        expect.arrayContaining(['auth', 'clubs', 'admin', '[REDACTED]']),
+      );
+      expect(adminUnknown.AND[0]).toEqual({
+        entity_type: { in: ['admin', '[REDACTED]'] },
+      });
+      const known = adminUnknown.AND[1].NOT.OR;
+      expect(known).toEqual(
+        expect.arrayContaining([
+          { summary: { contains: '/admin/users/' } },
+          { summary: { endsWith: '/admin/users' } },
+        ]),
+      );
+    });
+
+    it('category also matches admin-route rows by the summary segment', async () => {
+      await service.listAdmin({ category: 'people' });
+      const [byType, byAdminRoute] = whereOf().AND[0].OR;
+      expect(byType.entity_type.in).toContain('users');
+      expect(byAdminRoute.AND[0]).toEqual({
+        entity_type: { in: ['admin', '[REDACTED]'] },
+      });
+      expect(byAdminRoute.AND[1].OR).toEqual(
+        expect.arrayContaining([
+          { summary: { contains: '/admin/users/' } },
+          { summary: { endsWith: '/admin/users' } },
+        ]),
+      );
+      expect(byAdminRoute.AND[1].OR).not.toContainEqual({
+        summary: { contains: '/admin/rbac/' },
+      });
+    });
+
+    it('target_user_id, ip and entity_id are exact filters; actor none means no actor', async () => {
+      await service.listAdmin({
+        target_user_id: 'child-1',
+        ip: '203.0.113.7',
+        entity_id: '42',
+        entity_type: 'club',
+        actor_user_id: 'none',
+      });
+
+      expect(whereOf()).toMatchObject({
+        target_user_id: 'child-1',
+        request_context: { path: ['ip'], equals: '203.0.113.7' },
+        entity_id: '42',
+        entity_type: 'club',
+        actor_user_id: null,
+      });
+    });
+
+    it('q searches summary, entity_id, numeric audit_log_id, IP and the actor name', async () => {
+      mockPrisma.users.findMany.mockResolvedValue([{ user_id: 'actor-7' }]);
+
+      await service.listAdmin({ q: '  Mateo Herrera ' });
+
+      expect(mockPrisma.users.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: {
+            AND: [
+              {
+                OR: [
+                  { name: { contains: 'Mateo', mode: 'insensitive' } },
+                  {
+                    paternal_last_name: {
+                      contains: 'Mateo',
+                      mode: 'insensitive',
+                    },
+                  },
+                ],
+              },
+              {
+                OR: [
+                  { name: { contains: 'Herrera', mode: 'insensitive' } },
+                  {
+                    paternal_last_name: {
+                      contains: 'Herrera',
+                      mode: 'insensitive',
+                    },
+                  },
+                ],
+              },
+            ],
+          },
+        }),
+      );
+      expect(whereOf().AND[0].OR).toEqual([
+        { summary: { contains: 'Mateo Herrera', mode: 'insensitive' } },
+        { entity_id: 'Mateo Herrera' },
+        { request_context: { path: ['ip'], equals: 'Mateo Herrera' } },
+        { actor_user_id: { in: ['actor-7'] } },
+      ]);
+    });
+
+    it('a numeric q also matches the audit_log_id', async () => {
+      await service.listAdmin({ q: '4521' });
+      expect(whereOf().AND[0].OR).toEqual(
+        expect.arrayContaining([{ audit_log_id: 4521n }]),
+      );
+    });
+
+    it('a blank q adds no search', async () => {
+      await service.listAdmin({ q: '   ' });
+      expect(whereOf()).toEqual({});
+      expect(mockPrisma.users.findMany).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('countsAdmin', () => {
+    it('counts per kind and all with the same filters, distinct people and denied rows', async () => {
+      mockPrisma.audit_logs.count
+        .mockResolvedValueOnce(30) // changes
+        .mockResolvedValueOnce(4) // failed
+        .mockResolvedValueOnce(12) // sessions
+        .mockResolvedValueOnce(46) // all
+        .mockResolvedValueOnce(3); // denied
+      mockPrisma.audit_logs.groupBy.mockResolvedValue([
+        { actor_user_id: 'a' },
+        { actor_user_id: 'b' },
+      ]);
+      mockPrisma.$queryRaw.mockResolvedValue([]);
+
+      const counts = await service.countsAdmin({
+        from: '2026-12-01',
+        entity_type: 'club',
+      });
+
+      expect(counts).toEqual({
+        changes: 30,
+        failed: 4,
+        sessions: 12,
+        all: 46,
+        people: 2,
+        denied: 3,
+        failed_logins_top: null,
+      });
+      const filter = {
+        entity_type: 'club',
+        created_at: { gte: new Date('2026-12-01T00:00:00.000Z') },
+      };
+      const wheres = mockPrisma.audit_logs.count.mock.calls.map(
+        (c) => c[0].where,
+      );
+      expect(wheres[3]).toEqual(filter); // all = filters only
+      expect(wheres[0]).toEqual({
+        AND: [
+          filter,
+          {
+            entity_type: { notIn: ['auth', 'supervised_login'] },
+            result: 'succeeded',
+          },
+        ],
+      });
+      expect(wheres[2]).toEqual({
+        AND: [filter, { entity_type: { in: ['auth', 'supervised_login'] } }],
+      });
+      // people: only real actors, never anonymous or system.
+      expect(mockPrisma.audit_logs.groupBy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          by: ['actor_user_id'],
+          where: {
+            AND: [
+              filter,
+              {
+                actor_user_id: { not: null },
+                actor_kind: { notIn: ['anonymous', 'system'] },
+              },
+            ],
+          },
+        }),
+      );
+      // denied: 403 or AUTHORIZATION_DENIED.
+      expect(wheres[4]).toEqual({
+        AND: [
+          filter,
+          {
+            OR: [
+              { action: 'AUTHORIZATION_DENIED' },
+              { request_context: { path: ['status_code'], equals: 403 } },
+            ],
+          },
+        ],
+      });
+    });
+
+    it('failed_logins_top: the account with most failures and its last good login after the last failure', async () => {
+      mockPrisma.audit_logs.count.mockResolvedValue(0);
+      mockPrisma.audit_logs.groupBy.mockResolvedValue([]);
+      const lastFailure = new Date('2026-12-17T16:21:05Z');
+      mockPrisma.$queryRaw.mockResolvedValue([
+        {
+          user_id: 'u-tag',
+          login_identifier: null,
+          count: 7,
+          last_failure_at: lastFailure,
+        },
+      ]);
+      mockPrisma.users.findMany.mockResolvedValue([
+        { user_id: 'u-tag', name: 'Tomas', paternal_last_name: 'Aguilar' },
+      ]);
+      mockPrisma.audit_logs.findFirst.mockResolvedValue({
+        created_at: new Date('2026-12-17T16:22:41Z'),
+      });
+
+      const counts = await service.countsAdmin({});
+
+      expect(counts.failed_logins_top).toEqual({
+        user: {
+          user_id: 'u-tag',
+          name: 'Tomas',
+          paternal_last_name: 'Aguilar',
+        },
+        login_identifier: null,
+        count: 7,
+        last_success_at: '2026-12-17T16:22:41.000Z',
+      });
+      expect(mockPrisma.audit_logs.findFirst).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: {
+            entity_type: 'auth',
+            action: 'LOGIN',
+            result: 'succeeded',
+            actor_user_id: 'u-tag',
+            created_at: { gt: lastFailure },
+          },
+        }),
+      );
+    });
+
+    it('failed_logins_top without an account reports the masked identifier and no last success', async () => {
+      mockPrisma.audit_logs.count.mockResolvedValue(0);
+      mockPrisma.audit_logs.groupBy.mockResolvedValue([]);
+      mockPrisma.$queryRaw.mockResolvedValue([
+        {
+          user_id: null,
+          login_identifier: 'ghos\u2022\u2022\u2022@correo.org',
+          count: 5,
+          last_failure_at: new Date('2026-12-17T10:00:00Z'),
+        },
+      ]);
+
+      const counts = await service.countsAdmin({});
+
+      expect(counts.failed_logins_top).toEqual({
+        user: null,
+        login_identifier: 'ghos\u2022\u2022\u2022@correo.org',
+        count: 5,
+        last_success_at: null,
+      });
+      expect(mockPrisma.audit_logs.findFirst).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('listActorsAdmin', () => {
+    it('returns the top actors of the period with names, and the rows without actor', async () => {
+      mockPrisma.audit_logs.groupBy.mockResolvedValue([
+        { actor_user_id: 'a', _count: { _all: 40 } },
+        { actor_user_id: 'b', _count: { _all: 9 } },
+      ]);
+      mockPrisma.audit_logs.count.mockResolvedValue(15);
+      mockPrisma.users.findMany.mockResolvedValue([
+        { user_id: 'a', name: 'Ana', paternal_last_name: 'Ruiz' },
+      ]);
+
+      const result = await service.listActorsAdmin({
+        from: '2026-12-01',
+        to: '2026-12-17',
+      });
+
+      expect(result).toEqual({
+        items: [
+          { user_id: 'a', name: 'Ana', paternal_last_name: 'Ruiz', count: 40 },
+          { user_id: 'b', name: null, paternal_last_name: null, count: 9 },
+        ],
+        none_count: 15,
+      });
+      const period = {
+        created_at: {
+          gte: new Date('2026-12-01T00:00:00.000Z'),
+          lte: new Date('2026-12-17T23:59:59.999Z'),
+        },
+      };
+      expect(mockPrisma.audit_logs.groupBy).toHaveBeenCalledWith({
+        by: ['actor_user_id'],
+        where: { ...period, actor_user_id: { not: null } },
+        _count: { _all: true },
+        orderBy: { _count: { actor_user_id: 'desc' } },
+        take: 100,
+      });
+      expect(mockPrisma.audit_logs.count).toHaveBeenCalledWith({
+        where: { ...period, actor_user_id: null },
+      });
+    });
+  });
+
+  describe('getById pivots', () => {
+    const detailRow = {
+      audit_log_id: 9n,
+      entity_type: 'club',
+      entity_id: '42',
+      action: 'UPDATED',
+      result: 'succeeded',
+      source: 'http',
+      summary: null,
+      club_id: 42,
+      correlation_id: '3f6c7a0e-6d2a-4c53-9f1b-2b9d3a6a1c11',
+      actor_user_id: 'actor-1',
+      created_at: new Date('2026-12-17T10:00:00Z'),
+      actor_kind: 'user',
+      actor_role_name: null,
+      target_user_id: 'target-1',
+      request_context: { ip: '203.0.113.7', user_agent: 'node' },
+      changes: null,
+      clubs: null,
+    };
+
+    it('counts every pivot without a date limit', async () => {
+      mockPrisma.audit_logs.findUnique.mockResolvedValue(detailRow);
+      mockPrisma.users.findMany.mockResolvedValue([]);
+      mockPrisma.audit_logs.count.mockImplementation(
+        ({ where }: { where: Record<string, unknown> }) =>
+          Promise.resolve(
+            'actor_user_id' in where
+              ? 11
+              : 'target_user_id' in where
+                ? 22
+                : 'entity_id' in where
+                  ? 33
+                  : 'request_context' in where
+                    ? 44
+                    : 55,
+          ),
+      );
+
+      const detail = await service.getById('9');
+
+      expect(detail.pivots).toEqual({
+        actor: 11,
+        target: 22,
+        entity: 33,
+        ip: 44,
+        correlation: 55,
+      });
+      expect(detail.client).toBe('panel');
+      const wheres = mockPrisma.audit_logs.count.mock.calls.map(
+        (c) => c[0].where,
+      );
+      expect(wheres).toEqual(
+        expect.arrayContaining([
+          { entity_type: 'club', entity_id: '42' },
+          { request_context: { path: ['ip'], equals: '203.0.113.7' } },
+        ]),
+      );
+      for (const where of wheres)
+        expect(where).not.toHaveProperty('created_at');
+    });
+
+    it('a pivot that does not apply is null and costs no query', async () => {
+      mockPrisma.audit_logs.findUnique.mockResolvedValue({
+        ...detailRow,
+        actor_user_id: null,
+        target_user_id: null,
+        entity_id: '-',
+        correlation_id: null,
+        request_context: null,
+      });
+      mockPrisma.users.findMany.mockResolvedValue([]);
+
+      const detail = await service.getById('9');
+
+      expect(detail.pivots).toEqual({
+        actor: null,
+        target: null,
+        entity: null,
+        ip: null,
+        correlation: null,
+      });
+      expect(mockPrisma.audit_logs.count).not.toHaveBeenCalled();
     });
   });
 });

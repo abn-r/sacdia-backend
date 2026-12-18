@@ -9,23 +9,21 @@ import {
 } from '../common/constants/jwt-audiences';
 
 /**
- * True when `token` is an HS256 SACDIA access JWT, or a linked-device JWT
- * (aud = sacdia:device), for `expectedUserId`. A device refresh therefore
- * blacklists the previous device token like any access refresh.
- * Expired signatures still count — refresh often happens after a 401.
- * QR audience, wrong secret, or another subject → false. Never throws.
+ * The `sub` of `token` when it is a verified HS256 SACDIA access JWT (or a
+ * linked-device JWT). Expired signatures still count — logout often happens
+ * after a 401. QR audience, wrong secret or any other failure → null. Never
+ * throws.
  *
  * Uses `@nestjs/jwt` (declared dependency) instead of importing
  * `jsonwebtoken` directly — that package is only transitive and breaks
  * `nest build` without `@types/jsonwebtoken` on the root.
  */
-export function isPresentedAccessJwtForUser(
+export function presentedAccessJwtSubject(
   token: string,
-  expectedUserId: string,
   secret: string,
-): boolean {
-  if (!token || !expectedUserId || !secret) {
-    return false;
+): string | null {
+  if (!token || !secret) {
+    return null;
   }
 
   try {
@@ -42,19 +40,37 @@ export function isPresentedAccessJwtForUser(
     });
 
     if (typeof payload.sub !== 'string') {
-      return false;
+      return null;
     }
 
     if (jwtAudienceIncludes(payload.aud, QR_MEMBER_AUDIENCE)) {
-      return false;
+      return null;
     }
 
     if (!isAccessJwtClaims(payload) && !isDeviceJwtClaims(payload)) {
-      return false;
+      return null;
     }
 
-    return payload.sub === expectedUserId;
+    return payload.sub;
   } catch {
+    return null;
+  }
+}
+
+/**
+ * True when `token` is an HS256 SACDIA access JWT, or a linked-device JWT
+ * (aud = sacdia:device), for `expectedUserId`. A device refresh therefore
+ * blacklists the previous device token like any access refresh.
+ * Expired signatures still count — refresh often happens after a 401.
+ * QR audience, wrong secret, or another subject → false. Never throws.
+ */
+export function isPresentedAccessJwtForUser(
+  token: string,
+  expectedUserId: string,
+  secret: string,
+): boolean {
+  if (!expectedUserId) {
     return false;
   }
+  return presentedAccessJwtSubject(token, secret) === expectedUserId;
 }

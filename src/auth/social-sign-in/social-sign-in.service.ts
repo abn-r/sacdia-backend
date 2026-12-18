@@ -1,4 +1,4 @@
-import { Inject, Injectable, Logger } from '@nestjs/common';
+import { HttpStatus, Inject, Injectable, Logger } from '@nestjs/common';
 import {
   BetterAuthService,
   type SessionRequestContext,
@@ -27,6 +27,7 @@ import { SupervisedPrincipalResolver } from '../supervised/supervised-principal.
 import { ActingForCache } from '../acting-for/acting-for.cache';
 import { AppleTokenClient } from './apple-token.client';
 import type { SocialTokenSignInDto } from './dto/social-token-sign-in.dto';
+import { AuthAuditService } from '../auth-audit.service';
 import { SocialAccountResolver } from './social-account.resolver';
 import {
   APPLE_ID_TOKEN_VERIFIER,
@@ -89,6 +90,7 @@ export class SocialSignInService {
     private readonly supervisedResolver: SupervisedPrincipalResolver,
     private readonly actingForCache: ActingForCache,
     private readonly onboardingMode: OnboardingModeService,
+    private readonly authAudit: AuthAuditService,
     // REQUIRED (no @Optional): an unbound token must fail at boot, not turn
     // every guardian security notice into a silent no-op (FP3-23).
     @Inject(SUPERVISED_LOGIN_EVENTS)
@@ -190,6 +192,14 @@ export class SocialSignInService {
     );
 
     await this.notifyGuardiansOfSupervisedSession(userId);
+
+    // Attributed audit row (replaces the generic HTTP one). Not awaited, never rejects.
+    void this.authAudit.recordLoginSucceeded({
+      userId,
+      context,
+      path: `/api/v1/auth/oauth/${provider}/token`,
+      statusCode: HttpStatus.CREATED,
+    });
 
     return {
       accessToken,

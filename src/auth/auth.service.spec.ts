@@ -8,6 +8,7 @@ import { buildClubAssignmentEffectivityDeps } from '../common/authorization/test
 
 const effectivityDeps = buildClubAssignmentEffectivityDeps();
 import { OnboardingModeService } from '../post-registration/onboarding/onboarding-mode.service';
+import { AuthAuditService } from './auth-audit.service';
 import { ActingForCache } from './acting-for/acting-for.cache';
 import { PostRegistrationRowService } from '../common/services/post-registration-row.service';
 import { PrismaService } from '../prisma/prisma.service';
@@ -260,6 +261,12 @@ describe('AuthService', () => {
     revokeByLogout: jest.fn(),
   };
 
+  const mockAuthAudit = {
+    recordLoginSucceeded: jest.fn().mockResolvedValue(undefined),
+    recordLoginFailed: jest.fn().mockResolvedValue(undefined),
+    recordLogout: jest.fn().mockResolvedValue(undefined),
+  };
+
   const mockEvents = {
     onTeenSessionStarted: jest.fn(),
     onTeenPasswordChanged: jest.fn(),
@@ -365,6 +372,7 @@ describe('AuthService', () => {
         },
         { provide: TemporalContextFactory, useValue: effectivityDeps.factory },
         OnboardingModeService,
+        { provide: AuthAuditService, useValue: mockAuthAudit },
         { provide: ActingForCache, useValue: mockActingForCache },
       ],
     }).compile();
@@ -1406,6 +1414,162 @@ describe('AuthService', () => {
           expect(mockLoginFailures.recordFailure).not.toHaveBeenCalled();
         },
       );
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+  // Attributed session audit (Auditoria V2): LOGIN / LOGIN_FAILED / LOGOUT
+  // ---------------------------------------------------------------------------
+  describe('attributed session audit', () => {
+    afterEach(() => {
+      mockBetterAuthService.getSessionOwnerId.mockReset();
+    });
+
+    const loginDto = {
+      email: 'juan.garcia@example.com',
+      password: 'Password123!',
+    };
+    const context = { ipAddress: '203.0.113.7', userAgent: 'SACDIA/1.2 (iOS)' };
+    const baResult = {
+      user: { id: 'user-123', email: loginDto.email },
+      session: { token: 'ba-token', expiresAt: new Date(1900000000 * 1000) },
+      accessToken: 'sacdia-hs256-jwt',
+    };
+    const userRow = (roles: Array<[string, string]>) => ({
+      user_id: 'user-123',
+      email: loginDto.email,
+      name: 'Juan',
+      paternal_last_name: 'Garcia',
+      maternal_last_name: null,
+      user_image: null,
+      users_pr: {
+        complete: true,
+        profile_picture_complete: true,
+        personal_info_complete: true,
+        club_selection_complete: true,
+      },
+      users_roles: roles.map(([role_name, role_category]) => ({
+        roles: { role_name, role_category },
+      })),
+    });
+
+    it('a good login records LOGIN for the person, under their non-baseline global role', async () => {
+      mockBetterAuthService.signInWithIdentifier.mockResolvedValue(baResult);
+      mockPrismaService.users.findUnique.mockResolvedValue(
+        userRow([
+          ['user', 'GLOBAL'],
+          ['super-admin', 'GLOBAL'],
+        ]),
+      );
+
+      await service.login(loginDto, context);
+
+      expect(mockAuthAudit.recordLoginSucceeded).toHaveBeenCalledWith({
+        userId: 'user-123',
+        roleName: 'super-admin',
+        context,
+        path: '/api/v1/auth/login',
+        statusCode: 200,
+      });
+      expect(mockAuthAudit.recordLoginFailed).not.toHaveBeenCalled();
+    });
+
+    it('a person with no role is audited without role', async () => {
+      mockBetterAuthService.signInWithIdentifier.mockResolvedValue(baResult);
+      mockPrismaService.users.findUnique.mockResolvedValue(userRow([]));
+
+      await service.login(loginDto, context);
+
+      expect(mockAuthAudit.recordLoginSucceeded).toHaveBeenCalledWith(
+        expect.objectContaining({ roleName: null }),
+      );
+    });
+
+    it('bad credentials record LOGIN_FAILED with the raw identifier (the audit service masks it) and answer the same 401', async () => {
+      mockBetterAuthService.signInWithIdentifier.mockRejectedValue(
+        new AppUnauthorizedException(ErrorCode.AUTH_INVALID_CREDENTIALS),
+      );
+
+      await expect(service.login(loginDto, context)).rejects.toMatchObject({
+        code: ErrorCode.AUTH_INVALID_CREDENTIALS,
+      });
+
+      expect(mockAuthAudit.recordLoginFailed).toHaveBeenCalledWith({
+        identifier: loginDto.email,
+        context,
+        path: '/api/v1/auth/login',
+        statusCode: 401,
+      });
+      expect(mockAuthAudit.recordLoginSucceeded).not.toHaveBeenCalled();
+    });
+
+    it('a 403 after a CORRECT password is not a failed login attempt', async () => {
+      mockBetterAuthService.signInWithIdentifier.mockRejectedValue(
+        new AppForbiddenException(ErrorCode.AUTH_ACCOUNT_FROZEN),
+      );
+
+      await expect(service.login(loginDto, context)).rejects.toBeDefined();
+
+      expect(mockAuthAudit.recordLoginFailed).not.toHaveBeenCalled();
+    });
+
+    it('logout by refresh token records LOGOUT for the verified session owner, resolved before the session is deleted', async () => {
+      const order: string[] = [];
+      mockBetterAuthService.getSessionOwnerId.mockImplementation(() => {
+        order.push('owner');
+        return Promise.resolve('user-123');
+      });
+      mockBetterAuthService.signOut.mockImplementation(() => {
+        order.push('signOut');
+        return Promise.resolve(undefined);
+      });
+
+      await service.logout({
+        refreshToken: 'ba-session-token',
+        userAgent: 'SACDIA/1.2 (iOS)',
+        ipAddress: '203.0.113.7',
+      });
+
+      expect(order).toEqual(['owner', 'signOut']);
+      expect(mockAuthAudit.recordLogout).toHaveBeenCalledWith({
+        userId: 'user-123',
+        context: { ipAddress: '203.0.113.7', userAgent: 'SACDIA/1.2 (iOS)' },
+        path: '/api/v1/auth/logout',
+        statusCode: 200,
+      });
+    });
+
+    it('access-only logout takes the actor from a genuine access JWT', async () => {
+      mockTokenBlacklistService.blacklistToken.mockResolvedValue(undefined);
+
+      await service.logout({ accessToken: signAccessJwt('user-9') });
+
+      expect(mockAuthAudit.recordLogout).toHaveBeenCalledWith(
+        expect.objectContaining({ userId: 'user-9' }),
+      );
+    });
+
+    it('an unverifiable token attributes nothing (no event on an unproven claim)', async () => {
+      mockBetterAuthService.getSessionOwnerId.mockResolvedValue(null);
+
+      await service.logout({
+        refreshToken: 'unknown-token',
+        accessToken: 'not-a-jwt',
+      });
+
+      expect(mockAuthAudit.recordLogout).not.toHaveBeenCalled();
+    });
+
+    it('a failing owner lookup never breaks the logout', async () => {
+      mockBetterAuthService.getSessionOwnerId.mockRejectedValue(
+        new Error('db down'),
+      );
+      mockBetterAuthService.signOut.mockResolvedValue(undefined);
+
+      await expect(
+        service.logout({ refreshToken: 'ba-session-token' }),
+      ).resolves.toMatchObject({ success: true });
+      expect(mockAuthAudit.recordLogout).not.toHaveBeenCalled();
     });
   });
 

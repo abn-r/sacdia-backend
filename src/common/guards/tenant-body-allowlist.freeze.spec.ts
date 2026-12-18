@@ -14,9 +14,9 @@ const MARKER_PREFIXES: Readonly<Record<string, string>> = {
   FILTERED_IN_SERVICE: 'Tenant id is a list filter intersected with',
 };
 
-const FROZEN_TOTAL = 56;
+const FROZEN_TOTAL = 55;
 const FROZEN_BY_MARKER: Readonly<Record<string, number>> = {
-  PENDING_BODY_REVIEW: 55,
+  PENDING_BODY_REVIEW: 54,
   FILTERED_IN_SERVICE: 1,
 };
 

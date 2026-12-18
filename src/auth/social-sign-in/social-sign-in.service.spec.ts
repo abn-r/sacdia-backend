@@ -7,6 +7,7 @@ import { FILE_STORAGE_SERVICE } from '../../common/services/file-storage.service
 import { TokenBlacklistService } from '../../common/services/token-blacklist.service';
 import { AuthorizationContextService } from '../../common/services/authorization-context.service';
 import { OnboardingModeService } from '../../post-registration/onboarding/onboarding-mode.service';
+import { AuthAuditService } from '../auth-audit.service';
 import { PrismaService } from '../../prisma/prisma.service';
 import { SUPERVISED_LOGIN_EVENTS } from '../supervised/supervised-login-events.port';
 import { SupervisedPrincipalResolver } from '../supervised/supervised-principal.resolver';
@@ -38,6 +39,9 @@ describe('SocialSignInService', () => {
   };
   const tokenBlacklist = { blacklistAllUserTokens: jest.fn() };
   const supervisedResolver = { resolve: jest.fn() };
+  const authAudit = {
+    recordLoginSucceeded: jest.fn().mockResolvedValue(undefined),
+  };
   const supervisedEvents = { onTeenSessionStarted: jest.fn() };
   const actingForCache = { bump: jest.fn().mockResolvedValue(undefined) };
   const prisma = {
@@ -126,6 +130,7 @@ describe('SocialSignInService', () => {
         { provide: SupervisedPrincipalResolver, useValue: supervisedResolver },
         { provide: SUPERVISED_LOGIN_EVENTS, useValue: supervisedEvents },
         { provide: ActingForCache, useValue: actingForCache },
+        { provide: AuthAuditService, useValue: authAudit },
         // Real service: the same mode/reconcile rules as the password login.
         OnboardingModeService,
         {
@@ -135,6 +140,18 @@ describe('SocialSignInService', () => {
       ],
     }).compile();
     service = module.get(SocialSignInService);
+  });
+
+  it('records the attributed LOGIN event after a good sign-in', async () => {
+    const context = { ipAddress: '198.51.100.4', userAgent: 'Dart/3.11' };
+    await service.signIn('google', { idToken: 't', nonce: 'n' }, context);
+
+    expect(authAudit.recordLoginSucceeded).toHaveBeenCalledWith({
+      userId: expect.any(String),
+      context,
+      path: '/api/v1/auth/oauth/google/token',
+      statusCode: 201,
+    });
   });
 
   it('returns the old OAuth callback payload plus the login token fields', async () => {
