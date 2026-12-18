@@ -151,7 +151,7 @@ describe('DistrictInvestiturePastorService', () => {
   let deletedUsers: Set<string>;
   let userFields: Record<string, number | null>;
   let candidateRows: unknown[];
-  let clubs: { findUnique: jest.Mock };
+  let clubs: { findUnique: jest.Mock; count: jest.Mock };
   let service: DistrictInvestiturePastorService;
 
   beforeEach(() => {
@@ -269,6 +269,7 @@ describe('DistrictInvestiturePastorService', () => {
         church_id: CHURCH_ID,
         districlub_type_id: DECOY_DISTRICT_ID,
       })),
+      count: jest.fn(async () => 0),
     };
     const prisma = {
       investiture_pastor_quota: quotaDelegate,
@@ -525,6 +526,46 @@ describe('DistrictInvestiturePastorService', () => {
       });
     },
   );
+
+  it('adds clubs_count (active clubs of the district churches) and waiting_requests', async () => {
+    const field = snapshot({ role: 'director-lf', localFieldId: FIELD_ID });
+    clubs.count.mockResolvedValueOnce(7);
+    (service as any).prisma.$queryRaw.mockResolvedValueOnce([{ count: 3 }]);
+
+    const listed = await service.list(field, DISTRICT_ID);
+
+    expect(listed.clubs_count).toBe(7);
+    expect(listed.waiting_requests).toBe(3);
+    expect(clubs.count).toHaveBeenCalledWith({
+      where: { active: true, churches: { districlub_type_id: DISTRICT_ID } },
+    });
+  });
+
+  it('defaults waiting_requests to 0 when nothing waits', async () => {
+    const field = snapshot({ role: 'director-lf', localFieldId: FIELD_ID });
+    const listed = await service.list(field, DISTRICT_ID);
+    expect(listed.clubs_count).toBe(0);
+    expect(listed.waiting_requests).toBe(0);
+  });
+
+  it('reports can_assign true only for who the service lets assign (field director/assistant of the district)', async () => {
+    const asField = (role: string) =>
+      service.list(snapshot({ role, localFieldId: FIELD_ID }), DISTRICT_ID);
+    await expect(asField('director-lf')).resolves.toMatchObject({
+      can_assign: true,
+    });
+    await expect(asField('assistant-lf')).resolves.toMatchObject({
+      can_assign: true,
+    });
+    for (const role of ['director-union', 'assistant-union']) {
+      await expect(
+        service.list(snapshot({ role, unionId: 2 }), DISTRICT_ID),
+      ).resolves.toMatchObject({ can_assign: false });
+    }
+    await expect(
+      service.list(snapshot({ role: 'super-admin' }), DISTRICT_ID),
+    ).resolves.toMatchObject({ can_assign: false });
+  });
 
   it('does not let a director-lf who also holds a union role assign in another field of the union', async () => {
     const actor = snapshot({

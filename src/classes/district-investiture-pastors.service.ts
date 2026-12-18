@@ -54,6 +54,10 @@ export type DistrictPastorList = {
   districlub_type_id: number;
   slots: number;
   can_assign: boolean;
+  /** Clubs activos de las iglesias del distrito (el mismo origen que los autorizadores). */
+  clubs_count: number;
+  /** Solicitudes de autorización de esos clubs con personas en PENDING. */
+  waiting_requests: number;
   pastors: DistrictPastorView[];
 };
 
@@ -154,18 +158,42 @@ export class DistrictInvestiturePastorService {
     authorization: AuthorizationSnapshot,
     districtId: number,
   ): Promise<DistrictPastorList> {
-    const { actor } = await this.loadDistrict(
+    const { localFieldId } = await this.loadDistrict(
       authorization,
       districtId,
       'read',
     );
+    // Mismo criterio que assign/remove: solo el director/asistente del Campo
+    // del distrito asigna (unión y super-admin leen, el servicio los rechaza).
+    const assigner = this.access(authorization, 'assign');
     const slots = await this.currentSlots(this.prisma);
     const pastors = await this.activePastors(this.prisma, districtId);
+    const [clubsCount, waiting] = await Promise.all([
+      this.prisma.clubs.count({
+        where: { active: true, churches: { districlub_type_id: districtId } },
+      }),
+      this.prisma.$queryRaw<Array<{ count: number }>>(Prisma.sql`
+        SELECT COUNT(*)::int AS count
+        FROM "investiture_authorization_requests" r
+        JOIN "club_sections" s ON s."club_section_id" = r."club_section_id"
+        JOIN "clubs" c ON c."club_id" = s."main_club_id"
+        JOIN "churches" ch ON ch."church_id" = c."church_id"
+        WHERE ch."districlub_type_id" = ${districtId}
+          AND EXISTS (
+            SELECT 1 FROM "investiture_authorization_people" p
+            WHERE p."request_id" = r."request_id" AND p."status" = 'PENDING'
+          )
+      `),
+    ]);
     return {
       districlub_type_id: districtId,
+      clubs_count: clubsCount,
+      waiting_requests: Number(waiting?.[0]?.count ?? 0),
       slots,
       can_assign:
-        actor.kind !== GlobalRole.SUPER_ADMIN && pastors.length < slots,
+        assigner?.kind === 'field' &&
+        assigner.localFieldId === localFieldId &&
+        pastors.length < slots,
       pastors,
     };
   }
