@@ -8,3 +8,10 @@ export function certificateImportPdfPayloadEnd(bytes: Buffer): number {
   while (end > 0 && PDF_WHITESPACE.has(bytes[end - 1])) end--;
   return end;
 }
+
+/**
+ * Highest `heap_size_limit` the validation child may start with. 48 MiB old
+ * space + 5 MiB semi-space measures 72 MiB; anything above this means a heap
+ * flag overrode the child's cap, so it must not read bytes.
+ */
+export const PDF_WORKER_HEAP_LIMIT_MAX_BYTES = 128 * 1024 * 1024;
