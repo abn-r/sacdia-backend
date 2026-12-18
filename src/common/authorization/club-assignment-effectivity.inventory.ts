@@ -147,7 +147,7 @@ const baseline = {
   'qr/qr.service.ts': 'effectiveWhere|T08|3|fb413b5f37eb',
   'rankings/member-rankings/services/enrollment-club-resolver.service.ts':
     'effectiveWhere|T08|1|11a310c43604',
-  'rbac/rbac.service.ts': 'effectiveWhere|T08|2|0e09271f4a4c',
+  'rbac/rbac.service.ts': 'effectiveWhere|T08|5|84eb20317b9d',
   'rbac/role-holder-assignment.ts': 'workflowWhere|allowlist|1|f807e02d5855',
   'requests/requests.service.ts': 'effectiveWhere|T08|9|dfcece1b51a2',
   'scoring-categories/scoring-categories.service.ts':

@@ -17621,34 +17621,6 @@
         "tags": [
           "rbac"
         ]
-      },
-      "post": {
-        "operationId": "RbacController_createPermission_v1",
-        "parameters": [],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/CreatePermissionDto"
-              }
-            }
-          }
-        },
-        "responses": {
-          "201": {
-            "description": "Permiso creado"
-          }
-        },
-        "security": [
-          {
-            "bearer": []
-          }
-        ],
-        "summary": "Crear un nuevo permiso",
-        "tags": [
-          "rbac"
-        ]
       }
     },
     "/api/v1/admin/rbac/permissions/{id}": {
@@ -17675,70 +17647,6 @@
           }
         ],
         "summary": "Obtener un permiso por ID",
-        "tags": [
-          "rbac"
-        ]
-      },
-      "patch": {
-        "operationId": "RbacController_updatePermission_v1",
-        "parameters": [
-          {
-            "name": "id",
-            "required": true,
-            "in": "path",
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/UpdatePermissionDto"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "Permiso actualizado"
-          }
-        },
-        "security": [
-          {
-            "bearer": []
-          }
-        ],
-        "summary": "Actualizar un permiso",
-        "tags": [
-          "rbac"
-        ]
-      },
-      "delete": {
-        "operationId": "RbacController_deletePermission_v1",
-        "parameters": [
-          {
-            "name": "id",
-            "required": true,
-            "in": "path",
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Permiso desactivado"
-          }
-        },
-        "security": [
-          {
-            "bearer": []
-          }
-        ],
-        "summary": "Desactivar un permiso",
         "tags": [
           "rbac"
         ]
@@ -17960,6 +17868,124 @@
         ]
       }
     },
+    "/api/v1/admin/rbac/roles/{id}/holders": {
+      "get": {
+        "description": "Mismo criterio que users_count: asignaciones globales activas y de club vigentes o por venir. Ordenado por nombre; correo enmascarado.",
+        "operationId": "RbacController_getRoleHolders_v1",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "page",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "minimum": 1,
+              "default": 1,
+              "type": "number"
+            }
+          },
+          {
+            "name": "limit",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "minimum": 1,
+              "maximum": 100,
+              "default": 20,
+              "type": "number"
+            }
+          },
+          {
+            "name": "q",
+            "required": false,
+            "in": "query",
+            "description": "Busca por nombre o correo (contiene, sin mayúsculas)",
+            "schema": {
+              "maxLength": 100,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "{ items: [{ user_id, name, email, since, assignments }], total, page, limit }"
+          },
+          "404": {
+            "description": "Rol no encontrado"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Personas que tienen un rol",
+        "tags": [
+          "rbac"
+        ]
+      }
+    },
+    "/api/v1/admin/rbac/roles/{id}/history": {
+      "get": {
+        "description": "Eventos de auditoría del rol (permisos y datos del rol), el más reciente primero.",
+        "operationId": "RbacController_getRoleHistory_v1",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "page",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "minimum": 1,
+              "default": 1,
+              "type": "number"
+            }
+          },
+          {
+            "name": "limit",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "minimum": 1,
+              "maximum": 100,
+              "default": 20,
+              "type": "number"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "{ items: [{ audit_log_id, at, actor, action, entity_type, added, removed, description }], total, page, limit }"
+          },
+          "404": {
+            "description": "Rol no encontrado"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Historial de cambios de un rol",
+        "tags": [
+          "rbac"
+        ]
+      }
+    },
     "/api/v1/admin/rbac/roles/{id}/permissions": {
       "post": {
         "operationId": "RbacController_assignPermissions_v1",
@@ -17986,6 +18012,9 @@
         "responses": {
           "200": {
             "description": "Permisos asignados"
+          },
+          "403": {
+            "description": "RBAC_ROLE_PROTECTED: el rol super-admin no se edita"
           }
         },
         "security": [
@@ -18023,6 +18052,12 @@
         "responses": {
           "200": {
             "description": "Permisos sincronizados"
+          },
+          "403": {
+            "description": "RBAC_ROLE_PROTECTED: el rol super-admin no se edita"
+          },
+          "404": {
+            "description": "Algún permission_id no existe o está inactivo (sin cambios)"
           }
         },
         "security": [
@@ -18060,6 +18095,9 @@
         "responses": {
           "200": {
             "description": "Permiso removido del rol"
+          },
+          "403": {
+            "description": "RBAC_ROLE_PROTECTED: el rol super-admin no se edita"
           }
         },
         "security": [
@@ -18068,6 +18106,59 @@
           }
         ],
         "summary": "Remover un permiso de un rol",
+        "tags": [
+          "rbac"
+        ]
+      }
+    },
+    "/api/v1/admin/rbac/user-permissions": {
+      "get": {
+        "description": "Permisos sueltos de todas las personas. Correo enmascarado.",
+        "operationId": "RbacController_listUserPermissions_v1",
+        "parameters": [
+          {
+            "name": "page",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "minimum": 1,
+              "default": 1,
+              "type": "number"
+            }
+          },
+          {
+            "name": "limit",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "minimum": 1,
+              "maximum": 100,
+              "default": 20,
+              "type": "number"
+            }
+          },
+          {
+            "name": "q",
+            "required": false,
+            "in": "query",
+            "description": "Busca por persona, correo o permiso (contiene)",
+            "schema": {
+              "maxLength": 100,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "{ items: [{ user_permission_id, user_id, user_name, email, permission_id, permission_name, since }], total, page, limit }"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Listar todos los permisos directos activos",
         "tags": [
           "rbac"
         ]
@@ -48813,40 +48904,6 @@
             "type": "number",
             "description": "Cantidad disponible",
             "example": 8
-          }
-        }
-      },
-      "CreatePermissionDto": {
-        "type": "object",
-        "properties": {
-          "permission_name": {
-            "type": "string",
-            "example": "users:read",
-            "description": "Nombre del permiso (resource:action)"
-          },
-          "description": {
-            "type": "string",
-            "example": "Ver listado de usuarios"
-          }
-        },
-        "required": [
-          "permission_name"
-        ]
-      },
-      "UpdatePermissionDto": {
-        "type": "object",
-        "properties": {
-          "permission_name": {
-            "type": "string",
-            "example": "users:read_detail"
-          },
-          "description": {
-            "type": "string",
-            "example": "Ver detalle de un usuario"
-          },
-          "active": {
-            "type": "boolean",
-            "example": true
           }
         }
       },
