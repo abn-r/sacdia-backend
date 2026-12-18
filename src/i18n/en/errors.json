@@ -1065,5 +1065,10 @@
   "ADMIN_ECCLESIASTICAL_YEAR_MONTH_BOUNDS": "The ecclesiastical year must start on the 1st of a month and end on the last day of a month.",
   "ADMIN_ECCLESIASTICAL_YEAR_LENGTH": "The ecclesiastical year must last exactly 12 months.",
   "ADMIN_ECCLESIASTICAL_YEAR_GAP": "The ecclesiastical year must start the day after the previous year ends and end the day before the next year starts.",
-  "ADMIN_ECCLESIASTICAL_YEAR_CLOSED_LOCKED": "The dates of an ecclesiastical year whose closing already started or finished cannot be changed."
+  "ADMIN_ECCLESIASTICAL_YEAR_CLOSED_LOCKED": "The dates of an ecclesiastical year whose closing already started or finished cannot be changed.",
+  "SYSTEM_CONFIG_INVALID_VALUE": "Invalid value for configuration {key}: {reason}",
+  "SYSTEM_CONFIG_UNKNOWN_KEY": "Configuration key {key} cannot be edited",
+  "SYSTEM_CONFIG_MANAGED_ELSEWHERE": "Configuration {key} is edited in another screen",
+  "ACHIEVEMENT_EVENT_UNKNOWN": "The event \"{event}\" does not exist; use one of the supported events",
+  "ACHIEVEMENT_CRITERIA_INVALID": "The achievement rule is not valid: check the event, the condition and the number."
 }
