@@ -54,7 +54,7 @@ describe('audit-log-classification', () => {
       `ENROLLMENT USER_HONOR annual_membership class club club_enrollments club_members
       club_role_assignment club_section cron_job dependent dependent_profile director_succession_plan guardianship
       guardianship_consent_evidence honor linked_device membership_request monthly-reports monthly_report
-      notification_category_settings role_permissions role_requirements service_credentials supervised_login user
+      notification_category_settings role_permissions roles role_requirements service_credentials supervised_login user
       users_permissions users_roles ecclesiastical_year`.split(/\s+/);
 
     it.each(EMITTED_ENTITY_TYPES)('classifies emitted type %s', (type) => {
@@ -64,6 +64,7 @@ describe('audit-log-classification', () => {
     it.each([
       ['auth', 'access'],
       ['users_roles', 'permissions'],
+      ['roles', 'permissions'],
       ['users', 'people'],
       ['dependent_profile', 'family'],
       ['club', 'clubs'],

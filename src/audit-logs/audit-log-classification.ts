@@ -52,6 +52,7 @@ const CATEGORY_BY_ENTITY_TYPE: Readonly<Record<string, AuditCategory>> = {
 
   // Roles y permisos
   role_permissions: 'permissions',
+  roles: 'permissions',
   users_permissions: 'permissions',
   users_roles: 'permissions',
   role_assignment: 'permissions',

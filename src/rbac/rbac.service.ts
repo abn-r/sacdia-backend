@@ -1,4 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 import {
   AppBadRequestException,
   AppConflictException,
@@ -8,20 +9,125 @@ import {
 import { ErrorCode } from '../common/errors/error-codes';
 import { PrismaService } from '../prisma/prisma.service';
 import { AuthorizationContextService } from '../common/services/authorization-context.service';
-import { CreatePermissionDto } from './dto/create-permission.dto';
-import { UpdatePermissionDto } from './dto/update-permission.dto';
 import { CreateRoleDto } from './dto/create-role.dto';
 import { UpdateRoleDto } from './dto/update-role.dto';
 import { maskEmail } from '../common/utils/mask-email.util';
 import { AuditLogsService } from '../audit-logs/audit-logs.service';
 import { GlobalRole } from '../common/authorization/roles';
 import { roleHolderAssignmentWhere } from './role-holder-assignment';
+import { ecclesiasticalYearName } from '../common/services/ecclesiastical-year.service';
+import {
+  RBAC_LIST_DEFAULT_LIMIT,
+  RbacPageQueryDto,
+  RbacSearchQueryDto,
+} from './dto/rbac-list-query.dto';
 
 type AssignRolePermissionOptions = {
   invalidateAffectedUsers?: boolean;
   actorUserId?: string;
   skipAudit?: boolean;
 };
+
+/** Audit entity types that make up the change history of a role. */
+const ROLE_AUDIT_ENTITY_TYPES = ['role_permissions', 'roles'];
+
+type RoleAuditAction = 'CREATED' | 'UPDATED' | 'DELETED';
+
+type PersonNameParts = {
+  name: string | null;
+  paternal_last_name: string | null;
+};
+
+function personName(person: PersonNameParts | null | undefined): string | null {
+  if (!person) return null;
+  const name = [person.name, person.paternal_last_name]
+    .map((part) => part?.trim())
+    .filter(Boolean)
+    .join(' ');
+  return name || null;
+}
+
+function maskedEmailOrNull(email: string | null | undefined): string | null {
+  return email ? maskEmail(email) : null;
+}
+
+function stringArray(value: unknown): string[] {
+  return Array.isArray(value)
+    ? value.filter((item): item is string => typeof item === 'string')
+    : [];
+}
+
+function asRecord(value: unknown): Record<string, unknown> {
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : {};
+}
+
+function pageParams(query: RbacPageQueryDto) {
+  const page = query.page ?? 1;
+  const limit = query.limit ?? RBAC_LIST_DEFAULT_LIMIT;
+  return { page, limit, skip: (page - 1) * limit };
+}
+
+/** One token per word: every token must match some field (AND of ORs). */
+function searchTokens(q: string | undefined): string[] {
+  return (q ?? '')
+    .trim()
+    .split(/\s+/)
+    .filter((token) => token.length > 0);
+}
+
+/**
+ * Reads the permission and description changes out of the `changes` payload of
+ * a role audit event. The payload shapes come from the writers in this service:
+ * sync (added/removed), single assign (permission_ids + created/reactivated,
+ * `added` on newer rows), single remove (permission_id), role create/update
+ * (description before/after, permission_ids on create).
+ */
+function normalizeRoleAuditChanges(
+  entityType: string,
+  action: string,
+  rawChanges: unknown,
+): {
+  addedIds: string[];
+  removedIds: string[];
+  description: { before: string | null; after: string | null } | null;
+} {
+  const changes = asRecord(rawChanges);
+  let addedIds: string[] = [];
+  let removedIds: string[] = [];
+  let description: { before: string | null; after: string | null } | null =
+    null;
+
+  if (entityType === 'role_permissions') {
+    if (action === 'DELETED') {
+      removedIds =
+        typeof changes.permission_id === 'string'
+          ? [changes.permission_id]
+          : stringArray(changes.removed);
+    } else if (Array.isArray(changes.added) || Array.isArray(changes.removed)) {
+      addedIds = stringArray(changes.added);
+      removedIds = stringArray(changes.removed);
+    } else {
+      const touched =
+        Number(changes.created ?? 0) + Number(changes.reactivated ?? 0);
+      addedIds = touched > 0 ? stringArray(changes.permission_ids) : [];
+    }
+  } else if (entityType === 'roles') {
+    if (action === 'CREATED') {
+      addedIds = stringArray(changes.permission_ids);
+    }
+    const raw = asRecord(changes.description);
+    if ('before' in raw || 'after' in raw) {
+      description = {
+        before: typeof raw.before === 'string' ? raw.before : null,
+        after: typeof raw.after === 'string' ? raw.after : null,
+      };
+    }
+  }
+
+  return { addedIds, removedIds, description };
+}
 
 /** Global roles only a super-admin may assign to or remove from a user. */
 export const SUPER_ADMIN_ONLY_GLOBAL_ROLES: ReadonlySet<string> = new Set([
@@ -65,87 +171,17 @@ export class RbacService {
     return permission;
   }
 
-  async createPermission(dto: CreatePermissionDto) {
-    const existing = await this.prisma.permissions.findUnique({
-      where: { permission_name: dto.permission_name },
-    });
-
-    if (existing) {
-      throw new AppConflictException(ErrorCode.RBAC_PERMISSION_NAME_CONFLICT, {
-        name: dto.permission_name,
-      });
-    }
-
-    const permission = await this.prisma.permissions.create({
-      data: {
-        permission_name: dto.permission_name,
-        description: dto.description ?? null,
-      },
-    });
-
-    this.logger.log(`Permiso creado: ${permission.permission_name}`);
-    return permission;
-  }
-
-  async updatePermission(id: string, dto: UpdatePermissionDto) {
-    await this.getPermissionById(id);
-
-    if (dto.permission_name) {
-      const existing = await this.prisma.permissions.findFirst({
-        where: {
-          permission_name: dto.permission_name,
-          NOT: { permission_id: id },
-        },
-      });
-
-      if (existing) {
-        throw new AppConflictException(
-          ErrorCode.RBAC_PERMISSION_NAME_CONFLICT,
-          { name: dto.permission_name },
-        );
-      }
-    }
-
-    const permission = await this.prisma.permissions.update({
-      where: { permission_id: id },
-      data: {
-        ...(dto.permission_name !== undefined && {
-          permission_name: dto.permission_name,
-        }),
-        ...(dto.description !== undefined && { description: dto.description }),
-        ...(dto.active !== undefined && { active: dto.active }),
-        modified_at: new Date(),
-      },
-    });
-
-    this.logger.log(`Permiso actualizado: ${permission.permission_name}`);
-    return permission;
-  }
-
-  async deletePermission(id: string) {
-    await this.getPermissionById(id);
-
-    await this.prisma.permissions.update({
-      where: { permission_id: id },
-      data: { active: false, modified_at: new Date() },
-    });
-
-    this.logger.log(`Permiso desactivado: ${id}`);
-    return { success: true, message: 'Permiso desactivado' };
-  }
-
   // ─── Roles ──────────────────────────────────────────────────
 
-  async listRoles(activeFilter: boolean | undefined = true) {
+  async listRoles(activeFilter: boolean | 'all' = true) {
     // Small system table: roles are defined at deploy time and are expected
     // to remain well under 200 rows. Safety cap prevents runaway reads.
     // activeFilter=true  → only active roles (default, existing behaviour)
     // activeFilter=false → only inactive roles
-    // activeFilter=undefined → all roles (when caller passes 'all')
-    const whereClause =
-      activeFilter === undefined ? {} : { active: activeFilter };
+    // activeFilter='all'  → all roles
+    const whereClause = activeFilter === 'all' ? {} : { active: activeFilter };
 
-    return this.prisma.roles.findMany({
+    const roles = await this.prisma.roles.findMany({
       where: whereClause,
       orderBy: { role_name: 'asc' },
       include: {
@@ -164,11 +200,104 @@ export class RbacService {
       },
       take: 200,
     });
+
+    if (roles.length === 0) return [];
+
+    const roleIds = roles.map((role) => role.role_id);
+    const [usersCounts, lastChanges] = await Promise.all([
+      this.countActiveRoleAssignmentsByRole(roleIds),
+      this.findLastChangeByRole(roleIds),
+    ]);
+
+    return roles.map((role) => ({
+      ...role,
+      users_count: usersCounts.get(role.role_id) ?? 0,
+      permissions_count: role.role_permissions.length,
+      last_change: lastChanges.get(role.role_id) ?? null,
+    }));
+  }
+
+  /**
+   * Same holder rule as countActiveRoleAssignments, for many roles at once:
+   * two queries in total, distinct people per role across global and club.
+   */
+  private async countActiveRoleAssignmentsByRole(
+    roleIds: string[],
+  ): Promise<Map<string, number>> {
+    const [globalHolders, clubHolders] = await Promise.all([
+      this.prisma.users_roles.findMany({
+        where: { role_id: { in: roleIds }, active: true },
+        select: { role_id: true, user_id: true },
+        distinct: ['role_id', 'user_id'],
+      }),
+      this.prisma.club_role_assignments.findMany({
+        where: { role_id: { in: roleIds }, ...roleHolderAssignmentWhere() },
+        select: { role_id: true, user_id: true },
+        distinct: ['role_id', 'user_id'],
+      }),
+    ]);
+
+    const peopleByRole = new Map<string, Set<string>>();
+    for (const { role_id, user_id } of [...globalHolders, ...clubHolders]) {
+      const people = peopleByRole.get(role_id) ?? new Set<string>();
+      people.add(user_id);
+      peopleByRole.set(role_id, people);
+    }
+    return new Map(
+      [...peopleByRole].map(([roleId, people]) => [roleId, people.size]),
+    );
+  }
+
+  /** Most recent audit event per role (permissions or role itself), batched. */
+  private async findLastChangeByRole(
+    roleIds: string[],
+  ): Promise<Map<string, { at: string; actor_name: string | null }>> {
+    const rows = await this.prisma.$queryRaw<
+      Array<{
+        entity_id: string;
+        created_at: Date;
+        actor_user_id: string | null;
+      }>
+    >(Prisma.sql`
+      SELECT DISTINCT ON (entity_id) entity_id, created_at, actor_user_id
+      FROM audit_logs
+      WHERE entity_type IN (${Prisma.join(ROLE_AUDIT_ENTITY_TYPES)})
+        AND entity_id IN (${Prisma.join(roleIds)})
+      ORDER BY entity_id, created_at DESC, audit_log_id DESC
+    `);
+
+    const actorNames = await this.resolveActorNames(
+      rows.map((row) => row.actor_user_id),
+    );
+
+    return new Map(
+      rows.map((row) => [
+        row.entity_id,
+        {
+          at: new Date(row.created_at).toISOString(),
+          actor_name: row.actor_user_id
+            ? (actorNames.get(row.actor_user_id) ?? null)
+            : null,
+        },
+      ]),
+    );
+  }
+
+  private async resolveActorNames(
+    actorIds: Array<string | null | undefined>,
+  ): Promise<Map<string, string | null>> {
+    const ids = [...new Set(actorIds.filter((id): id is string => !!id))];
+    if (ids.length === 0) return new Map();
+    const actors = await this.prisma.users.findMany({
+      where: { user_id: { in: ids } },
+      select: { user_id: true, name: true, paternal_last_name: true },
+    });
+    return new Map(actors.map((actor) => [actor.user_id, personName(actor)]));
   }
 
   // ─── Role CRUD (super-admin only) ───────────────────────────
 
-  async createRole(dto: CreateRoleDto) {
+  async createRole(dto: CreateRoleDto, actorUserId?: string) {
     if (dto.role_name === GlobalRole.SUPER_ADMIN) {
       throw new AppBadRequestException(ErrorCode.RBAC_ROLE_NAME_RESERVED, {
         name: dto.role_name,
@@ -185,7 +314,7 @@ export class RbacService {
       });
     }
 
-    const permissionIds = dto.permission_ids ?? [];
+    const permissionIds = [...new Set(dto.permission_ids ?? [])];
 
     // Validate all provided permission IDs exist before opening transaction
     if (permissionIds.length > 0) {
@@ -244,10 +373,24 @@ export class RbacService {
       `Rol creado: ${role!.role_name} (${role!.role_id}) con ${permissionIds.length} permisos`,
     );
 
+    this.auditMatrixChange({
+      actorUserId,
+      entityType: 'roles',
+      entityId: role!.role_id,
+      action: 'CREATED',
+      summary: `Created role ${role!.role_name}`,
+      changes: {
+        role_name: role!.role_name,
+        role_category: role!.role_category,
+        description: { before: null, after: role!.description },
+        permission_ids: permissionIds,
+      },
+    });
+
     return role;
   }
 
-  async updateRole(roleId: string, dto: UpdateRoleDto) {
+  async updateRole(roleId: string, dto: UpdateRoleDto, actorUserId?: string) {
     const role = await this.prisma.roles.findUnique({
       where: { role_id: roleId },
     });
@@ -285,7 +428,7 @@ export class RbacService {
         });
       }
 
-      await this.syncRolePermissions(roleId, dto.permission_ids);
+      await this.syncRolePermissions(roleId, dto.permission_ids, actorUserId);
     } else {
       await this.prisma.roles.update({
         where: { role_id: roleId },
@@ -312,6 +455,20 @@ export class RbacService {
     });
 
     this.logger.log(`Rol actualizado: ${updated!.role_name} (${roleId})`);
+
+    if (dto.description !== undefined && dto.description !== role.description) {
+      this.auditMatrixChange({
+        actorUserId,
+        entityType: 'roles',
+        entityId: roleId,
+        action: 'UPDATED',
+        summary: `Updated role ${role.role_name}`,
+        changes: {
+          description: { before: role.description, after: dto.description },
+        },
+      });
+    }
+
     return updated;
   }
 
@@ -360,7 +517,7 @@ export class RbacService {
     return { role_id: roleId, users_count: usersCount };
   }
 
-  async deactivateRole(roleId: string) {
+  async deactivateRole(roleId: string, actorUserId?: string) {
     const role = await this.prisma.roles.findUnique({
       where: { role_id: roleId },
     });
@@ -391,6 +548,16 @@ export class RbacService {
     });
 
     this.logger.log(`Rol desactivado: ${role.role_name} (${roleId})`);
+
+    this.auditMatrixChange({
+      actorUserId,
+      entityType: 'roles',
+      entityId: roleId,
+      action: 'DELETED',
+      summary: `Deactivated role ${role.role_name}`,
+      changes: { active: { before: true, after: false } },
+    });
+
     return { success: true, role_id: roleId };
   }
 
@@ -424,11 +591,23 @@ export class RbacService {
 
   // ─── Asignación de permisos a roles ─────────────────────────
 
+  /**
+   * super-admin holds every active permission through the database trigger
+   * (migration 20261218100000), so its grants are never edited here.
+   */
+  private assertRoleWritable(role: { role_name: string }): void {
+    if (role.role_name === GlobalRole.SUPER_ADMIN) {
+      throw new AppForbiddenException(ErrorCode.RBAC_ROLE_PROTECTED);
+    }
+  }
+
   async assignPermissionsToRole(
     roleId: string,
-    permissionIds: string[],
+    rawPermissionIds: string[],
     options: AssignRolePermissionOptions = {},
   ) {
+    const permissionIds = [...new Set(rawPermissionIds)];
+
     const role = await this.prisma.roles.findUnique({
       where: { role_id: roleId },
     });
@@ -438,6 +617,8 @@ export class RbacService {
         id: roleId,
       });
     }
+
+    this.assertRoleWritable(role);
 
     // Verificar que todos los permisos existen
     const permissions = await this.prisma.permissions.findMany({
@@ -466,20 +647,25 @@ export class RbacService {
               where: { role_permission_id: existing.role_permission_id },
               data: { active: true, modified_at: new Date() },
             });
-            return 'reactivated';
+            return { outcome: 'reactivated' as const, permissionId };
           }
-          return 'existing';
+          return { outcome: 'existing' as const, permissionId };
         }
 
         await this.prisma.role_permissions.create({
           data: { role_id: roleId, permission_id: permissionId },
         });
-        return 'created';
+        return { outcome: 'created' as const, permissionId };
       }),
     );
 
-    const created = results.filter((r) => r === 'created').length;
-    const reactivated = results.filter((r) => r === 'reactivated').length;
+    const created = results.filter((r) => r.outcome === 'created').length;
+    const reactivated = results.filter(
+      (r) => r.outcome === 'reactivated',
+    ).length;
+    const added = results
+      .filter((r) => r.outcome !== 'existing')
+      .map((r) => r.permissionId);
 
     if (
       (options.invalidateAffectedUsers ?? true) &&
@@ -499,7 +685,7 @@ export class RbacService {
         entityId: roleId,
         action: 'UPDATED',
         summary: `Assigned permissions to role ${role.role_name}`,
-        changes: { permission_ids: permissionIds, created, reactivated },
+        changes: { permission_ids: permissionIds, created, reactivated, added },
       });
     }
 
@@ -516,6 +702,18 @@ export class RbacService {
     permissionId: string,
     actorUserId?: string,
   ) {
+    const role = await this.prisma.roles.findUnique({
+      where: { role_id: roleId },
+    });
+
+    if (!role) {
+      throw new AppNotFoundException(ErrorCode.RBAC_ROLE_NOT_FOUND, {
+        id: roleId,
+      });
+    }
+
+    this.assertRoleWritable(role);
+
     const assignment = await this.prisma.role_permissions.findFirst({
       where: { role_id: roleId, permission_id: permissionId, active: true },
     });
@@ -747,6 +945,12 @@ export class RbacService {
     };
   }
 
+  /**
+   * Atomic replace of a role's permissions. Everything (validation, removals,
+   * additions) runs in one transaction: an unknown or inactive permission id
+   * aborts before any write. Cache invalidation and the audit event happen
+   * after the commit. Repeated ids are ignored.
+   */
   async syncRolePermissions(
     roleId: string,
     permissionIds: string[],
@@ -762,68 +966,396 @@ export class RbacService {
       });
     }
 
-    // Obtener asignaciones actuales activas
-    const current = await this.prisma.role_permissions.findMany({
-      where: { role_id: roleId, active: true },
-    });
+    this.assertRoleWritable(role);
 
-    const currentIds = new Set(current.map((rp) => rp.permission_id));
-    const desiredIds = new Set(permissionIds);
+    const desiredIds = [...new Set(permissionIds)];
+    const desired = new Set(desiredIds);
 
-    // Permisos a remover (están activos pero no en la lista deseada)
-    const toRemove = current.filter((rp) => !desiredIds.has(rp.permission_id));
+    const { currentIds, toAdd, toRemove } = await this.prisma.$transaction(
+      async (tx) => {
+        if (desiredIds.length > 0) {
+          const valid = await tx.permissions.findMany({
+            where: { permission_id: { in: desiredIds }, active: true },
+            select: { permission_id: true },
+          });
+          if (valid.length !== desiredIds.length) {
+            const validIds = new Set(valid.map((p) => p.permission_id));
+            throw new AppNotFoundException(
+              ErrorCode.RBAC_PERMISSIONS_NOT_FOUND,
+              {
+                ids: desiredIds.filter((id) => !validIds.has(id)).join(', '),
+              },
+            );
+          }
+        }
 
-    // Permisos a agregar (están en la lista deseada pero no activos)
-    const toAdd = permissionIds.filter((id) => !currentIds.has(id));
+        const current = await tx.role_permissions.findMany({
+          where: { role_id: roleId, active: true },
+        });
+        const currentSet = new Set(current.map((rp) => rp.permission_id));
+        const removing = current.filter((rp) => !desired.has(rp.permission_id));
+        const adding = desiredIds.filter((id) => !currentSet.has(id));
 
-    // Desactivar los que sobran
-    if (toRemove.length > 0) {
-      await this.prisma.role_permissions.updateMany({
-        where: {
-          role_permission_id: {
-            in: toRemove.map((rp) => rp.role_permission_id),
-          },
-        },
-        data: { active: false, modified_at: new Date() },
-      });
-    }
+        if (removing.length > 0) {
+          await tx.role_permissions.updateMany({
+            where: {
+              role_permission_id: {
+                in: removing.map((rp) => rp.role_permission_id),
+              },
+            },
+            data: { active: false, modified_at: new Date() },
+          });
+        }
 
-    // Agregar los nuevos (o reactivar)
-    if (toAdd.length > 0) {
-      await this.assignPermissionsToRole(roleId, toAdd, {
-        invalidateAffectedUsers: false,
-        actorUserId,
-        skipAudit: true,
-      });
-    }
+        if (adding.length > 0) {
+          const inactive = await tx.role_permissions.findMany({
+            where: {
+              role_id: roleId,
+              permission_id: { in: adding },
+              active: false,
+            },
+            select: { role_permission_id: true, permission_id: true },
+          });
+          const inactiveIds = new Set(inactive.map((rp) => rp.permission_id));
+
+          if (inactive.length > 0) {
+            await tx.role_permissions.updateMany({
+              where: {
+                role_permission_id: {
+                  in: inactive.map((rp) => rp.role_permission_id),
+                },
+              },
+              data: { active: true, modified_at: new Date() },
+            });
+          }
+
+          const fresh = adding.filter((id) => !inactiveIds.has(id));
+          if (fresh.length > 0) {
+            await tx.role_permissions.createMany({
+              data: fresh.map((permissionId) => ({
+                role_id: roleId,
+                permission_id: permissionId,
+              })),
+            });
+          }
+        }
+
+        return {
+          currentIds: [...currentSet],
+          toAdd: adding,
+          toRemove: removing.map((rp) => rp.permission_id),
+        };
+      },
+    );
 
     if (toRemove.length > 0 || toAdd.length > 0) {
       await this.invalidateAuthorizationCacheForRoleHolders(roleId);
+
+      this.auditMatrixChange({
+        actorUserId,
+        entityType: 'role_permissions',
+        entityId: roleId,
+        action: 'UPDATED',
+        summary: `Synced permissions for role ${role.role_name}`,
+        changes: {
+          before: currentIds,
+          after: desiredIds,
+          added: toAdd,
+          removed: toRemove,
+        },
+      });
     }
 
     this.logger.log(
       `Permisos sincronizados para rol ${role.role_name}: +${toAdd.length} -${toRemove.length}`,
     );
 
-    this.auditMatrixChange({
-      actorUserId,
-      entityType: 'role_permissions',
-      entityId: roleId,
-      action: 'UPDATED',
-      summary: `Synced permissions for role ${role.role_name}`,
-      changes: {
-        before: [...currentIds],
-        after: permissionIds,
-        added: toAdd,
-        removed: toRemove.map((rp) => rp.permission_id),
-      },
-    });
-
     return {
       success: true,
       added: toAdd.length,
       removed: toRemove.length,
     };
+  }
+
+  // ─── Lecturas del panel ─────────────────────────────────────
+
+  private async assertRoleExists(roleId: string): Promise<void> {
+    const role = await this.prisma.roles.findUnique({
+      where: { role_id: roleId },
+      select: { role_id: true },
+    });
+
+    if (!role) {
+      throw new AppNotFoundException(ErrorCode.RBAC_ROLE_NOT_FOUND, {
+        id: roleId,
+      });
+    }
+  }
+
+  /**
+   * People who hold a role, with the same rule as the usage count (global
+   * active + club active/pending not ended or expired). Ordered by name;
+   * `q` matches name or email (contains, case-insensitive), word by word.
+   */
+  async listRoleHolders(roleId: string, query: RbacSearchQueryDto) {
+    await this.assertRoleExists(roleId);
+
+    const { page, limit, skip } = pageParams(query);
+    const holderRule: Prisma.usersWhereInput = {
+      OR: [
+        { users_roles: { some: { role_id: roleId, active: true } } },
+        {
+          club_role_assignments: {
+            some: { role_id: roleId, ...roleHolderAssignmentWhere() },
+          },
+        },
+      ],
+    };
+    const where: Prisma.usersWhereInput = {
+      AND: [
+        holderRule,
+        ...searchTokens(query.q).map((token): Prisma.usersWhereInput => ({
+          OR: [
+            { name: { contains: token, mode: 'insensitive' } },
+            { paternal_last_name: { contains: token, mode: 'insensitive' } },
+            { maternal_last_name: { contains: token, mode: 'insensitive' } },
+            { email: { contains: token, mode: 'insensitive' } },
+          ],
+        })),
+      ],
+    };
+
+    const [total, users] = await Promise.all([
+      this.prisma.users.count({ where }),
+      this.prisma.users.findMany({
+        where,
+        orderBy: [
+          { name: 'asc' },
+          { paternal_last_name: 'asc' },
+          { user_id: 'asc' },
+        ],
+        skip,
+        take: limit,
+        select: {
+          user_id: true,
+          name: true,
+          paternal_last_name: true,
+          email: true,
+          users_roles: {
+            where: { role_id: roleId, active: true },
+            select: { created_at: true },
+          },
+          club_role_assignments: {
+            where: { role_id: roleId, ...roleHolderAssignmentWhere() },
+            orderBy: { start_date: 'asc' },
+            select: {
+              club_section_id: true,
+              status: true,
+              start_date: true,
+              ecclesiastical_year: {
+                select: { start_date: true, end_date: true },
+              },
+              club_sections: {
+                select: {
+                  main_club_id: true,
+                  clubs: { select: { name: true } },
+                  club_types: { select: { name: true } },
+                },
+              },
+            },
+          },
+        },
+      }),
+    ]);
+
+    const items = users.map((user) => {
+      const dates: Date[] = [
+        ...user.users_roles.flatMap((ur) =>
+          ur.created_at ? [ur.created_at] : [],
+        ),
+        ...user.club_role_assignments.map((cra) => cra.start_date),
+      ];
+      const since = dates.length
+        ? new Date(Math.min(...dates.map((d) => d.getTime()))).toISOString()
+        : null;
+
+      const assignments = [
+        ...(user.users_roles.length > 0 ? [{ kind: 'global' as const }] : []),
+        ...user.club_role_assignments.map((cra) => ({
+          kind: 'club' as const,
+          club_id: cra.club_sections?.main_club_id ?? null,
+          club_name: cra.club_sections?.clubs?.name ?? null,
+          club_type_name: cra.club_sections?.club_types?.name ?? null,
+          section_id: cra.club_section_id,
+          year_name: cra.ecclesiastical_year
+            ? ecclesiasticalYearName(cra.ecclesiastical_year)
+            : null,
+          status:
+            cra.status === 'pending'
+              ? ('pending' as const)
+              : ('active' as const),
+        })),
+      ];
+
+      return {
+        user_id: user.user_id,
+        name: personName(user),
+        email: maskedEmailOrNull(user.email),
+        since,
+        assignments,
+      };
+    });
+
+    return { items, total, page, limit };
+  }
+
+  /**
+   * Change history of a role from audit_logs (read only; the table is
+   * append-only): permission syncs/assigns/removals and role create, update
+   * and deactivate events, newest first.
+   */
+  async listRoleHistory(roleId: string, query: RbacPageQueryDto) {
+    await this.assertRoleExists(roleId);
+
+    const { page, limit, skip } = pageParams(query);
+    const where: Prisma.audit_logsWhereInput = {
+      entity_type: { in: ROLE_AUDIT_ENTITY_TYPES },
+      entity_id: roleId,
+    };
+
+    const [total, rows] = await Promise.all([
+      this.prisma.audit_logs.count({ where }),
+      this.prisma.audit_logs.findMany({
+        where,
+        orderBy: [{ created_at: 'desc' }, { audit_log_id: 'desc' }],
+        skip,
+        take: limit,
+        select: {
+          audit_log_id: true,
+          entity_type: true,
+          action: true,
+          actor_user_id: true,
+          changes: true,
+          created_at: true,
+        },
+      }),
+    ]);
+
+    const normalized = rows.map((row) => ({
+      row,
+      ...normalizeRoleAuditChanges(row.entity_type, row.action, row.changes),
+    }));
+
+    const permissionIds = [
+      ...new Set(normalized.flatMap((n) => [...n.addedIds, ...n.removedIds])),
+    ];
+    const [permissions, actorNames] = await Promise.all([
+      permissionIds.length > 0
+        ? this.prisma.permissions.findMany({
+            where: { permission_id: { in: permissionIds } },
+            select: { permission_id: true, permission_name: true },
+          })
+        : Promise.resolve([]),
+      this.resolveActorNames(rows.map((row) => row.actor_user_id)),
+    ]);
+    const permissionNames = new Map<string, string>(
+      permissions.map((p): [string, string] => [
+        p.permission_id,
+        p.permission_name,
+      ]),
+    );
+    const withName = (permissionId: string) => ({
+      permission_id: permissionId,
+      permission_name: permissionNames.get(permissionId) ?? permissionId,
+    });
+
+    const items = normalized.map(
+      ({ row, addedIds, removedIds, description }) => ({
+        audit_log_id: row.audit_log_id.toString(),
+        at: row.created_at.toISOString(),
+        actor: row.actor_user_id
+          ? {
+              user_id: row.actor_user_id,
+              name: actorNames.get(row.actor_user_id) ?? null,
+            }
+          : null,
+        action: row.action as RoleAuditAction,
+        entity_type: row.entity_type,
+        added: addedIds.map(withName),
+        removed: removedIds.map(withName),
+        description,
+      }),
+    );
+
+    return { items, total, page, limit };
+  }
+
+  /** Every active direct permission grant, for the super-admin panel tab. */
+  async listAllUserPermissions(query: RbacSearchQueryDto) {
+    const { page, limit, skip } = pageParams(query);
+    const where: Prisma.users_permissionsWhereInput = {
+      active: true,
+      AND: searchTokens(query.q).map(
+        (token): Prisma.users_permissionsWhereInput => ({
+          OR: [
+            { users: { name: { contains: token, mode: 'insensitive' } } },
+            {
+              users: {
+                paternal_last_name: { contains: token, mode: 'insensitive' },
+              },
+            },
+            {
+              users: {
+                maternal_last_name: { contains: token, mode: 'insensitive' },
+              },
+            },
+            { users: { email: { contains: token, mode: 'insensitive' } } },
+            {
+              permissions: {
+                permission_name: { contains: token, mode: 'insensitive' },
+              },
+            },
+          ],
+        }),
+      ),
+    };
+
+    const [total, grants] = await Promise.all([
+      this.prisma.users_permissions.count({ where }),
+      this.prisma.users_permissions.findMany({
+        where,
+        orderBy: [
+          { users: { name: 'asc' } },
+          { users: { paternal_last_name: 'asc' } },
+          { permissions: { permission_name: 'asc' } },
+          { user_permission_id: 'asc' },
+        ],
+        skip,
+        take: limit,
+        select: {
+          user_permission_id: true,
+          user_id: true,
+          permission_id: true,
+          created_at: true,
+          users: {
+            select: { name: true, paternal_last_name: true, email: true },
+          },
+          permissions: { select: { permission_name: true } },
+        },
+      }),
+    ]);
+
+    const items = grants.map((grant) => ({
+      user_permission_id: grant.user_permission_id,
+      user_id: grant.user_id,
+      user_name: personName(grant.users),
+      email: maskedEmailOrNull(grant.users.email),
+      permission_id: grant.permission_id,
+      permission_name: grant.permissions.permission_name,
+      since: grant.created_at ? grant.created_at.toISOString() : null,
+    }));
+
+    return { items, total, page, limit };
   }
 
   private async invalidateAuthorizationCacheForRoleHolders(

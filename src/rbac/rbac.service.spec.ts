@@ -3,8 +3,6 @@ import { RbacService } from './rbac.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { AuthorizationContextService } from '../common/services/authorization-context.service';
 import { AuditLogsService } from '../audit-logs/audit-logs.service';
-import { CreatePermissionDto } from './dto/create-permission.dto';
-import { UpdatePermissionDto } from './dto/update-permission.dto';
 import { CreateRoleDto, RoleCategoryEnum } from './dto/create-role.dto';
 import { UpdateRoleDto } from './dto/update-role.dto';
 import { ErrorCode } from '../common/errors/error-codes';
@@ -98,7 +96,18 @@ const mockPrismaService = {
   },
   users: {
     findUnique: jest.fn(),
+    findMany: jest.fn(),
+    count: jest.fn(),
   },
+  audit_logs: {
+    findMany: jest.fn(),
+    count: jest.fn(),
+  },
+  users_permissions: {
+    findMany: jest.fn(),
+    count: jest.fn(),
+  },
+  $queryRaw: jest.fn(),
   role_permissions: {
     findFirst: jest.fn(),
     findMany: jest.fn(),
@@ -124,6 +133,7 @@ const mockPrismaService = {
       // Pass a tx object that delegates to the same mocks
       const txProxy = {
         roles: mockPrismaService.roles,
+        permissions: mockPrismaService.permissions,
         role_permissions: mockPrismaService.role_permissions,
       };
       return fn(txProxy);
@@ -140,6 +150,8 @@ describe('RbacService', () => {
     jest.clearAllMocks();
     mockPrismaService.users_roles.findMany.mockResolvedValue([]);
     mockPrismaService.club_role_assignments.findMany.mockResolvedValue([]);
+    mockPrismaService.$queryRaw.mockResolvedValue([]);
+    mockPrismaService.users.findMany.mockResolvedValue([]);
     auditLogs = { recordEvent: jest.fn().mockResolvedValue(undefined) };
 
     const module: TestingModule = await Test.createTestingModule({
@@ -210,165 +222,6 @@ describe('RbacService', () => {
 
       await expect(
         service.getPermissionById(PERMISSION_ID),
-      ).rejects.toMatchObject({ code: ErrorCode.RBAC_PERMISSION_NOT_FOUND });
-    });
-  });
-
-  // ============================================================
-  // createPermission
-  // ============================================================
-
-  describe('createPermission', () => {
-    const dto: CreatePermissionDto = {
-      permission_name: 'users:read',
-      description: 'Ver usuarios',
-    };
-
-    it('TC05 - happy path: creates permission when name is unique', async () => {
-      mockPrismaService.permissions.findUnique.mockResolvedValue(null);
-      mockPrismaService.permissions.create.mockResolvedValue(basePermission);
-
-      const result = await service.createPermission(dto);
-
-      expect(result.permission_name).toBe('users:read');
-      expect(mockPrismaService.permissions.create).toHaveBeenCalledWith({
-        data: {
-          permission_name: 'users:read',
-          description: 'Ver usuarios',
-        },
-      });
-    });
-
-    it('TC06 - error: throws ConflictException when name already exists', async () => {
-      mockPrismaService.permissions.findUnique.mockResolvedValue(
-        basePermission,
-      );
-
-      await expect(service.createPermission(dto)).rejects.toMatchObject({
-        code: ErrorCode.RBAC_PERMISSION_NAME_CONFLICT,
-      });
-      expect(mockPrismaService.permissions.create).not.toHaveBeenCalled();
-    });
-
-    it('TC07 - creates permission with null description when not provided', async () => {
-      const dtoNoDesc: CreatePermissionDto = { permission_name: 'clubs:read' };
-      const permNoDesc = {
-        ...basePermission,
-        permission_name: 'clubs:read',
-        description: null,
-      };
-
-      mockPrismaService.permissions.findUnique.mockResolvedValue(null);
-      mockPrismaService.permissions.create.mockResolvedValue(permNoDesc);
-
-      const result = await service.createPermission(dtoNoDesc);
-
-      expect(mockPrismaService.permissions.create).toHaveBeenCalledWith({
-        data: { permission_name: 'clubs:read', description: null },
-      });
-      expect(result.description).toBeNull();
-    });
-  });
-
-  // ============================================================
-  // updatePermission
-  // ============================================================
-
-  describe('updatePermission', () => {
-    it('TC08 - happy path: updates name and description', async () => {
-      const dto: UpdatePermissionDto = {
-        permission_name: 'users:list',
-        description: 'Listar usuarios',
-      };
-      const updated = {
-        ...basePermission,
-        permission_name: 'users:list',
-        description: 'Listar usuarios',
-      };
-
-      mockPrismaService.permissions.findUnique.mockResolvedValue(
-        basePermission,
-      );
-      mockPrismaService.permissions.findFirst.mockResolvedValue(null);
-      mockPrismaService.permissions.update.mockResolvedValue(updated);
-
-      const result = await service.updatePermission(PERMISSION_ID, dto);
-
-      expect(result.permission_name).toBe('users:list');
-    });
-
-    it('TC09 - error: throws NotFoundException when permission does not exist', async () => {
-      mockPrismaService.permissions.findUnique.mockResolvedValue(null);
-
-      await expect(
-        service.updatePermission(PERMISSION_ID, {
-          permission_name: 'users:list',
-        }),
-      ).rejects.toMatchObject({ code: ErrorCode.RBAC_PERMISSION_NOT_FOUND });
-    });
-
-    it('TC10 - error: throws ConflictException when new name already used by another permission', async () => {
-      const conflict = { ...basePermission2, permission_name: 'users:list' };
-
-      mockPrismaService.permissions.findUnique.mockResolvedValue(
-        basePermission,
-      );
-      mockPrismaService.permissions.findFirst.mockResolvedValue(conflict);
-
-      await expect(
-        service.updatePermission(PERMISSION_ID, {
-          permission_name: 'users:list',
-        }),
-      ).rejects.toMatchObject({
-        code: ErrorCode.RBAC_PERMISSION_NAME_CONFLICT,
-      });
-    });
-
-    it('TC11 - skips name-conflict check when permission_name is not in dto', async () => {
-      const dto: UpdatePermissionDto = { description: 'Nueva descripción' };
-      const updated = { ...basePermission, description: 'Nueva descripción' };
-
-      mockPrismaService.permissions.findUnique.mockResolvedValue(
-        basePermission,
-      );
-      mockPrismaService.permissions.update.mockResolvedValue(updated);
-
-      await service.updatePermission(PERMISSION_ID, dto);
-
-      expect(mockPrismaService.permissions.findFirst).not.toHaveBeenCalled();
-    });
-  });
-
-  // ============================================================
-  // deletePermission
-  // ============================================================
-
-  describe('deletePermission', () => {
-    it('TC12 - happy path: soft-deletes permission (sets active=false)', async () => {
-      mockPrismaService.permissions.findUnique.mockResolvedValue(
-        basePermission,
-      );
-      mockPrismaService.permissions.update.mockResolvedValue({
-        ...basePermission,
-        active: false,
-      });
-
-      const result = await service.deletePermission(PERMISSION_ID);
-
-      expect(result).toEqual({ success: true, message: 'Permiso desactivado' });
-      expect(mockPrismaService.permissions.update).toHaveBeenCalledWith(
-        expect.objectContaining({
-          where: { permission_id: PERMISSION_ID },
-          data: expect.objectContaining({ active: false }),
-        }),
-      );
-    });
-
-    it('TC13 - error: throws NotFoundException when permission not found', async () => {
-      mockPrismaService.permissions.findUnique.mockResolvedValue(null);
-
-      await expect(
-        service.deletePermission(PERMISSION_ID),
       ).rejects.toMatchObject({ code: ErrorCode.RBAC_PERMISSION_NOT_FOUND });
     });
   });
@@ -592,16 +445,15 @@ describe('RbacService', () => {
       );
     });
 
-    it('TC-LR3 - active=undefined: falls back to default (active=true) because undefined triggers JS default parameter', async () => {
+    it("TC-LR3 - active='all': no active filter", async () => {
       mockPrismaService.roles.findMany.mockResolvedValue([
         baseRoleWithPermissions,
       ]);
 
-      await service.listRoles(undefined);
+      await service.listRoles('all');
 
-      // Explicit undefined triggers the default parameter value (true), same as calling listRoles()
       expect(mockPrismaService.roles.findMany).toHaveBeenCalledWith(
-        expect.objectContaining({ where: { active: true } }),
+        expect.objectContaining({ where: {} }),
       );
     });
   });
@@ -945,30 +797,51 @@ describe('RbacService', () => {
       ];
 
       mockPrismaService.roles.findUnique.mockResolvedValue(baseRole);
-      mockPrismaService.role_permissions.findMany.mockResolvedValue(
-        currentAssignments,
-      );
+      mockPrismaService.permissions.findMany.mockResolvedValue([
+        { permission_id: PERMISSION_ID_2 },
+      ]);
+      // 1st: current active rows; 2nd: previously deactivated rows for the adds
+      mockPrismaService.role_permissions.findMany
+        .mockResolvedValueOnce(currentAssignments)
+        .mockResolvedValueOnce([]);
       mockPrismaService.role_permissions.updateMany.mockResolvedValue({
         count: 1,
       });
+      mockPrismaService.role_permissions.createMany.mockResolvedValue({
+        count: 1,
+      });
 
-      // assignPermissionsToRole will be called internally for the new permission
-      mockPrismaService.permissions.findMany.mockResolvedValue([
-        basePermission2,
-      ]);
-      mockPrismaService.role_permissions.findFirst.mockResolvedValue(null);
-      mockPrismaService.role_permissions.create.mockResolvedValue({});
+      const result = await service.syncRolePermissions(
+        ROLE_ID,
+        [PERMISSION_ID_2],
+        USER_ID,
+      );
 
-      const result = await service.syncRolePermissions(ROLE_ID, [
-        PERMISSION_ID_2,
-      ]);
-
-      expect(result.success).toBe(true);
-      expect(result.added).toBe(1);
-      expect(result.removed).toBe(1);
+      expect(result).toEqual({ success: true, added: 1, removed: 1 });
+      expect(mockPrismaService.$transaction).toHaveBeenCalledTimes(1);
       expect(
         mockPrismaService.role_permissions.updateMany,
-      ).toHaveBeenCalledTimes(1);
+      ).toHaveBeenCalledWith({
+        where: { role_permission_id: { in: ['old-rp-id'] } },
+        data: { active: false, modified_at: expect.any(Date) },
+      });
+      expect(
+        mockPrismaService.role_permissions.createMany,
+      ).toHaveBeenCalledWith({
+        data: [{ role_id: ROLE_ID, permission_id: PERMISSION_ID_2 }],
+      });
+      expect(auditLogs.recordEvent).toHaveBeenCalledWith(
+        expect.objectContaining({
+          entity_type: 'role_permissions',
+          entity_id: ROLE_ID,
+          action: 'UPDATED',
+          actor_user_id: USER_ID,
+          changes: expect.objectContaining({
+            added: [PERMISSION_ID_2],
+            removed: [PERMISSION_ID],
+          }),
+        }),
+      );
     });
 
     it('TC26 - no-op: returns zero added/removed when permissions already match', async () => {
@@ -1048,6 +921,750 @@ describe('RbacService', () => {
       expect(
         authorizationContext.invalidateUserAuthorizationCache,
       ).toHaveBeenCalledWith(clubUserId);
+    });
+  });
+  // ============================================================
+  // Roles y permisos V2
+  // ============================================================
+
+  describe('super-admin protection (D1)', () => {
+    beforeEach(() => {
+      mockPrismaService.roles.findUnique.mockResolvedValue(superAdminRole);
+    });
+
+    it('assignPermissionsToRole: 403 RBAC_ROLE_PROTECTED, nothing written', async () => {
+      await expect(
+        service.assignPermissionsToRole(superAdminRole.role_id, [
+          PERMISSION_ID,
+        ]),
+      ).rejects.toMatchObject({ code: ErrorCode.RBAC_ROLE_PROTECTED });
+
+      expect(mockPrismaService.role_permissions.create).not.toHaveBeenCalled();
+      expect(mockPrismaService.role_permissions.update).not.toHaveBeenCalled();
+      expect(auditLogs.recordEvent).not.toHaveBeenCalled();
+    });
+
+    it('syncRolePermissions: 403 RBAC_ROLE_PROTECTED, no transaction opened', async () => {
+      await expect(
+        service.syncRolePermissions(superAdminRole.role_id, [PERMISSION_ID]),
+      ).rejects.toMatchObject({ code: ErrorCode.RBAC_ROLE_PROTECTED });
+
+      expect(mockPrismaService.$transaction).not.toHaveBeenCalled();
+      expect(
+        mockPrismaService.role_permissions.updateMany,
+      ).not.toHaveBeenCalled();
+      expect(auditLogs.recordEvent).not.toHaveBeenCalled();
+    });
+
+    it('removePermissionFromRole: 403 RBAC_ROLE_PROTECTED, nothing written', async () => {
+      await expect(
+        service.removePermissionFromRole(superAdminRole.role_id, PERMISSION_ID),
+      ).rejects.toMatchObject({ code: ErrorCode.RBAC_ROLE_PROTECTED });
+
+      expect(mockPrismaService.role_permissions.update).not.toHaveBeenCalled();
+      expect(auditLogs.recordEvent).not.toHaveBeenCalled();
+    });
+
+    it('removePermissionFromRole: 404 when the role does not exist', async () => {
+      mockPrismaService.roles.findUnique.mockResolvedValue(null);
+
+      await expect(
+        service.removePermissionFromRole(ROLE_ID, PERMISSION_ID),
+      ).rejects.toMatchObject({ code: ErrorCode.RBAC_ROLE_NOT_FOUND });
+    });
+  });
+
+  describe('syncRolePermissions — atomic validated replace (R3)', () => {
+    beforeEach(() => {
+      mockPrismaService.roles.findUnique.mockResolvedValue(baseRole);
+    });
+
+    it('fails without any write when an id does not exist or is inactive', async () => {
+      // only 1 of the 2 ids is an active permission
+      mockPrismaService.permissions.findMany.mockResolvedValue([
+        { permission_id: PERMISSION_ID },
+      ]);
+
+      await expect(
+        service.syncRolePermissions(ROLE_ID, [PERMISSION_ID, PERMISSION_ID_2]),
+      ).rejects.toMatchObject({
+        code: ErrorCode.RBAC_PERMISSIONS_NOT_FOUND,
+      });
+
+      expect(mockPrismaService.permissions.findMany).toHaveBeenCalledWith({
+        where: {
+          permission_id: { in: [PERMISSION_ID, PERMISSION_ID_2] },
+          active: true,
+        },
+        select: { permission_id: true },
+      });
+      expect(mockPrismaService.$transaction).toHaveBeenCalledTimes(1);
+      expect(
+        mockPrismaService.role_permissions.updateMany,
+      ).not.toHaveBeenCalled();
+      expect(
+        mockPrismaService.role_permissions.createMany,
+      ).not.toHaveBeenCalled();
+      expect(auditLogs.recordEvent).not.toHaveBeenCalled();
+      expect(
+        (service as any).authorizationContext.invalidateUserAuthorizationCache,
+      ).not.toHaveBeenCalled();
+    });
+
+    it('ignores repeated ids and reactivates deactivated rows instead of duplicating', async () => {
+      mockPrismaService.permissions.findMany.mockResolvedValue([
+        { permission_id: PERMISSION_ID_2 },
+      ]);
+      mockPrismaService.role_permissions.findMany
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([
+          { role_permission_id: 'inactive-rp', permission_id: PERMISSION_ID_2 },
+        ]);
+      mockPrismaService.role_permissions.updateMany.mockResolvedValue({
+        count: 1,
+      });
+
+      const result = await service.syncRolePermissions(ROLE_ID, [
+        PERMISSION_ID_2,
+        PERMISSION_ID_2,
+      ]);
+
+      expect(result).toEqual({ success: true, added: 1, removed: 0 });
+      expect(mockPrismaService.permissions.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { permission_id: { in: [PERMISSION_ID_2] }, active: true },
+        }),
+      );
+      expect(
+        mockPrismaService.role_permissions.updateMany,
+      ).toHaveBeenCalledWith({
+        where: { role_permission_id: { in: ['inactive-rp'] } },
+        data: { active: true, modified_at: expect.any(Date) },
+      });
+      expect(
+        mockPrismaService.role_permissions.createMany,
+      ).not.toHaveBeenCalled();
+    });
+
+    it('invalidates caches and audits only after the transaction commits', async () => {
+      const order: string[] = [];
+      mockPrismaService.permissions.findMany.mockResolvedValue([]);
+      mockPrismaService.role_permissions.findMany.mockResolvedValue([
+        { ...baseRolePermissionRecord, permission_id: PERMISSION_ID },
+      ]);
+      mockPrismaService.role_permissions.updateMany.mockImplementation(
+        async () => {
+          order.push('write');
+          return { count: 1 };
+        },
+      );
+      mockPrismaService.users_roles.findMany.mockImplementation(async () => {
+        order.push('invalidate');
+        return [];
+      });
+      auditLogs.recordEvent.mockImplementation(async () => {
+        order.push('audit');
+      });
+
+      await service.syncRolePermissions(ROLE_ID, []);
+
+      expect(order.indexOf('write')).toBeLessThan(order.indexOf('invalidate'));
+      expect(order.indexOf('invalidate')).toBeLessThan(order.indexOf('audit'));
+    });
+
+    it('does not audit a sync that changes nothing', async () => {
+      mockPrismaService.permissions.findMany.mockResolvedValue([
+        { permission_id: PERMISSION_ID },
+      ]);
+      mockPrismaService.role_permissions.findMany.mockResolvedValue([
+        { ...baseRolePermissionRecord, permission_id: PERMISSION_ID },
+      ]);
+
+      await service.syncRolePermissions(ROLE_ID, [PERMISSION_ID]);
+
+      expect(auditLogs.recordEvent).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('role audit (R6)', () => {
+    it('createRole audits CREATED with actor, description and initial permission_ids', async () => {
+      mockPrismaService.roles.findUnique
+        .mockResolvedValueOnce(null)
+        .mockResolvedValue({
+          ...baseRole,
+          role_name: 'club-treasurer',
+          role_permissions: [],
+        });
+      mockPrismaService.permissions.findMany.mockResolvedValue([
+        { permission_id: PERMISSION_ID },
+      ]);
+      mockPrismaService.roles.create.mockResolvedValue({ role_id: ROLE_ID });
+      mockPrismaService.role_permissions.createMany.mockResolvedValue({
+        count: 1,
+      });
+
+      await service.createRole(
+        {
+          role_name: 'club-treasurer',
+          description: baseRole.description,
+          role_category: RoleCategoryEnum.CLUB,
+          permission_ids: [PERMISSION_ID],
+        },
+        USER_ID,
+      );
+
+      expect(auditLogs.recordEvent).toHaveBeenCalledWith(
+        expect.objectContaining({
+          entity_type: 'roles',
+          entity_id: ROLE_ID,
+          action: 'CREATED',
+          actor_user_id: USER_ID,
+          changes: expect.objectContaining({
+            description: { before: null, after: baseRole.description },
+            permission_ids: [PERMISSION_ID],
+          }),
+        }),
+      );
+    });
+
+    it('updateRole audits UPDATED with description before/after when it changes', async () => {
+      mockPrismaService.roles.findUnique.mockResolvedValue(baseRole);
+      mockPrismaService.roles.update.mockResolvedValue(baseRole);
+
+      await service.updateRole(
+        ROLE_ID,
+        { description: 'Descripción nueva del rol' },
+        USER_ID,
+      );
+
+      expect(auditLogs.recordEvent).toHaveBeenCalledWith(
+        expect.objectContaining({
+          entity_type: 'roles',
+          entity_id: ROLE_ID,
+          action: 'UPDATED',
+          actor_user_id: USER_ID,
+          changes: {
+            description: {
+              before: baseRole.description,
+              after: 'Descripción nueva del rol',
+            },
+          },
+        }),
+      );
+    });
+
+    it('updateRole with permission_ids passes the actor to the sync event and emits no roles event when the description is untouched', async () => {
+      mockPrismaService.roles.findUnique.mockResolvedValue(baseRole);
+      mockPrismaService.permissions.findMany.mockResolvedValue([
+        { permission_id: PERMISSION_ID },
+      ]);
+      mockPrismaService.role_permissions.findMany
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([]);
+      mockPrismaService.role_permissions.createMany.mockResolvedValue({
+        count: 1,
+      });
+
+      await service.updateRole(
+        ROLE_ID,
+        { permission_ids: [PERMISSION_ID] },
+        USER_ID,
+      );
+
+      const calls = auditLogs.recordEvent.mock.calls.map(([e]) => e);
+      expect(calls).toHaveLength(1);
+      expect(calls[0]).toMatchObject({
+        entity_type: 'role_permissions',
+        actor_user_id: USER_ID,
+        changes: expect.objectContaining({ added: [PERMISSION_ID] }),
+      });
+    });
+
+    it('deactivateRole audits DELETED with the actor', async () => {
+      mockPrismaService.roles.findUnique.mockResolvedValue(baseRole);
+      mockPrismaService.users_roles.findMany.mockResolvedValue([]);
+      mockPrismaService.club_role_assignments.findMany.mockResolvedValue([]);
+      mockPrismaService.roles.update.mockResolvedValue({});
+
+      await service.deactivateRole(ROLE_ID, USER_ID);
+
+      expect(auditLogs.recordEvent).toHaveBeenCalledWith(
+        expect.objectContaining({
+          entity_type: 'roles',
+          entity_id: ROLE_ID,
+          action: 'DELETED',
+          actor_user_id: USER_ID,
+        }),
+      );
+    });
+
+    it('deactivateRole blocked by assignments writes no audit event', async () => {
+      mockPrismaService.roles.findUnique.mockResolvedValue(baseRole);
+      mockPrismaService.users_roles.findMany.mockResolvedValue([
+        { user_id: 'u1' },
+      ]);
+
+      await expect(
+        service.deactivateRole(ROLE_ID, USER_ID),
+      ).rejects.toMatchObject({ code: ErrorCode.RBAC_ROLE_HAS_ASSIGNMENTS });
+      expect(auditLogs.recordEvent).not.toHaveBeenCalled();
+    });
+
+    it('single assign records the ids actually added', async () => {
+      mockPrismaService.roles.findUnique.mockResolvedValue(baseRole);
+      mockPrismaService.permissions.findMany.mockResolvedValue([
+        basePermission,
+        basePermission2,
+      ]);
+      mockPrismaService.role_permissions.findFirst
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce({ ...baseRolePermissionRecord, active: true });
+      mockPrismaService.role_permissions.create.mockResolvedValue({});
+
+      await service.assignPermissionsToRole(
+        ROLE_ID,
+        [PERMISSION_ID, PERMISSION_ID_2],
+        { actorUserId: USER_ID },
+      );
+
+      expect(auditLogs.recordEvent).toHaveBeenCalledWith(
+        expect.objectContaining({
+          changes: expect.objectContaining({ added: [PERMISSION_ID] }),
+        }),
+      );
+    });
+  });
+
+  describe('listRoles — counts and last change', () => {
+    const OTHER_ROLE_ID = '99999999-9999-9999-9999-999999999999';
+
+    it('adds users_count, permissions_count and last_change in batched queries', async () => {
+      mockPrismaService.roles.findMany.mockResolvedValue([
+        baseRoleWithPermissions,
+        { ...baseRole, role_id: OTHER_ROLE_ID, role_permissions: [] },
+      ]);
+      // u2 holds the role globally and in a club: counted once for the role.
+      mockPrismaService.users_roles.findMany.mockResolvedValue([
+        { role_id: ROLE_ID, user_id: 'u1' },
+        { role_id: ROLE_ID, user_id: 'u2' },
+      ]);
+      mockPrismaService.club_role_assignments.findMany.mockResolvedValue([
+        { role_id: ROLE_ID, user_id: 'u2' },
+        { role_id: ROLE_ID, user_id: 'u3' },
+      ]);
+      mockPrismaService.$queryRaw.mockResolvedValue([
+        {
+          entity_id: ROLE_ID,
+          created_at: new Date('2026-12-10T10:00:00.000Z'),
+          actor_user_id: USER_ID,
+        },
+      ]);
+      mockPrismaService.users.findMany.mockResolvedValue([
+        { user_id: USER_ID, name: 'Mateo', paternal_last_name: 'Herrera' },
+      ]);
+
+      const result = await service.listRoles();
+
+      expect(result[0]).toMatchObject({
+        role_id: ROLE_ID,
+        users_count: 3,
+        permissions_count: 1,
+        last_change: {
+          at: '2026-12-10T10:00:00.000Z',
+          actor_name: 'Mateo Herrera',
+        },
+      });
+      expect(result[0].role_permissions).toHaveLength(1);
+      expect(result[1]).toMatchObject({
+        users_count: 0,
+        permissions_count: 0,
+        last_change: null,
+      });
+      // one query per concern, never one per role
+      expect(mockPrismaService.users_roles.findMany).toHaveBeenCalledTimes(1);
+      expect(
+        mockPrismaService.club_role_assignments.findMany,
+      ).toHaveBeenCalledTimes(1);
+      expect(mockPrismaService.$queryRaw).toHaveBeenCalledTimes(1);
+      expect(mockPrismaService.users_roles.findMany).toHaveBeenCalledWith({
+        where: { role_id: { in: [ROLE_ID, OTHER_ROLE_ID] }, active: true },
+        select: { role_id: true, user_id: true },
+        distinct: ['role_id', 'user_id'],
+      });
+    });
+
+    it('last_change.actor_name is null when the event has no actor', async () => {
+      mockPrismaService.roles.findMany.mockResolvedValue([
+        baseRoleWithPermissions,
+      ]);
+      mockPrismaService.$queryRaw.mockResolvedValue([
+        {
+          entity_id: ROLE_ID,
+          created_at: new Date('2026-12-10T10:00:00.000Z'),
+          actor_user_id: null,
+        },
+      ]);
+
+      const result = await service.listRoles();
+
+      expect(result[0].last_change).toEqual({
+        at: '2026-12-10T10:00:00.000Z',
+        actor_name: null,
+      });
+    });
+  });
+
+  describe('listRoleHolders', () => {
+    const holder = {
+      user_id: USER_ID,
+      name: 'Mateo',
+      paternal_last_name: 'Herrera',
+      email: 'mateo@orion.org',
+      users_roles: [],
+      club_role_assignments: [
+        {
+          club_section_id: 7,
+          status: 'pending',
+          start_date: new Date('2026-03-01T00:00:00.000Z'),
+          ecclesiastical_year: {
+            start_date: new Date('2026-01-01T00:00:00.000Z'),
+            end_date: new Date('2027-12-31T00:00:00.000Z'),
+          },
+          club_sections: {
+            main_club_id: 3,
+            clubs: { name: 'Club Orión' },
+            club_types: { name: 'Conquistadores' },
+          },
+        },
+      ],
+    };
+
+    it('404 when the role does not exist', async () => {
+      mockPrismaService.roles.findUnique.mockResolvedValue(null);
+
+      await expect(service.listRoleHolders(ROLE_ID, {})).rejects.toMatchObject({
+        code: ErrorCode.RBAC_ROLE_NOT_FOUND,
+      });
+      expect(mockPrismaService.users.findMany).not.toHaveBeenCalled();
+    });
+
+    it('returns global and club assignments with masked email, name order and paging', async () => {
+      mockPrismaService.roles.findUnique.mockResolvedValue({
+        role_id: ROLE_ID,
+      });
+      mockPrismaService.users.count.mockResolvedValue(13);
+      mockPrismaService.users.findMany.mockResolvedValue([
+        {
+          ...holder,
+          users_roles: [{ created_at: new Date('2026-01-05T00:00:00.000Z') }],
+        },
+      ]);
+
+      const result = await service.listRoleHolders(ROLE_ID, {
+        page: 2,
+        limit: 5,
+      });
+
+      expect(result).toEqual({
+        items: [
+          {
+            user_id: USER_ID,
+            name: 'Mateo Herrera',
+            email: 'ma***@orion.org',
+            since: '2026-01-05T00:00:00.000Z',
+            assignments: [
+              { kind: 'global' },
+              {
+                kind: 'club',
+                club_id: 3,
+                club_name: 'Club Orión',
+                club_type_name: 'Conquistadores',
+                section_id: 7,
+                year_name: '2026-2027',
+                status: 'pending',
+              },
+            ],
+          },
+        ],
+        total: 13,
+        page: 2,
+        limit: 5,
+      });
+      expect(mockPrismaService.users.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          skip: 5,
+          take: 5,
+          orderBy: [
+            { name: 'asc' },
+            { paternal_last_name: 'asc' },
+            { user_id: 'asc' },
+          ],
+        }),
+      );
+    });
+
+    it('null email stays null and a club-only holder has no global assignment', async () => {
+      mockPrismaService.roles.findUnique.mockResolvedValue({
+        role_id: ROLE_ID,
+      });
+      mockPrismaService.users.count.mockResolvedValue(1);
+      mockPrismaService.users.findMany.mockResolvedValue([
+        { ...holder, email: null },
+      ]);
+
+      const result = await service.listRoleHolders(ROLE_ID, {});
+
+      expect(result.items[0].email).toBeNull();
+      expect(result.items[0].since).toBe('2026-03-01T00:00:00.000Z');
+      expect(result.items[0].assignments).toHaveLength(1);
+      expect(result.page).toBe(1);
+      expect(result.limit).toBe(20);
+    });
+
+    it('q becomes one AND clause per word over name and email, case-insensitive', async () => {
+      mockPrismaService.roles.findUnique.mockResolvedValue({
+        role_id: ROLE_ID,
+      });
+      mockPrismaService.users.count.mockResolvedValue(0);
+      mockPrismaService.users.findMany.mockResolvedValue([]);
+
+      await service.listRoleHolders(ROLE_ID, { q: ' mateo  herrera ' });
+
+      const { where } = mockPrismaService.users.findMany.mock.calls[0][0];
+      expect(where.AND).toHaveLength(3); // holder rule + 2 tokens
+      expect(where.AND[1].OR).toEqual(
+        expect.arrayContaining([
+          { name: { contains: 'mateo', mode: 'insensitive' } },
+          { email: { contains: 'mateo', mode: 'insensitive' } },
+        ]),
+      );
+      expect(where.AND[2].OR).toEqual(
+        expect.arrayContaining([
+          { paternal_last_name: { contains: 'herrera', mode: 'insensitive' } },
+        ]),
+      );
+    });
+  });
+
+  describe('listRoleHistory', () => {
+    const at = new Date('2026-12-10T10:00:00.000Z');
+
+    function row(overrides: Record<string, unknown>) {
+      return {
+        audit_log_id: 1n,
+        entity_type: 'role_permissions',
+        action: 'UPDATED',
+        actor_user_id: USER_ID,
+        changes: {},
+        created_at: at,
+        ...overrides,
+      };
+    }
+
+    beforeEach(() => {
+      mockPrismaService.roles.findUnique.mockResolvedValue({
+        role_id: ROLE_ID,
+      });
+      mockPrismaService.audit_logs.count.mockResolvedValue(5);
+      mockPrismaService.users.findMany.mockResolvedValue([
+        { user_id: USER_ID, name: 'Mateo', paternal_last_name: 'Herrera' },
+      ]);
+      // an inactive permission is still resolved by name
+      mockPrismaService.permissions.findMany.mockResolvedValue([
+        { permission_id: PERMISSION_ID, permission_name: 'users:read' },
+        { permission_id: PERMISSION_ID_2, permission_name: 'old:inactive' },
+      ]);
+    });
+
+    it('404 when the role does not exist', async () => {
+      mockPrismaService.roles.findUnique.mockResolvedValue(null);
+
+      await expect(service.listRoleHistory(ROLE_ID, {})).rejects.toMatchObject({
+        code: ErrorCode.RBAC_ROLE_NOT_FOUND,
+      });
+    });
+
+    it('queries only role audit events of that role, newest first, paged, and never writes', async () => {
+      mockPrismaService.audit_logs.findMany.mockResolvedValue([]);
+
+      await service.listRoleHistory(ROLE_ID, { page: 3, limit: 10 });
+
+      expect(mockPrismaService.audit_logs.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: {
+            entity_type: { in: ['role_permissions', 'roles'] },
+            entity_id: ROLE_ID,
+          },
+          orderBy: [{ created_at: 'desc' }, { audit_log_id: 'desc' }],
+          skip: 20,
+          take: 10,
+        }),
+      );
+      expect(auditLogs.recordEvent).not.toHaveBeenCalled();
+    });
+
+    it('normalizes sync (added/removed), single assign, single remove, description and create events', async () => {
+      mockPrismaService.audit_logs.findMany.mockResolvedValue([
+        row({
+          audit_log_id: 6n,
+          changes: { added: [PERMISSION_ID], removed: [PERMISSION_ID_2] },
+        }),
+        row({
+          audit_log_id: 5n,
+          changes: {
+            permission_ids: [PERMISSION_ID],
+            created: 1,
+            reactivated: 0,
+          },
+        }),
+        row({
+          audit_log_id: 4n,
+          changes: {
+            permission_ids: [PERMISSION_ID],
+            created: 0,
+            reactivated: 0,
+          },
+        }),
+        row({
+          audit_log_id: 3n,
+          action: 'DELETED',
+          changes: { permission_id: PERMISSION_ID_2 },
+        }),
+        row({
+          audit_log_id: 2n,
+          entity_type: 'roles',
+          changes: { description: { before: 'Antes', after: 'Después' } },
+        }),
+        row({
+          audit_log_id: 1n,
+          entity_type: 'roles',
+          action: 'CREATED',
+          actor_user_id: null,
+          changes: {
+            description: { before: null, after: 'Inicial' },
+            permission_ids: [PERMISSION_ID],
+          },
+        }),
+      ]);
+
+      const { items, total, page, limit } = await service.listRoleHistory(
+        ROLE_ID,
+        {},
+      );
+
+      expect({ total, page, limit }).toEqual({ total: 5, page: 1, limit: 20 });
+      const read = {
+        permission_id: PERMISSION_ID,
+        permission_name: 'users:read',
+      };
+      const inactive = {
+        permission_id: PERMISSION_ID_2,
+        permission_name: 'old:inactive',
+      };
+      expect(items[0]).toEqual({
+        audit_log_id: '6',
+        at: '2026-12-10T10:00:00.000Z',
+        actor: { user_id: USER_ID, name: 'Mateo Herrera' },
+        action: 'UPDATED',
+        entity_type: 'role_permissions',
+        added: [read],
+        removed: [inactive],
+        description: null,
+      });
+      expect(items[1]).toMatchObject({ added: [read], removed: [] });
+      expect(items[2]).toMatchObject({ added: [], removed: [] });
+      expect(items[3]).toMatchObject({
+        action: 'DELETED',
+        added: [],
+        removed: [inactive],
+      });
+      expect(items[4]).toMatchObject({
+        entity_type: 'roles',
+        description: { before: 'Antes', after: 'Después' },
+      });
+      expect(items[5]).toMatchObject({
+        action: 'CREATED',
+        actor: null,
+        added: [read],
+        description: { before: null, after: 'Inicial' },
+      });
+      // names resolved with one batched query, not one per id
+      expect(mockPrismaService.permissions.findMany).toHaveBeenCalledTimes(1);
+    });
+
+    it('survives malformed or null changes payloads', async () => {
+      mockPrismaService.audit_logs.findMany.mockResolvedValue([
+        row({ changes: null }),
+        row({ changes: { added: 'nope', removed: [1, null] } }),
+      ]);
+
+      const { items } = await service.listRoleHistory(ROLE_ID, {});
+
+      expect(items.map((i) => [i.added, i.removed])).toEqual([
+        [[], []],
+        [[], []],
+      ]);
+    });
+  });
+
+  describe('listAllUserPermissions', () => {
+    it('lists active direct grants with masked email and paging', async () => {
+      mockPrismaService.users_permissions.count.mockResolvedValue(1);
+      mockPrismaService.users_permissions.findMany.mockResolvedValue([
+        {
+          user_permission_id: 'up-1',
+          user_id: USER_ID,
+          permission_id: PERMISSION_ID,
+          created_at: new Date('2026-12-01T00:00:00.000Z'),
+          users: {
+            name: 'Mateo',
+            paternal_last_name: 'Herrera',
+            email: 'mateo@orion.org',
+          },
+          permissions: { permission_name: 'users:read' },
+        },
+      ]);
+
+      const result = await service.listAllUserPermissions({
+        q: 'mateo',
+        page: 2,
+        limit: 10,
+      });
+
+      expect(result).toEqual({
+        items: [
+          {
+            user_permission_id: 'up-1',
+            user_id: USER_ID,
+            user_name: 'Mateo Herrera',
+            email: 'ma***@orion.org',
+            permission_id: PERMISSION_ID,
+            permission_name: 'users:read',
+            since: '2026-12-01T00:00:00.000Z',
+          },
+        ],
+        total: 1,
+        page: 2,
+        limit: 10,
+      });
+      const args =
+        mockPrismaService.users_permissions.findMany.mock.calls[0][0];
+      expect(args.where.active).toBe(true);
+      expect(args.where.AND).toHaveLength(1);
+      expect(args.skip).toBe(10);
+      expect(args.take).toBe(10);
+    });
+
+    it('with no q only filters active grants', async () => {
+      mockPrismaService.users_permissions.count.mockResolvedValue(0);
+      mockPrismaService.users_permissions.findMany.mockResolvedValue([]);
+
+      const result = await service.listAllUserPermissions({});
+
+      expect(result).toEqual({ items: [], total: 0, page: 1, limit: 20 });
+      expect(
+        mockPrismaService.users_permissions.findMany.mock.calls[0][0].where,
+      ).toEqual({ active: true, AND: [] });
     });
   });
 });
