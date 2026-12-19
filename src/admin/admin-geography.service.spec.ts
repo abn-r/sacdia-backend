@@ -858,6 +858,79 @@ describe('AdminGeographyService', () => {
       expect(prismaMock.churches.update).not.toHaveBeenCalled();
     });
 
+    it('deactivating a local field with active districts is blocked on PATCH and on DELETE', async () => {
+      prismaMock.$queryRaw.mockResolvedValue([baseLocalField]);
+      prismaMock.local_fields.findUnique.mockResolvedValue(baseLocalField);
+      prismaMock.districts.count.mockResolvedValue(4);
+
+      const viaPatch = await service
+        .updateLocalField(1, { active: false }, ACTOR_ID, true)
+        .catch((e) => e);
+      const viaDelete = await service
+        .deleteLocalField(1, ACTOR_ID)
+        .catch((e) => e);
+
+      for (const error of [viaPatch, viaDelete]) {
+        expect(error.code).toBe(
+          ErrorCode.ADMIN_LOCAL_FIELD_HAS_ACTIVE_DISTRICTS,
+        );
+        expect(error.getResponse().data).toEqual({ id: 1, count: 4 });
+      }
+      expect(prismaMock.districts.count).toHaveBeenCalledTimes(2);
+      expect(prismaMock.districts.count).toHaveBeenCalledWith({
+        where: { local_field_id: 1, active: true },
+      });
+      expect(prismaMock.local_fields.update).not.toHaveBeenCalled();
+    });
+
+    it('deletes a local field without active districts', async () => {
+      prismaMock.local_fields.findUnique.mockResolvedValue(baseLocalField);
+      prismaMock.districts.count.mockResolvedValue(0);
+      prismaMock.local_fields.update.mockResolvedValue({
+        ...baseLocalField,
+        active: false,
+      });
+
+      await expect(
+        service.deleteLocalField(1, ACTOR_ID),
+      ).resolves.toMatchObject({ active: false });
+    });
+
+    it('deactivating a district with active churches is blocked on PATCH and on DELETE', async () => {
+      prismaMock.districts.findUnique.mockResolvedValue(baseDistrict);
+      prismaMock.churches.count.mockResolvedValue(5);
+
+      const viaPatch = await service
+        .updateDistrict(1, { active: false }, ACTOR_ID, true)
+        .catch((e) => e);
+      const viaDelete = await service
+        .deleteDistrict(1, ACTOR_ID)
+        .catch((e) => e);
+
+      for (const error of [viaPatch, viaDelete]) {
+        expect(error.code).toBe(ErrorCode.ADMIN_DISTRICT_HAS_ACTIVE_CHURCHES);
+        expect(error.getResponse().data).toEqual({ id: 1, count: 5 });
+      }
+      expect(prismaMock.churches.count).toHaveBeenCalledTimes(2);
+      expect(prismaMock.churches.count).toHaveBeenCalledWith({
+        where: { districlub_type_id: 1, active: true },
+      });
+      expect(prismaMock.districts.update).not.toHaveBeenCalled();
+    });
+
+    it('deletes a district without active churches', async () => {
+      prismaMock.districts.findUnique.mockResolvedValue(baseDistrict);
+      prismaMock.churches.count.mockResolvedValue(0);
+      prismaMock.districts.update.mockResolvedValue({
+        ...baseDistrict,
+        active: false,
+      });
+
+      await expect(service.deleteDistrict(1, ACTOR_ID)).resolves.toMatchObject({
+        active: false,
+      });
+    });
+
     it('deletes a church without active clubs', async () => {
       prismaMock.churches.findUnique.mockResolvedValue(baseChurch);
       prismaMock.clubs.count.mockResolvedValue(0);
