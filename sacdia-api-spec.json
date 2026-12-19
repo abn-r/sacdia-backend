@@ -8858,6 +8858,26 @@
         ]
       }
     },
+    "/api/v1/admin/achievements/events": {
+      "get": {
+        "operationId": "AdminAchievementsController_getEvents_v1",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "data: string[] with the supported event names"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "List the achievement events the system emits",
+        "tags": [
+          "Admin - Achievements"
+        ]
+      }
+    },
     "/api/v1/admin/achievements/categories": {
       "get": {
         "operationId": "AdminAchievementsController_getCategories_v1",
@@ -9040,7 +9060,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Paginated list of achievements"
+            "description": "Paginated list of achievements; each item adds earned_count (users who completed it) and in_progress_count (users with progress > 0 not completed)"
           }
         },
         "security": [
@@ -9072,7 +9092,7 @@
             "description": "Achievement created"
           },
           "400": {
-            "description": "Validation error or invalid criteria"
+            "description": "Validation error, ACHIEVEMENT_CRITERIA_INVALID (criteria the handler rejects) or ACHIEVEMENT_EVENT_UNKNOWN (criteria references an event the system does not emit)"
           },
           "404": {
             "description": "Category or prerequisite not found"
@@ -9147,7 +9167,7 @@
             "description": "Achievement updated"
           },
           "400": {
-            "description": "Invalid criteria or circular prerequisite"
+            "description": "ACHIEVEMENT_CRITERIA_INVALID, ACHIEVEMENT_EVENT_UNKNOWN or circular prerequisite"
           },
           "404": {
             "description": "Achievement not found"
@@ -30652,7 +30672,7 @@
         "parameters": [],
         "responses": {
           "200": {
-            "description": "Lista de configuraciones del sistema"
+            "description": "Filas de system_config; cada una con `meta` (entrada del catalogo tipado, null si la clave es desconocida) y `last_change` ({ at, actor_user_id, actor_name } | null) y `change_count` (numero de cambios auditados, 0 si ninguno)."
           },
           "401": {
             "description": "Missing or invalid JWT"
@@ -30667,6 +30687,46 @@
           }
         ],
         "summary": "Listar todas las configuraciones del sistema",
+        "tags": [
+          "system-config"
+        ]
+      }
+    },
+    "/api/v1/system-config/{key}/history": {
+      "get": {
+        "description": "Ultimos 20 cambios auditados (mas reciente primero): [{ at, actor_user_id, actor_name, before, after }].",
+        "operationId": "SystemConfigController_history_v1",
+        "parameters": [
+          {
+            "name": "key",
+            "required": true,
+            "in": "path",
+            "description": "Clave de configuracion",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Historial de la configuracion"
+          },
+          "401": {
+            "description": "Missing or invalid JWT"
+          },
+          "403": {
+            "description": "Forbidden — requires admin or super-admin global role"
+          },
+          "404": {
+            "description": "Configuracion no encontrada"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Historial de cambios de una configuracion",
         "tags": [
           "system-config"
         ]
@@ -30712,7 +30772,7 @@
         ]
       },
       "patch": {
-        "description": "Actualiza el valor de una configuracion existente. Solo admin/super-admin.",
+        "description": "Actualiza el valor de una configuracion existente. El valor se valida contra el catalogo tipado y el cambio se audita con before/after. Solo admin/super-admin.",
         "operationId": "SystemConfigController_updateByKey_v1",
         "parameters": [
           {
@@ -30740,7 +30800,7 @@
             "description": "Configuracion actualizada"
           },
           "400": {
-            "description": "Clave o valor invalido"
+            "description": "SYSTEM_CONFIG_INVALID_VALUE (valor fuera de tipo/rango) o SYSTEM_CONFIG_UNKNOWN_KEY (clave fuera del catalogo)"
           },
           "401": {
             "description": "Missing or invalid JWT"
@@ -30750,6 +30810,9 @@
           },
           "404": {
             "description": "Configuracion no encontrada"
+          },
+          "409": {
+            "description": "SYSTEM_CONFIG_MANAGED_ELSEWHERE: la clave se edita en otra pantalla (p. ej. notifications.category_settings)"
           }
         },
         "security": [

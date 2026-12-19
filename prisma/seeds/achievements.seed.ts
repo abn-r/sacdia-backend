@@ -331,9 +331,7 @@ const ACHIEVEMENTS: AchievementSeed[] = [
     points: 50,
     criteria: {
       event: 'member_of_month.awarded',
-      field: 'awarded',
       operator: 'eq',
-      target: true,
     },
   },
 

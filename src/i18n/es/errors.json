@@ -1065,5 +1065,10 @@
   "ADMIN_ECCLESIASTICAL_YEAR_MONTH_BOUNDS": "El año eclesiástico debe empezar el día 1 de un mes y terminar el último día de un mes.",
   "ADMIN_ECCLESIASTICAL_YEAR_LENGTH": "El año eclesiástico debe durar exactamente 12 meses.",
   "ADMIN_ECCLESIASTICAL_YEAR_GAP": "El año eclesiástico debe empezar el día siguiente al fin del año anterior y terminar el día antes del inicio del año siguiente.",
-  "ADMIN_ECCLESIASTICAL_YEAR_CLOSED_LOCKED": "Las fechas de un año eclesiástico cuyo cierre ya empezó o terminó no se pueden cambiar."
+  "ADMIN_ECCLESIASTICAL_YEAR_CLOSED_LOCKED": "Las fechas de un año eclesiástico cuyo cierre ya empezó o terminó no se pueden cambiar.",
+  "SYSTEM_CONFIG_INVALID_VALUE": "El valor no es válido para la configuración {key}: {reason}",
+  "SYSTEM_CONFIG_UNKNOWN_KEY": "La clave de configuración {key} no se puede editar",
+  "SYSTEM_CONFIG_MANAGED_ELSEWHERE": "La configuración {key} se edita en otra pantalla",
+  "ACHIEVEMENT_EVENT_UNKNOWN": "El evento «{event}» no existe; usa uno de los eventos soportados",
+  "ACHIEVEMENT_CRITERIA_INVALID": "La regla del logro no es válida: revisa el evento, la condición y la cifra."
 }

@@ -279,6 +279,8 @@ describe('DistrictInvestiturePastorsController route guards', () => {
     ['DELETE districts/:id/investiture-pastors/:userId', proto.remove],
     ['GET investiture-pastor-candidates', proto.candidates],
   ])('%s', (_label, handler) => {
+    // super-admin passes the guard (GlobalRolesGuard god mode, even though it is
+    // no longer listed); the service then denies it (see the service spec).
     it.each(['super-admin', 'director-lf', 'assistant-lf'])(
       'lets %s through',
       async (role) => {

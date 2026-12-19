@@ -1065,5 +1065,10 @@
   "ADMIN_ECCLESIASTICAL_YEAR_MONTH_BOUNDS": "O ano eclesiástico deve começar no dia 1 de um mês e terminar no último dia de um mês.",
   "ADMIN_ECCLESIASTICAL_YEAR_LENGTH": "O ano eclesiástico deve durar exatamente 12 meses.",
   "ADMIN_ECCLESIASTICAL_YEAR_GAP": "O ano eclesiástico deve começar no dia seguinte ao fim do ano anterior e terminar no dia anterior ao início do ano seguinte.",
-  "ADMIN_ECCLESIASTICAL_YEAR_CLOSED_LOCKED": "As datas de um ano eclesiástico cujo encerramento já começou ou terminou não podem ser alteradas."
+  "ADMIN_ECCLESIASTICAL_YEAR_CLOSED_LOCKED": "As datas de um ano eclesiástico cujo encerramento já começou ou terminou não podem ser alteradas.",
+  "SYSTEM_CONFIG_INVALID_VALUE": "Valor inválido para a configuração {key}: {reason}",
+  "SYSTEM_CONFIG_UNKNOWN_KEY": "A chave de configuração {key} não pode ser editada",
+  "SYSTEM_CONFIG_MANAGED_ELSEWHERE": "A configuração {key} é editada em outra tela",
+  "ACHIEVEMENT_EVENT_UNKNOWN": "O evento \"{event}\" não existe; use um dos eventos suportados",
+  "ACHIEVEMENT_CRITERIA_INVALID": "A regra da conquista não é válida: revise o evento, a condição e o número."
 }

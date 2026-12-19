@@ -11,9 +11,9 @@ import { HandlerRegistry } from './handler.registry';
 
 interface MilestoneCriteria {
   event: string;
-  field: string;
+  field?: string;
   operator: 'eq';
-  target: string | number;
+  target?: string | number | boolean;
 }
 
 @Injectable()
@@ -43,16 +43,25 @@ export class MilestoneHandler implements AchievementHandler, OnModuleInit {
       errors.push('event must be a non-empty string');
     }
 
-    if (typeof c.field !== 'string' || !c.field) {
-      errors.push('field must be a non-empty string');
-    }
-
     if (c.operator !== 'eq') {
       errors.push('operator must be eq');
     }
 
-    if (typeof c.target !== 'string' && typeof c.target !== 'number') {
-      errors.push('target must be a string or number');
+    // field and target are an optional pair: both or neither.
+    const hasField = c.field !== undefined;
+    const hasTarget = c.target !== undefined;
+
+    if (hasField || hasTarget) {
+      if (typeof c.field !== 'string' || !c.field) {
+        errors.push('field must be a non-empty string');
+      }
+      if (
+        typeof c.target !== 'string' &&
+        typeof c.target !== 'number' &&
+        typeof c.target !== 'boolean'
+      ) {
+        errors.push('target must be a string, number or boolean');
+      }
     }
 
     return {
@@ -70,8 +79,11 @@ export class MilestoneHandler implements AchievementHandler, OnModuleInit {
 
     // Check live event payload first — fast path
     if (event.eventType === criteria.event) {
-      const fieldValue = event.payload[criteria.field];
-      if (fieldValue === criteria.target) {
+      if (criteria.field === undefined) {
+        // No field: the event occurring at all completes the milestone.
+        return { matched: true, currentProgress: 1, targetProgress: 1 };
+      }
+      if (event.payload[criteria.field] === criteria.target) {
         return { matched: true, currentProgress: 1, targetProgress: 1 };
       }
     }
@@ -107,6 +119,16 @@ export class MilestoneHandler implements AchievementHandler, OnModuleInit {
     userId: string,
     criteria: MilestoneCriteria,
   ): Promise<boolean> {
+    const field = criteria.field;
+
+    if (field === undefined) {
+      const row = await this.prisma.achievement_event_log.findFirst({
+        where: { user_id: userId, event_type: criteria.event },
+        select: { event_id: true },
+      });
+      return row !== null && row !== undefined;
+    }
+
     const events = await this.prisma.achievement_event_log.findMany({
       where: {
         user_id: userId,
@@ -117,7 +139,7 @@ export class MilestoneHandler implements AchievementHandler, OnModuleInit {
 
     return events.some((e) => {
       const payload = e.event_payload as Record<string, unknown>;
-      return payload[criteria.field] === criteria.target;
+      return payload[field] === criteria.target;
     });
   }
 }
