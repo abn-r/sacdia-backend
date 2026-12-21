@@ -22,6 +22,8 @@ const ACTOR = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
 const INSIDE = new Date('2026-10-15T18:00:00.000Z');
 const OUTSIDE = new Date('2026-02-15T18:00:00.000Z');
 const DATE = '2026-11-01';
+// Pinned so reads that use the service clock never depend on the real date.
+const FIXED_CLOCK = { now: () => INSIDE };
 const OTHER_USER = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
 
 type EnrollmentSeed = {
@@ -1233,6 +1235,7 @@ function bind(world: ReturnType<typeof createWorld>) {
     world.prisma as never,
     eligibility as never,
     achievements as never,
+    FIXED_CLOCK,
   );
   return { service, eligibility, achievements };
 }
@@ -3184,6 +3187,7 @@ describe('investiture authorization requests', () => {
       world.prisma as never,
       eligibility as never,
       durable,
+      FIXED_CLOCK,
     );
     const view = await present();
     const personId = view.people[0].person_id;
@@ -3662,7 +3666,7 @@ describe('investiture authorization requests', () => {
       world.prisma as never,
       eligibility as never,
       achievements as never,
-      undefined,
+      FIXED_CLOCK,
       communications as never,
     );
     world.addEnrollment({
@@ -3744,7 +3748,7 @@ describe('investiture authorization requests', () => {
       world.prisma as never,
       eligibility as never,
       achievements as never,
-      undefined,
+      FIXED_CLOCK,
       communications as never,
     );
     const view = await hooked.present(
