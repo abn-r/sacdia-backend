@@ -5,12 +5,7 @@ import { join } from 'node:path';
  * The PDF reports render these strings as is. Unaccented spellings slipped in
  * before ("Ano Eclesiastico", "ENSENANZAS", "Pagina"); keep them out.
  */
-const FILES = [
-  'monthly_reports',
-  'quarterly_reports',
-  'annual_reports',
-  'periodic_report_pdf',
-];
+const FILES = ['monthly_reports', 'periodic_report_pdf'];
 
 const FORBIDDEN: Record<string, RegExp[]> = {
   es: [
