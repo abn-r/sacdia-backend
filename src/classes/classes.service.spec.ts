@@ -13,6 +13,7 @@ import { ClassProgressAccessService } from './class-progress-access.service';
 import { ClassRequirementEligibilityService } from './class-requirement-eligibility.service';
 import { ClassEnrollmentPolicyService } from './class-enrollment-policy.service';
 import { AppForbiddenException } from '../common/errors/app.exception';
+import { businessToday } from '../common/clock/business-today';
 
 const mockGuardianNotifications = {
   onDependentEvidenceUploaded: jest.fn().mockResolvedValue(undefined),
@@ -278,7 +279,7 @@ describe('ClassesService', () => {
       );
     });
 
-    it('reads the classes list through the classes epoch cache key for the current UTC day', async () => {
+    it('reads the classes list through the classes epoch cache key for the current institutional day', async () => {
       mockPrismaService.ecclesiastical_years.findFirst.mockResolvedValue({
         year_id: 2026,
         start_date: new Date('2026-01-01T00:00:00.000Z'),
@@ -288,7 +289,7 @@ describe('ClassesService', () => {
       const catalogCache = (service as any).catalogCache as {
         getOrSet: jest.Mock;
       };
-      const day = new Date().toISOString().slice(0, 10);
+      const day = businessToday().toISOString().slice(0, 10);
 
       await service.findAll(2, new PaginationDto());
 

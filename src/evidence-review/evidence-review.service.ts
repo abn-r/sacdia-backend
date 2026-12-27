@@ -56,6 +56,10 @@ import {
   assertNoPendingInvestitureAuthorization,
   lockInvestitureAuthorizationEnrollment,
 } from '../investiture-requests/investiture-request-lock';
+import {
+  summarizeHonorRequirements,
+  type HonorRequirementNode,
+} from '../honors/honor-requirement-progress';
 
 // ─── Status constants ─────────────────────────────────────────────────────────
 //
@@ -277,7 +281,12 @@ export type HonorRequirementReviewItem = {
   full_label: string;
   requirement_text: string;
   requires_evidence: boolean;
+  /** Con sub-requisitos, `true` cuando ya se cumplieron los que pide. */
   completed: boolean;
+  /** Sin marcar y ya no hace falta: su grupo «elige N» está completo. */
+  optional: boolean;
+  is_choice_group: boolean;
+  choice_min: number | null;
   text_response: string | null;
   completed_at: Date | null;
   evidence_count: number;
@@ -723,25 +732,26 @@ export class EvidenceReviewService {
     } satisfies Prisma.users_honorsFindManyArgs;
 
     const records = await this.prisma.users_honors.findMany(query);
-    const [clubsByUser, leafRequirementsByHonor, photosByUser] =
-      await Promise.all([
-        resolveMemberClubs(
-          this.prisma,
-          records.map((r) => r.user_id),
-          scopedClubSectionIds,
-          options?.ctx?.filters,
-        ),
-        this.resolveLeafRequirementIds(records.map((r) => r.honor_id)),
-        this.resolveMemberPhotoUrls(records.map((r) => r.users)),
-      ]);
+    const [clubsByUser, requirementsByHonor, photosByUser] = await Promise.all([
+      resolveMemberClubs(
+        this.prisma,
+        records.map((r) => r.user_id),
+        scopedClubSectionIds,
+        options?.ctx?.filters,
+      ),
+      this.resolveHonorRequirements(records.map((r) => r.honor_id)),
+      this.resolveMemberPhotoUrls(records.map((r) => r.users)),
+    ]);
 
     return records.map((r) => {
       const fileCount = countHonorEvidenceFiles(r);
-      const leafIds = leafRequirementsByHonor.get(r.honor_id) ?? new Set();
-      const completedLeaves = new Set(
-        r.user_honor_requirement_progress
-          .filter((p) => p.completed && leafIds.has(p.requirement_id))
-          .map((p) => p.requirement_id),
+      const requirementProgress = summarizeHonorRequirements(
+        requirementsByHonor.get(r.honor_id) ?? [],
+        new Set(
+          r.user_honor_requirement_progress
+            .filter((p) => p.completed)
+            .map((p) => p.requirement_id),
+        ),
       );
       const instructor = toInstructorView(r);
 
@@ -772,8 +782,8 @@ export class EvidenceReviewService {
               name: r.honors.honors_categories.name,
             }
           : null,
-        requirements_total: leafIds.size,
-        requirements_completed: completedLeaves.size,
+        requirements_total: requirementProgress.total,
+        requirements_completed: requirementProgress.completed,
         completion_mode: r.completion_mode ?? 'UNDECIDED',
         instructor: instructor
           ? { kind: instructor.kind, display_name: instructor.display_name }
@@ -788,31 +798,28 @@ export class EvidenceReviewService {
     return club ? toMemberClubSection(club) : NO_CLUB_SECTION;
   }
 
-  /**
-   * Leaf requirements (the ones that count for progress) of each honor, in
-   * one read for the whole page. Same rule as the review packet: a requirement
-   * that is the parent of another is not counted.
-   */
-  private async resolveLeafRequirementIds(
+  /** Active requirements of each honor, in one read for the whole page. */
+  private async resolveHonorRequirements(
     honorIds: number[],
-  ): Promise<Map<number, Set<number>>> {
+  ): Promise<Map<number, HonorRequirementNode[]>> {
     const unique = [...new Set(honorIds)];
     if (unique.length === 0) return new Map();
     const requirements = await this.prisma.honor_requirements.findMany({
       where: { honor_id: { in: unique }, active: true },
-      select: { requirement_id: true, honor_id: true, parent_id: true },
+      select: {
+        requirement_id: true,
+        honor_id: true,
+        parent_id: true,
+        is_choice_group: true,
+        choice_min: true,
+      },
+      orderBy: { requirement_number: 'asc' },
     });
-    const parents = new Set(
-      requirements
-        .map((requirement) => requirement.parent_id)
-        .filter((id): id is number => id !== null),
-    );
-    const byHonor = new Map<number, Set<number>>();
+    const byHonor = new Map<number, HonorRequirementNode[]>();
     for (const requirement of requirements) {
-      if (parents.has(requirement.requirement_id)) continue;
-      const leaves = byHonor.get(requirement.honor_id) ?? new Set<number>();
-      leaves.add(requirement.requirement_id);
-      byHonor.set(requirement.honor_id, leaves);
+      const rows = byHonor.get(requirement.honor_id) ?? [];
+      rows.push(requirement);
+      byHonor.set(requirement.honor_id, rows);
     }
     return byHonor;
   }
@@ -1751,6 +1758,8 @@ export class EvidenceReviewService {
           requirement_text: true,
           requires_evidence: true,
           parent_id: true,
+          is_choice_group: true,
+          choice_min: true,
         },
         orderBy: { requirement_number: 'asc' },
       }),
@@ -1769,6 +1778,15 @@ export class EvidenceReviewService {
       progressRows.map((progress) => [progress.requirement_id, progress]),
     );
 
+    const requirementProgress = summarizeHonorRequirements(
+      requirements,
+      new Set(
+        progressRows
+          .filter((progress) => progress.completed)
+          .map((progress) => progress.requirement_id),
+      ),
+    );
+
     const ownLabel = (requirement: {
       display_label: string | null;
       requirement_number: number | string;
@@ -1781,7 +1799,7 @@ export class EvidenceReviewService {
     );
 
     const requirementsPacket: HonorRequirementReviewItem[] = await Promise.all(
-      requirements.map(async (requirement) => {
+      requirementProgress.ordered.map(async (requirement) => {
         const progress = progressByRequirement.get(requirement.requirement_id);
         const evidences = await Promise.all(
           (progress?.requirement_evidence ?? []).map((evidence, index) =>
@@ -1805,7 +1823,14 @@ export class EvidenceReviewService {
               : ownLabel(requirement),
           requirement_text: requirement.requirement_text,
           requires_evidence: requirement.requires_evidence,
-          completed: progress?.completed ?? false,
+          completed: requirementProgress.satisfiedIds.has(
+            requirement.requirement_id,
+          ),
+          optional: requirementProgress.optionalIds.has(
+            requirement.requirement_id,
+          ),
+          is_choice_group: requirement.is_choice_group,
+          choice_min: requirement.choice_min,
           text_response: progress?.text_response ?? null,
           completed_at: progress?.completed_at ?? null,
           evidence_count: evidences.length,
@@ -1814,19 +1839,8 @@ export class EvidenceReviewService {
       }),
     );
 
-    const parentIds = new Set(
-      requirements
-        .map((requirement) => requirement.parent_id)
-        .filter((id): id is number => id !== null),
-    );
-    const leafRequirementIds = requirements
-      .filter((requirement) => !parentIds.has(requirement.requirement_id))
-      .map((requirement) => requirement.requirement_id);
-    const completedCount = leafRequirementIds.filter(
-      (requirementId) =>
-        progressByRequirement.get(requirementId)?.completed === true,
-    ).length;
-    const totalRequirements = leafRequirementIds.length;
+    const { total: totalRequirements, completed: completedCount } =
+      requirementProgress;
 
     const normalizedFiles = await Promise.all(
       record.evidence_files.map((file) =>

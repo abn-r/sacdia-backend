@@ -286,6 +286,9 @@ export function presentationDrafts(input: {
   }));
 }
 
+const withClassName = (text: string, className?: string): string =>
+  className ? `Clase ${className}. ${text}` : text;
+
 export function resultDrafts(input: {
   requestId: string;
   sectionId: number;
@@ -304,6 +307,8 @@ export function resultDrafts(input: {
     userId: string;
     name: string;
     classId?: number;
+    /** Named in the person's own notice so they know which class it is. */
+    className?: string;
     comment?: string | null;
   }>;
   rejectedByPerson: Array<{
@@ -311,6 +316,8 @@ export function resultDrafts(input: {
     userId: string;
     name: string;
     classId?: number;
+    /** Named in the person's own notice so they know which class it is. */
+    className?: string;
     reason?: string | null;
   }>;
   rejectedBySystem: Array<{
@@ -318,6 +325,8 @@ export function resultDrafts(input: {
     userId: string;
     name: string;
     classId?: number;
+    /** Named in the person's own notice so they know which class it is. */
+    className?: string;
     systemReason?: string | null;
   }>;
 }): ResultDraft[] {
@@ -364,9 +373,12 @@ export function resultDrafts(input: {
         role: 'person',
         scopeKey: `user:${person.userId}`,
         title: 'Investidura autorizada',
-        body: person.comment?.trim()
-          ? `${INVESTITURE_PERSON_INVESTED_TEXT} Comentario de ${input.actorName}: «${person.comment.trim()}»`
-          : INVESTITURE_PERSON_INVESTED_TEXT,
+        body: withClassName(
+          person.comment?.trim()
+            ? `${INVESTITURE_PERSON_INVESTED_TEXT} Comentario de ${input.actorName}: «${person.comment.trim()}»`
+            : INVESTITURE_PERSON_INVESTED_TEXT,
+          person.className,
+        ),
         source: INVESTITURE_RESULT_INVESTED_SOURCE,
         requestId: input.requestId,
         audience: 'person',
@@ -413,7 +425,7 @@ export function resultDrafts(input: {
       role: 'person',
       scopeKey: `user:${person.userId}`,
       title: 'Investidura no autorizada',
-      body: INVESTITURE_PERSON_REJECTED_TEXT,
+      body: withClassName(INVESTITURE_PERSON_REJECTED_TEXT, person.className),
       source: INVESTITURE_RESULT_REJECTED_SOURCE,
       requestId: input.requestId,
       audience: 'person',

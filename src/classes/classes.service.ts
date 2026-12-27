@@ -46,6 +46,7 @@ import {
   CATALOG_CACHE_KEYS,
   CLASSES_CACHE_NAMESPACE,
 } from '../catalogs/catalog-cache.service';
+import { businessToday } from '../common/clock/business-today';
 
 // Concurrency cap for the evidence URL presign fan-out in getUserProgress.
 // Worst case: 10 sections × 20 evidence files = 200 concurrent HMAC presigns
@@ -213,10 +214,11 @@ export class ClassesService {
       };
     }
 
+    const today = businessToday();
     const activeYear = await this.prisma.ecclesiastical_years.findFirst({
       where: {
-        start_date: { lte: new Date() },
-        end_date: { gte: new Date() },
+        start_date: { lte: today },
+        end_date: { gte: today },
       },
       select: {
         year_id: true,
@@ -265,11 +267,11 @@ export class ClassesService {
     year_id: number;
     start_date: Date;
   }> {
-    const now = new Date();
+    const today = businessToday();
     const yearByCurrentDate = await this.prisma.ecclesiastical_years.findFirst({
       where: {
-        start_date: { lte: now },
-        end_date: { gte: now },
+        start_date: { lte: today },
+        end_date: { gte: today },
       },
       select: {
         year_id: true,
@@ -356,7 +358,7 @@ export class ClassesService {
     const key = CATALOG_CACHE_KEYS.CLASSES_LIST({
       epoch,
       locale,
-      day: new Date().toISOString().slice(0, 10),
+      day: businessToday().toISOString().slice(0, 10),
       clubTypeId,
       skip: pagination?.skip ?? 0,
       take: pagination?.take ?? 50,

@@ -42,7 +42,9 @@ export class ValidationController {
   // SUBMIT FOR REVIEW (member)
   // ========================================
 
-  @ActingScope('member:write')
+  // Same scope as submitting a class section: a verified guardian acting, an
+  // active teen and the linked device send the honors they already work on.
+  @ActingScope('evidence:submit')
   @Post('submit')
   @AuthorizationResource({ type: 'active_assignment' })
   @RequirePermissions('validation:submit')

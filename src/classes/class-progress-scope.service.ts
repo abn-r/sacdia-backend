@@ -17,6 +17,7 @@ import {
   ADMIN_SCOPE_ROLES,
   COORDINATOR_ROLES,
 } from '../common/authorization/role-sets';
+import { businessToday } from '../common/clock/business-today';
 
 const SECTION_WIDE_ROLE_NAMES = new Set([
   ClubRole.DIRECTOR,
@@ -530,10 +531,11 @@ export class ClassProgressScopeService {
       return ecclesiasticalYearId;
     }
 
+    const today = businessToday();
     const year = await this.prisma.ecclesiastical_years.findFirst({
       where: {
-        start_date: { lte: new Date() },
-        end_date: { gte: new Date() },
+        start_date: { lte: today },
+        end_date: { gte: today },
       },
       select: {
         year_id: true,

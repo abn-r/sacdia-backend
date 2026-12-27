@@ -19,6 +19,7 @@ import {
   buildEvidenceDisplayNameForFile,
   resolveEvidenceFileExtension,
 } from '../common/utils/evidence-file-names';
+import { summarizeHonorRequirements } from './honor-requirement-progress';
 import { GuardianNotificationsService } from '../guardianships/guardian-notifications.service';
 
 type RequirementTreeRow = { requirement_id: number; parent_id: number | null };
@@ -165,24 +166,15 @@ export class HonorRequirementsService {
       };
     };
 
-    const childrenByParent = new Map<number, typeof requirements>();
-    for (const req of requirements) {
-      if (req.parent_id !== null) {
-        const siblings = childrenByParent.get(req.parent_id) ?? [];
-        siblings.push(req);
-        childrenByParent.set(req.parent_id, siblings);
-      }
-    }
-
     const mergedTree = buildRequirementTree(requirements, mergeRequirement);
 
-    const leafRequirements = requirements.filter(
-      (r) => !childrenByParent.has(r.requirement_id),
-    );
-    const totalRequirements = leafRequirements.length;
-    const completedCount = leafRequirements.filter(
-      (r) => progressByRequirement.get(r.requirement_id)?.completed,
-    ).length;
+    const { total: totalRequirements, completed: completedCount } =
+      summarizeHonorRequirements(
+        requirements,
+        new Set(
+          progressRows.filter((p) => p.completed).map((p) => p.requirement_id),
+        ),
+      );
     const progressPercentage =
       totalRequirements === 0
         ? 0

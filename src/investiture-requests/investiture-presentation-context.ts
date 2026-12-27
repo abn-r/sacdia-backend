@@ -35,6 +35,8 @@ export type PresentationCandidate = {
   missing_requirements_count: number | null;
   /** Set when the person is already PENDING in the section's open request. */
   pending_person_id: string | null;
+  /** Latest rejection of this enrollment in the section's year, if any. */
+  last_rejection: { reason: string | null; rejected_at: string } | null;
 };
 
 export type PresentationContextView = {

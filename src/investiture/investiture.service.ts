@@ -9,6 +9,7 @@ import { AuthorizationContextService } from '../common/services/authorization-co
 import { durationStartDate } from '../classes/enrollment-duration';
 import { EXPIRABLE_STATUSES, expireEnrollmentsInTx } from './enrollment-expiry';
 import { ClubRole, GlobalRole } from '../common/authorization/roles';
+import { businessToday } from '../common/clock/business-today';
 
 @Injectable()
 export class InvestitureService {
@@ -213,11 +214,11 @@ export class InvestitureService {
     year_id: number;
     start_date: Date;
   }> {
-    const now = new Date();
+    const today = businessToday();
     const yearByCurrentDate = await this.prisma.ecclesiastical_years.findFirst({
       where: {
-        start_date: { lte: now },
-        end_date: { gte: now },
+        start_date: { lte: today },
+        end_date: { gte: today },
       },
       select: {
         year_id: true,
