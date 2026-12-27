@@ -768,7 +768,7 @@ describe('CoordinationService coverage, zones and assignment lifecycle', () => {
       const result = await service.listCoverage('actor');
 
       expect(prisma.local_fields.findMany).toHaveBeenCalledWith(
-        expect.objectContaining({ where: { union_id: 7 } }),
+        expect.objectContaining({ where: { union_id: 7, active: true } }),
       );
       expect(prisma.club_sections.findMany).toHaveBeenCalledTimes(1);
       expect(result.fields).toHaveLength(2);
@@ -797,7 +797,7 @@ describe('CoordinationService coverage, zones and assignment lifecycle', () => {
       prisma.local_fields.findMany.mockResolvedValue([]);
       await service.listCoverage('actor');
       expect(prisma.local_fields.findMany).toHaveBeenCalledWith(
-        expect.objectContaining({ where: { union_id: 7 } }),
+        expect.objectContaining({ where: { union_id: 7, active: true } }),
       );
 
       prisma.local_fields.findMany.mockClear();

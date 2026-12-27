@@ -57,6 +57,7 @@ import {
 } from './dto';
 import { GlobalRole } from '../common/authorization/roles';
 import { canChangeCatalogStatus } from './catalog-status.policy';
+import { filterBySearch } from '../common/search/accent-insensitive';
 
 @ApiTags('admin-reference')
 @ApiBearerAuth()
@@ -111,8 +112,12 @@ export class AdminReferenceController {
   @Get('activity-types')
   @RequirePermissions('catalogs:read')
   @ApiOperation({ summary: 'List activity types for admin management' })
-  async listActivityTypes() {
-    const data = await this.referenceService.listActivityTypes();
+  async listActivityTypes(@Query('search') search?: string) {
+    const data = filterBySearch(
+      await this.referenceService.listActivityTypes(),
+      search,
+      (item) => [item.name],
+    );
     return { status: 'success', data };
   }
 
@@ -164,8 +169,12 @@ export class AdminReferenceController {
   @Get('relationship-types')
   @RequirePermissions('catalogs:read')
   @ApiOperation({ summary: 'List relationship types for admin management' })
-  async listRelationshipTypes() {
-    const data = await this.referenceService.listRelationshipTypes();
+  async listRelationshipTypes(@Query('search') search?: string) {
+    const data = filterBySearch(
+      await this.referenceService.listRelationshipTypes(),
+      search,
+      (item) => [item.name],
+    );
     return { status: 'success', data };
   }
 
@@ -217,8 +226,12 @@ export class AdminReferenceController {
   @Get('allergies')
   @RequirePermissions('catalogs:read')
   @ApiOperation({ summary: 'List allergies for admin management' })
-  async listAllergies() {
-    const data = await this.referenceService.listAllergies();
+  async listAllergies(@Query('search') search?: string) {
+    const data = filterBySearch(
+      await this.referenceService.listAllergies(),
+      search,
+      (item) => [item.name],
+    );
     return { status: 'success', data };
   }
 
@@ -270,8 +283,12 @@ export class AdminReferenceController {
   @Get('diseases')
   @RequirePermissions('catalogs:read')
   @ApiOperation({ summary: 'List diseases for admin management' })
-  async listDiseases() {
-    const data = await this.referenceService.listDiseases();
+  async listDiseases(@Query('search') search?: string) {
+    const data = filterBySearch(
+      await this.referenceService.listDiseases(),
+      search,
+      (item) => [item.name],
+    );
     return { status: 'success', data };
   }
 
@@ -323,8 +340,12 @@ export class AdminReferenceController {
   @Get('club-ideals')
   @RequirePermissions('catalogs:read')
   @ApiOperation({ summary: 'List club ideals for admin' })
-  async listClubIdeals() {
-    const data = await this.referenceService.listClubIdeals();
+  async listClubIdeals(@Query('search') search?: string) {
+    const data = filterBySearch(
+      await this.referenceService.listClubIdeals(),
+      search,
+      (item) => [item.name, item.ideal],
+    );
     return { status: 'success', data };
   }
 
@@ -387,8 +408,12 @@ export class AdminReferenceController {
   @Get('club-types')
   @RequirePermissions('catalogs:read')
   @ApiOperation({ summary: 'List all club types for admin management' })
-  async listClubTypes() {
-    const data = await this.referenceService.listClubTypes();
+  async listClubTypes(@Query('search') search?: string) {
+    const data = filterBySearch(
+      await this.referenceService.listClubTypes(),
+      search,
+      (item) => [item.name],
+    );
     return { status: 'success', data };
   }
 
@@ -510,8 +535,12 @@ export class AdminReferenceController {
   @Get('medicines')
   @RequirePermissions('catalogs:read')
   @ApiOperation({ summary: 'List medicines for admin management' })
-  async listMedicines() {
-    const data = await this.referenceService.listMedicines();
+  async listMedicines(@Query('search') search?: string) {
+    const data = filterBySearch(
+      await this.referenceService.listMedicines(),
+      search,
+      (item) => [item.name],
+    );
     return { status: 'success', data };
   }
 

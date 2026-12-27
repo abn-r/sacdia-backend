@@ -272,6 +272,7 @@ describe('ReportsComplianceService', () => {
         where: {
           ecclesiastical_year_id: 1,
           club_section_id: { in: [22, 23] },
+          status: { in: ['active', 'closed'] },
         },
       }),
     );
@@ -397,6 +398,17 @@ describe('ReportsComplianceService', () => {
       late.items[0].monthly.overdue - 1,
     );
     expect(closed.items[0].monthly.submitted).toBe(1);
+  });
+
+  it('monthly totals read only the enrolled sections', async () => {
+    const { service, prisma } = setup();
+
+    await service.getCompliance('coord-user', {}, NOW);
+
+    const monthly = prisma.club_enrollments.findMany.mock.calls
+      .map(([args]: any[]) => args)
+      .find((args) => args.select.monthly_reports);
+    expect(monthly.where.status).toEqual({ in: ['active', 'closed'] });
   });
 
   it('counts submitted / pending / overdue per club, per type and per period', async () => {

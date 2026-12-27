@@ -102,6 +102,7 @@ import {
 } from './dto/phase-e-catalogs.dto';
 import { GlobalRole } from '../common/authorization/roles';
 import { canChangeCatalogStatus } from './catalog-status.policy';
+import { filterBySearch } from '../common/search/accent-insensitive';
 
 @ApiTags('Admin - Phase E Catalogs (i18n)')
 @ApiBearerAuth()
@@ -130,8 +131,12 @@ export class AdminPhaseECatalogsController {
   @ApiOperation({
     summary: 'List all classes with their full translations (admin editor)',
   })
-  async findAllClasses() {
-    const data = await this.catalogsService.findAllClasses();
+  async findAllClasses(@Query('search') search?: string) {
+    const data = filterBySearch(
+      await this.catalogsService.findAllClasses(),
+      search,
+      (item) => [item.name],
+    );
     return { status: 'success', data };
   }
 
@@ -350,9 +355,16 @@ export class AdminPhaseECatalogsController {
     type: Number,
     description: 'Filter by class_id',
   })
-  async findAllClassModules(@Query('classId') classId?: string) {
-    const data = await this.catalogsService.findAllClassModules(
-      classId ? Number(classId) : undefined,
+  async findAllClassModules(
+    @Query('classId') classId?: string,
+    @Query('search') search?: string,
+  ) {
+    const data = filterBySearch(
+      await this.catalogsService.findAllClassModules(
+        classId ? Number(classId) : undefined,
+      ),
+      search,
+      (item) => [item.name],
     );
     return { status: 'success', data };
   }
@@ -420,9 +432,16 @@ export class AdminPhaseECatalogsController {
     type: Number,
     description: 'Filter by module_id',
   })
-  async findAllClassSections(@Query('moduleId') moduleId?: string) {
-    const data = await this.catalogsService.findAllClassSections(
-      moduleId ? Number(moduleId) : undefined,
+  async findAllClassSections(
+    @Query('moduleId') moduleId?: string,
+    @Query('search') search?: string,
+  ) {
+    const data = filterBySearch(
+      await this.catalogsService.findAllClassSections(
+        moduleId ? Number(moduleId) : undefined,
+      ),
+      search,
+      (item) => [item.name],
     );
     return { status: 'success', data };
   }
@@ -486,8 +505,12 @@ export class AdminPhaseECatalogsController {
     summary:
       'List all finance categories with their full translations (admin editor)',
   })
-  async findAllFinanceCategories() {
-    const data = await this.catalogsService.findAllFinanceCategories();
+  async findAllFinanceCategories(@Query('search') search?: string) {
+    const data = filterBySearch(
+      await this.catalogsService.findAllFinanceCategories(),
+      search,
+      (item) => [item.name],
+    );
     return { status: 'success', data };
   }
 
@@ -550,8 +573,12 @@ export class AdminPhaseECatalogsController {
     summary:
       'List all inventory categories with their full translations (admin editor)',
   })
-  async findAllInventoryCategories() {
-    const data = await this.catalogsService.findAllInventoryCategories();
+  async findAllInventoryCategories(@Query('search') search?: string) {
+    const data = filterBySearch(
+      await this.catalogsService.findAllInventoryCategories(),
+      search,
+      (item) => [item.name],
+    );
     return { status: 'success', data };
   }
 
@@ -616,8 +643,12 @@ export class AdminPhaseECatalogsController {
   @ApiOperation({
     summary: 'List all honors with their full translations (admin editor)',
   })
-  async findAllHonors() {
-    const data = await this.catalogsService.findAllHonors();
+  async findAllHonors(@Query('search') search?: string) {
+    const data = filterBySearch(
+      await this.catalogsService.findAllHonors(),
+      search,
+      (item) => [item.name],
+    );
     return { status: 'success', data };
   }
 
@@ -717,8 +748,12 @@ export class AdminPhaseECatalogsController {
     summary:
       'List all master honors with their full translations (admin editor)',
   })
-  async findAllMasterHonors() {
-    const data = await this.catalogsService.findAllMasterHonors();
+  async findAllMasterHonors(@Query('search') search?: string) {
+    const data = filterBySearch(
+      await this.catalogsService.findAllMasterHonors(),
+      search,
+      (item) => [item.name],
+    );
     return { status: 'success', data };
   }
 

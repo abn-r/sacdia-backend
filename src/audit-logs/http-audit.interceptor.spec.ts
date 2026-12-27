@@ -8,6 +8,7 @@ import { AuditLogsService } from './audit-logs.service';
 import {
   getAuditContext,
   markExplicitAuditRecorded,
+  setAuditClubId,
   runWithAuditContext,
 } from './audit-request-context';
 import { HttpAuditInterceptor } from './http-audit.interceptor';
@@ -62,6 +63,28 @@ describe('HttpAuditInterceptor', () => {
     interceptor = new HttpAuditInterceptor(reflector, {
       recordEvent,
     } as unknown as AuditLogsService);
+  });
+
+  it('does not store a section id as the club', async () => {
+    auditOptions = { clubParamIsSection: true };
+
+    await runInterceptor(makeRequest());
+
+    expect(recordEvent.mock.calls[0][0].club_id).toBeUndefined();
+  });
+
+  it('stores the club reported by the service', async () => {
+    auditOptions = { clubParamIsSection: true };
+    const resolving: CallHandler = {
+      handle: () => {
+        setAuditClubId(9);
+        return of({ ok: true });
+      },
+    };
+
+    await runWithAuditContext(() => runInterceptor(makeRequest(), resolving));
+
+    expect(recordEvent.mock.calls[0][0].club_id).toBe(9);
   });
 
   it('persists a POST with fields derived from the route', async () => {
@@ -252,6 +275,30 @@ describe('HttpAuditInterceptor', () => {
       expect.objectContaining({
         request_context: expect.objectContaining({ ip: '198.51.100.21' }),
       }),
+    );
+  });
+
+  it('keeps long route names readable and hides long tokens', async () => {
+    await runInterceptor(
+      makeRequest({
+        method: 'DELETE',
+        url: '/api/v1/camporee-event-judge-assignments/7',
+        params: { id: '7' },
+      }),
+    );
+    await runInterceptor(
+      makeRequest({
+        method: 'DELETE',
+        url: '/api/v1/fcm-tokens/dGhpc19pc19hX3NlY3JldF90b2tlbl8xMjM',
+        params: {},
+      }),
+    );
+
+    expect(recordEvent.mock.calls[0][0].summary).toBe(
+      'DELETE /api/v1/camporee-event-judge-assignments/7',
+    );
+    expect(recordEvent.mock.calls[1][0].summary).toBe(
+      'DELETE /api/v1/fcm-tokens/[REDACTED]',
     );
   });
 

@@ -16,6 +16,7 @@ import type {
   ReportingMonth,
   ResolvedOperationsDashboardScope,
 } from './operations-dashboard.types';
+import { businessToday } from '../common/clock/business-today';
 
 type CacheEntry = {
   data: OperationsDashboardDto;
@@ -172,8 +173,9 @@ export function resolveLastClosedMonthWithinYear(
   year: EcclesiasticalYearRecord,
   now: Date,
 ): ReportingMonth | null {
+  const today = businessToday(now);
   const lastClosedMonth = new Date(
-    Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 1, 1),
+    Date.UTC(today.getUTCFullYear(), today.getUTCMonth() - 1, 1),
   );
   const yearEndMonth = new Date(
     Date.UTC(year.end_date.getUTCFullYear(), year.end_date.getUTCMonth(), 1),

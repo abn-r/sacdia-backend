@@ -1032,7 +1032,7 @@ export class AdminPhaseECatalogsService {
           description: mainData.description ?? null,
           type: mainData.type,
           icon: mainData.icon ?? 0,
-          active: mainData.active ?? false,
+          active: mainData.active ?? true,
         },
       });
 
@@ -1197,7 +1197,7 @@ export class AdminPhaseECatalogsService {
         data: {
           name,
           icon: mainData.icon ?? 0,
-          active: mainData.active ?? false,
+          active: mainData.active ?? true,
         },
       });
 
@@ -1572,7 +1572,7 @@ export class AdminPhaseECatalogsService {
         data: {
           name,
           master_image: mainData.master_image ?? null,
-          active: mainData.active ?? false,
+          active: mainData.active ?? true,
           ...(mainData.applicability_scope !== undefined
             ? { applicability_scope: mainData.applicability_scope }
             : {}),

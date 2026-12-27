@@ -269,6 +269,56 @@ describe('ReportsDeliveryService', () => {
       );
     });
 
+    it('the report of a section that is not enrolled is listed but adds to no total', async () => {
+      prisma.club_enrollments.findMany.mockResolvedValue([
+        enrollment(ALL_SECTIONS[0], { status: 'submitted', withData: true }),
+        enrollment(
+          ALL_SECTIONS[2],
+          { status: 'submitted', withData: false },
+          'rejected',
+        ),
+        enrollment(
+          ALL_SECTIONS[3],
+          { status: 'draft', withData: true },
+          'pending_validation',
+        ),
+      ]);
+      const query = { kind: 'monthly' as const, year: 2026, month: 11 };
+
+      const summary = await service.getSummary('u', query, NOW);
+      const all = await service.listSections('u', query, NOW);
+      const attention = await service.listSections(
+        'u',
+        { ...query, view: 'attention' },
+        NOW,
+      );
+
+      expect(summary.totals).toEqual(
+        expect.objectContaining({
+          expected: 1,
+          delivered_with_data: 1,
+          delivered_empty: 0,
+          late: 0,
+        }),
+      );
+      expect(summary.scope).toEqual(
+        expect.objectContaining({ club_count: 1, section_count: 1 }),
+      );
+      expect(
+        all.items.map((item: any) => [
+          item.club_section_id,
+          item.counts_in_totals,
+        ]),
+      ).toEqual(
+        expect.arrayContaining([
+          [1, true],
+          [3, false],
+          [4, false],
+        ]),
+      );
+      expect(attention.total).toBe(0);
+    });
+
     it('the closing month is due at E + 1 and stays in capture until then', async () => {
       prisma.club_enrollments.findMany.mockResolvedValue([
         enrollment(ALL_SECTIONS[0], null),

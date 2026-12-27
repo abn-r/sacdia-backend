@@ -972,7 +972,7 @@ describe('MonthlyReportsService manual data capture guard', () => {
       entity_id: 'report-1',
       action: 'MANUAL_DATA_CAPTURED',
       actor_user_id: 'user-7',
-      summary: 'Monthly report data captured',
+      summary: 'Se capturaron los datos del informe mensual',
     });
   });
 

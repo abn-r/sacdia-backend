@@ -183,7 +183,11 @@ export class HttpAuditInterceptor implements NestInterceptor {
       ),
       entity_id: this.extractEntityId(request.params),
       action: (options?.action ?? action).slice(0, 64),
-      club_id: this.extractClubId(request.params),
+      club_id:
+        getAuditContext()?.clubId ??
+        (options?.clubParamIsSection
+          ? undefined
+          : this.extractClubId(request.params)),
       actor_user_id: userId,
       actor_kind: userId ? 'user' : 'anonymous',
       summary: `${request.method} ${sanitizedPath}`.slice(0, 500),
@@ -242,13 +246,18 @@ export class HttpAuditInterceptor implements NestInterceptor {
    * - Elimina query params (pueden contener tokens o valores sensibles)
    * - Enmascara segmentos de path que parecen tokens largos (>30 chars alfanuméricos)
    *   típicos de FCM tokens, API keys u otros secretos en la URL
+   * - Conserva los nombres de ruta largos (`camporee-event-judge-assignments`):
+   *   palabras en minúscula unidas por guiones, sin dígitos ni mayúsculas
    */
   private sanitizeUrl(url: string): string {
     const path = url.split('?')[0];
     return path
       .split('/')
       .map((segment) =>
-        /^[A-Za-z0-9_-]{30,}$/.test(segment) ? '[REDACTED]' : segment,
+        /^[A-Za-z0-9_-]{30,}$/.test(segment) &&
+        !/^[a-z]+(-[a-z]+)+$/.test(segment)
+          ? '[REDACTED]'
+          : segment,
       )
       .join('/');
   }

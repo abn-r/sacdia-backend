@@ -123,6 +123,27 @@ describe('OperationsDashboardRepository', () => {
     expect(queueQuery).toContain("ce.status = 'active'");
   });
 
+  it.each([
+    ['all', 'd.active = true'],
+    ['division', 'u.active = true'],
+    ['union', 'lf.active = true'],
+  ] as const)(
+    'does not list deactivated territories as children of %s',
+    async (level, predicate) => {
+      await repository.loadSnapshot({
+        scope: { ...unionScope, level },
+        ecclesiasticalYear: year,
+        reportingMonth: null,
+        includeHonors: false,
+      });
+
+      const childrenSql = prisma.$queryRaw.mock.calls
+        .map(([query]) => (query.strings as string[]).join('?'))
+        .find((sql) => sql.includes('AS id, ') && sql.includes('.name ASC'));
+      expect(childrenSql).toContain(predicate);
+    },
+  );
+
   it('filters a coordinator scope by assigned sections and lists their clubs', async () => {
     const coordinatorScope: ResolvedOperationsDashboardScope = {
       level: 'coordinator',

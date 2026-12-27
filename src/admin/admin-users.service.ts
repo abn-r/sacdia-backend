@@ -42,7 +42,10 @@ import {
 } from '../common/services/file-storage.service';
 import type { FileStorageService } from '../common/services/file-storage.service';
 import { PrismaService } from '../prisma/prisma.service';
-import { escapeLikeWildcards } from '../common/utils/escape-like';
+import {
+  accentInsensitiveMatchSql,
+  searchTokens,
+} from '../common/search/accent-insensitive';
 import { CoordinationService } from '../coordination/coordination.service';
 import { MemberTerritoryScopeService } from '../common/authorization/member-territory-scope.service';
 import {
@@ -72,6 +75,7 @@ import { REVOKED_DEVICE_HISTORY_MS } from '../guardianships/guardianships.consta
 import { GlobalRole, ClubRole } from '../common/authorization/roles';
 import { roleHolderAssignmentWhere } from '../rbac/role-holder-assignment';
 import { activePastorDistrictIds } from '../investiture-requests/investiture-pastor-eligibility';
+import { businessToday } from '../common/clock/business-today';
 
 // ── Bulk upload types ────────────────────────────────────────────────────────
 export type BulkUserRowResult = {
@@ -413,6 +417,7 @@ const adminUserDetailSelect = Prisma.validator<Prisma.usersSelect>()({
     orderBy: { allergy_id: 'asc' },
     select: {
       allergy_id: true,
+      other_text: true,
       allergies: {
         select: {
           name: true,
@@ -437,6 +442,7 @@ const adminUserDetailSelect = Prisma.validator<Prisma.usersSelect>()({
     orderBy: { medicine_id: 'asc' },
     select: {
       medicine_id: true,
+      other_text: true,
       medicines: {
         select: {
           name: true,
@@ -1485,10 +1491,11 @@ export class AdminUsersService {
   }
 
   private async resolveActiveEcclesiasticalYearId(): Promise<number | null> {
+    const today = businessToday();
     const currentYear = await this.prisma.ecclesiastical_years.findFirst({
       where: {
-        start_date: { lte: new Date() },
-        end_date: { gte: new Date() },
+        start_date: { lte: today },
+        end_date: { gte: today },
       },
       select: {
         year_id: true,
@@ -1820,7 +1827,7 @@ export class AdminUsersService {
         )
         .map((item) => ({
           allergy_id: item.allergy_id,
-          name: item.allergies?.name ?? null,
+          name: item.other_text ?? item.allergies?.name ?? null,
         })),
       diseases: (user.users_diseases ?? []).map((item) => ({
         disease_id: item.disease_id,
@@ -1828,7 +1835,7 @@ export class AdminUsersService {
       })),
       medicines: (user.users_medicines ?? []).map((item) => ({
         medicine_id: item.medicine_id,
-        name: item.medicines?.name ?? null,
+        name: item.other_text ?? item.medicines?.name ?? null,
       })),
     };
   }
@@ -1999,17 +2006,17 @@ export class AdminUsersService {
       filters.push({ active: query.active });
     }
 
-    const rawSearch = query.search?.trim();
-    if (rawSearch) {
-      const search = escapeLikeWildcards(rawSearch);
-      filters.push({
-        OR: [
-          { email: { contains: search, mode: 'insensitive' } },
-          { name: { contains: search, mode: 'insensitive' } },
-          { paternal_last_name: { contains: search, mode: 'insensitive' } },
-          { maternal_last_name: { contains: search, mode: 'insensitive' } },
-        ],
-      });
+    // Every word must match some name column or the email, ignoring accents.
+    // Prisma cannot fold accents, so the matching users are found in SQL first.
+    const tokens = searchTokens(query.search);
+    if (tokens.length > 0) {
+      const matches = await this.prisma.$queryRaw<{ user_id: string }[]>(
+        Prisma.sql`SELECT u.user_id FROM users u WHERE ${accentInsensitiveMatchSql(
+          ['u.name', 'u.paternal_last_name', 'u.maternal_last_name', 'u.email'],
+          tokens,
+        )}`,
+      );
+      filters.push({ user_id: { in: matches.map((match) => match.user_id) } });
     }
 
     const role = query.role?.trim();

@@ -438,6 +438,7 @@ export class NotificationsService {
   /**
    * Send notification to all users with a specific club role in a given section.
    * @param source - Identifier of the system event that triggered this (e.g. 'validation:honor_submitted')
+   * @param excludeUserId - Who caused the event: not notified of their own action
    */
   async sendToSectionRole(
     clubSectionId: number,
@@ -446,6 +447,7 @@ export class NotificationsService {
     body: string,
     data?: Record<string, string>,
     source?: string,
+    excludeUserId?: string,
   ): Promise<void> {
     try {
       if (this.isQueueReady() && this.isFcmConfigured()) {
@@ -456,6 +458,7 @@ export class NotificationsService {
           body,
           data,
           source,
+          excludeUserId,
         };
         await this.queue!.add(
           'send-to-section-role',
@@ -473,6 +476,7 @@ export class NotificationsService {
         body,
         data,
         source,
+        excludeUserId,
       );
     } catch (error: unknown) {
       this.logger.warn(
@@ -1080,6 +1084,7 @@ export class NotificationsService {
     body: string,
     data?: Record<string, string>,
     source?: string,
+    excludeUserId?: string,
   ): Promise<void> {
     // Step 1: Resolve target users by role — genuine empty set is a hard stop.
     const assignments = await this.prisma.club_role_assignments.findMany({
@@ -1088,6 +1093,7 @@ export class NotificationsService {
         active: true,
         status: 'active',
         roles: { role_name: { in: roleNames } },
+        ...(excludeUserId ? { user_id: { not: excludeUserId } } : {}),
       },
       select: { user_id: true },
     });

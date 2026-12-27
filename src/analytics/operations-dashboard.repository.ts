@@ -136,20 +136,21 @@ export class OperationsDashboardRepository {
         return this.prisma.$queryRaw<DashboardChildNode[]>(Prisma.sql`
           SELECT d.division_id AS id, d.name
           FROM divisions d
+          WHERE d.active = true
           ORDER BY d.name ASC, d.division_id ASC
         `);
       case 'division':
         return this.prisma.$queryRaw<DashboardChildNode[]>(Prisma.sql`
           SELECT u.union_id AS id, u.name
           FROM unions u
-          WHERE u.division_id = ${scope.id}
+          WHERE u.division_id = ${scope.id} AND u.active = true
           ORDER BY u.name ASC, u.union_id ASC
         `);
       case 'union':
         return this.prisma.$queryRaw<DashboardChildNode[]>(Prisma.sql`
           SELECT lf.local_field_id AS id, lf.name
           FROM local_fields lf
-          WHERE lf.union_id = ${scope.id}
+          WHERE lf.union_id = ${scope.id} AND lf.active = true
           ORDER BY lf.name ASC, lf.local_field_id ASC
         `);
       case 'local_field':

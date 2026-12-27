@@ -7,6 +7,7 @@ import {
   ParseIntPipe,
   Patch,
   Post,
+  Query,
   Request,
   UseGuards,
 } from '@nestjs/common';
@@ -30,6 +31,7 @@ import { AdminCamporeeEventTypesService } from './admin-camporee-event-types.ser
 import { CreateCamporeeEventTypeDto, UpdateCamporeeEventTypeDto } from './dto';
 import { GlobalRole } from '../common/authorization/roles';
 import { canChangeCatalogStatus } from './catalog-status.policy';
+import { filterBySearch } from '../common/search/accent-insensitive';
 
 @ApiTags('admin-camporee-event-types')
 @ApiBearerAuth()
@@ -43,8 +45,12 @@ export class AdminCamporeeEventTypesController {
   @Get('camporee-event-types')
   @RequirePermissions('camporee_event_types:read')
   @ApiOperation({ summary: 'List camporee event types' })
-  async list() {
-    const data = await this.service.listCamporeeEventTypes();
+  async list(@Query('search') search?: string) {
+    const data = filterBySearch(
+      await this.service.listCamporeeEventTypes(),
+      search,
+      (item) => [item.name],
+    );
     return { status: 'success', data };
   }
 
