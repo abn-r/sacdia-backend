@@ -43,6 +43,7 @@ import {
 } from './dto';
 import { GlobalRole } from '../common/authorization/roles';
 import { ADMIN_SCOPE_ROLES } from '../common/authorization/role-sets';
+import { businessToday } from '../common/clock/business-today';
 
 const COORDINATOR_ROLE_NAMES = [
   GlobalRole.COORDINATOR,
@@ -889,7 +890,8 @@ export class CoordinationService {
     }
 
     const fields = await this.prisma.local_fields.findMany({
-      where: localFieldsWhereForActor(territory),
+      // Deactivated fields are not territory anyone has to cover.
+      where: { ...localFieldsWhereForActor(territory), active: true },
       orderBy: [{ name: 'asc' }],
       select: this.coverageFieldSelect(),
     });
@@ -2236,7 +2238,7 @@ export class CoordinationService {
   }
 
   private today(): Date {
-    return startOfUtcDay();
+    return businessToday();
   }
 
   /** Safety net for races: maps the violated unique index to a client reason. */

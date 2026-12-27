@@ -868,11 +868,20 @@ export class AnnualFoldersService {
       searchWhere,
     ]);
 
-    const [folders, total] = await Promise.all([
+    // The app asks for `needs_review` and lists it as "oldest first".
+    const longestWaitingFirst =
+      situation === null && options.status === 'needs_review';
+    const waitingPageIds = longestWaitingFirst
+      ? await this.longestWaitingFolderIds(where, skip, limit)
+      : null;
+
+    const [foundFolders, total] = await Promise.all([
       this.prisma.annual_folders.findMany({
-        where,
-        skip,
-        take: limit,
+        where: waitingPageIds
+          ? { annual_folder_id: { in: waitingPageIds } }
+          : where,
+        skip: waitingPageIds ? undefined : skip,
+        take: waitingPageIds ? undefined : limit,
         orderBy: [{ modified_at: 'desc' }, { created_at: 'desc' }],
         include: {
           _count: { select: { evidences: true } },
@@ -913,6 +922,14 @@ export class AnnualFoldersService {
       this.prisma.annual_folders.count({ where }),
     ]);
 
+    const folders = waitingPageIds
+      ? [...foundFolders].sort(
+          (a, b) =>
+            waitingPageIds.indexOf(a.annual_folder_id) -
+            waitingPageIds.indexOf(b.annual_folder_id),
+        )
+      : foundFolders;
+
     // Five counts in the same call (one per tab), never the folders.
     const countsList = await Promise.all(
       FOLDER_SITUATIONS.map((key) =>
@@ -935,6 +952,41 @@ export class AnnualFoldersService {
       limit,
       counts,
     };
+  }
+
+  /**
+   * One page of ids, longest waiting first. A folder waits since its latest
+   * section submission, the date the row shows; without submissions, since it
+   * was created. Prisma cannot order by that maximum, so ids and dates are
+   * sorted here: the read is bounded by the size of the queue.
+   */
+  private async longestWaitingFolderIds(
+    where: Prisma.annual_foldersWhereInput,
+    skip: number,
+    take: number,
+  ): Promise<string[]> {
+    const rows = await this.prisma.annual_folders.findMany({
+      where,
+      select: {
+        annual_folder_id: true,
+        created_at: true,
+        section_submissions: {
+          select: { submitted_at: true },
+          orderBy: { submitted_at: 'desc' },
+          take: 1,
+        },
+      },
+    });
+    return rows
+      .map((row) => ({
+        id: row.annual_folder_id,
+        since: (
+          row.section_submissions[0]?.submitted_at ?? row.created_at
+        ).getTime(),
+      }))
+      .sort((a, b) => a.since - b.since || a.id.localeCompare(b.id))
+      .slice(skip, skip + take)
+      .map((row) => row.id);
   }
 
   /**

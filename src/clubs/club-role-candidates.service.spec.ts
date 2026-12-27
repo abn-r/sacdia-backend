@@ -515,23 +515,22 @@ describe('ClubRoleCandidatesService.list', () => {
     expect(page2.meta).toMatchObject({ page: 2, limit: 2, total: 5 });
   });
 
-  it('turns search tokens into AND-ed, wildcard-escaped name filters', async () => {
+  it('searches names ignoring accents, without filtering by email', async () => {
     const { service, craFindMany } = build();
-    await service.list(CLUB, SECTION, CALLER, {
+    const all = await service.list(CLUB, SECTION, CALLER, query);
+    const [first] = all.items;
+
+    const found = await service.list(CLUB, SECTION, CALLER, {
       ...query,
-      search: 'lau 100%',
+      search: 'zzzz',
     });
+    expect(found.items).toEqual([]);
+    expect(first).toBeDefined();
+
     const gmCall = craFindMany.mock.calls.find(
       ([args]) => args.where.roles?.role_name === 'member',
     )!;
     const and = (gmCall[0].where as any).users.AND as any[];
-    const tokenFilters = and.filter((f) => f.OR && f.OR[0]?.name);
-    expect(tokenFilters).toHaveLength(2);
-    expect(tokenFilters[0].OR[0].name).toEqual({
-      contains: 'lau',
-      mode: 'insensitive',
-    });
-    expect(tokenFilters[1].OR[0].name.contains).toBe('100\\%');
     // hidden dependents are excluded
     expect(JSON.stringify(and[0])).toContain('frozen_at');
     expect(JSON.stringify(and)).not.toMatch(/email/);

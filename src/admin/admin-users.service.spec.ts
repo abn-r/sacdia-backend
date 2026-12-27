@@ -33,6 +33,7 @@ describe('AdminUsersService', () => {
   let service: AdminUsersService;
 
   const mockPrismaService = {
+    $queryRaw: jest.fn(),
     users: {
       findUnique: jest.fn(),
       findMany: jest.fn(),
@@ -689,7 +690,7 @@ describe('AdminUsersService', () => {
       ]);
     });
 
-    it('should escape LIKE wildcards in the search term', async () => {
+    it('matches every search word across name columns ignoring accents', async () => {
       mockAuthorizationContextService.resolveUserAuthorization.mockResolvedValue(
         buildResolvedAuthorization({
           roles: ['super-admin'],
@@ -697,31 +698,19 @@ describe('AdminUsersService', () => {
       );
       mockPrismaService.users.findMany.mockResolvedValue([]);
       mockPrismaService.users.count.mockResolvedValue(0);
+      mockPrismaService.$queryRaw.mockResolvedValue([{ user_id: 'u-1' }]);
 
       await service.listUsers(
         'actor-super',
-        buildListQuery({ search: ' a%b_c ' }),
+        buildListQuery({ search: ' Daniel Florés ' }),
       );
 
+      const [sql] = mockPrismaService.$queryRaw.mock.calls[0];
+      expect(sql.values).toEqual(
+        expect.arrayContaining(['%Daniel%', '%Flores%']),
+      );
       const { where } = mockPrismaService.users.findMany.mock.calls[0][0];
-      expect(where).toEqual({
-        OR: [
-          { email: { contains: 'a\\%b\\_c', mode: 'insensitive' } },
-          { name: { contains: 'a\\%b\\_c', mode: 'insensitive' } },
-          {
-            paternal_last_name: {
-              contains: 'a\\%b\\_c',
-              mode: 'insensitive',
-            },
-          },
-          {
-            maternal_last_name: {
-              contains: 'a\\%b\\_c',
-              mode: 'insensitive',
-            },
-          },
-        ],
-      });
+      expect(where).toEqual({ user_id: { in: ['u-1'] } });
     });
 
     it('should sort the full result set by name and surnames before pagination', async () => {

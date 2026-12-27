@@ -467,7 +467,7 @@ export class YearEndClosureService {
             entity_id: String(year.year_id),
             action: 'YEAR_END_CLOSED',
             actor_kind: 'system',
-            summary: `Ecclesiastical year ${year.year_id} closed by the system`,
+            summary: `El sistema cerró el año eclesiástico ${year.year_id}`,
             changes: {
               counts: committed.counts,
               next_year_id: committed.nextYearId,
@@ -526,7 +526,9 @@ export class YearEndClosureService {
           this.notifications.sendToGlobalRole(
             [...LOCAL_FIELD_ROLES],
             this.t('insurance_proofs_cancelled_title'),
-            this.t('insurance_proofs_cancelled_body', { count, year: label }),
+            this.tCount('insurance_proofs_cancelled_body', count, {
+              year: label,
+            }),
             { type: 'year_end_insurance_proofs', yearId: String(year.year_id) },
             Number(localFieldId),
             'admin:year_end_insurance_proofs_cancelled',
@@ -744,7 +746,7 @@ export class YearEndClosureService {
           ] as const
         )
           .filter(([, count]) => count > 0)
-          .map(([key, count]) => this.t(key, { count }));
+          .map(([key, count]) => this.tCount(key, count));
         if (lines.length === 0) continue;
         if (
           !(await this.claimNotice(year.year_id, `${window}:lf${localFieldId}`))
@@ -753,7 +755,10 @@ export class YearEndClosureService {
         }
         await this.notifications.sendToGlobalRole(
           [...LOCAL_FIELD_ROLES],
-          this.t('advance_title', { days: daysLeft, year: label }),
+          this.t(daysLeft === 1 ? 'advance_title_one' : 'advance_title', {
+            days: daysLeft,
+            year: label,
+          }),
           this.t('advance_body', {
             year: label,
             date,
@@ -1031,7 +1036,7 @@ export class YearEndClosureService {
           entity_id: String(yearId),
           action: 'YEAR_END_NOTICE_SENT',
           actor_kind: 'system',
-          summary: `Year-end notice ${key}`,
+          summary: `Aviso de cierre de año enviado (${key})`,
           event_key: `year_end:${yearId}:notice:${key}`,
         },
       });
@@ -1047,6 +1052,15 @@ export class YearEndClosureService {
       lang: NOTICE_LANG,
       args,
     });
+  }
+
+  /** Singular text for exactly one («1 carpeta», never «1 carpetas»). */
+  private tCount(
+    key: string,
+    count: number,
+    args: Record<string, unknown> = {},
+  ): string {
+    return this.t(count === 1 ? `${key}_one` : key, { ...args, count });
   }
 
   private pause(): Promise<void> {

@@ -461,7 +461,7 @@ export class MonthlyReportsService {
       entity_id: reportId,
       action: MONTHLY_REPORT_MANUAL_DATA_CAPTURED,
       actor_user_id: userId,
-      summary: 'Monthly report data captured',
+      summary: 'Se capturaron los datos del informe mensual',
     });
 
     return saved;
@@ -989,7 +989,7 @@ export class MonthlyReportsService {
       entity_id: draft.monthly_report_id,
       action: MONTHLY_REPORT_DELIVERED_LATE,
       actor_user_id: userId,
-      summary: `Monthly report ${year}-${String(month).padStart(2, '0')} delivered late`,
+      summary: `Informe mensual ${year}-${String(month).padStart(2, '0')} entregado fuera de plazo`,
     });
 
     return (await this.getSectionMonth(sectionId, year, month, now)).row;

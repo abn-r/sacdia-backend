@@ -136,11 +136,16 @@ export class ReceiptsService {
     folioOrId: string,
     file: Express.Multer.File,
     dto: UploadComprobanteDto,
-    actor: { id: string },
+    actor: { id: string; payableSectionId?: number | null },
   ): Promise<ComprobanteDto> {
-    // Load order. The club only finds its own orders by folio (folios are
-    // unique per local field, not globally).
-    const scope: OrderLookupScope = { kind: 'own', userId: actor.id };
+    const payableSectionId = actor.payableSectionId ?? null;
+    // Load order. The club only finds by folio the orders it may pay (folios
+    // are unique per local field, not globally).
+    const scope: OrderLookupScope = {
+      kind: 'own',
+      userId: actor.id,
+      clubSectionId: payableSectionId,
+    };
     const orderId = await resolveOrderId(this.prisma, scope, folioOrId);
     const order = await this.prisma.materialOrder.findUnique({
       where: { id: orderId },
@@ -150,6 +155,7 @@ export class ReceiptsService {
         folio_referencia: true,
         estado: true,
         created_by: true,
+        club_section_id: true,
       },
     });
 
@@ -160,11 +166,15 @@ export class ReceiptsService {
       });
     }
 
-    // REQ-CMP-001: director may only upload to own orders
-    if (order.created_by !== actor.id) {
+    // REQ-CMP-001: who made the order pays it, or the treasury of its section
+    if (
+      order.created_by !== actor.id &&
+      (payableSectionId === null || order.club_section_id !== payableSectionId)
+    ) {
       throw new ForbiddenException({
         code: 'order_access_denied',
-        message: 'You may only upload comprobantes for your own orders',
+        message:
+          'Only who made the order or the treasury of its section may upload receipts',
       });
     }
 
@@ -261,7 +271,8 @@ export class ReceiptsService {
     folioOrId: string,
     actor: MaterialsActor,
   ): Promise<ListComprobantesDto> {
-    // Load order (visibility check): club → own orders; panel → reach.
+    // Load order (visibility check): club → own orders and their section's;
+    // panel → reach.
     const orderId = await resolveOrderId(
       this.prisma,
       lookupScopeFor(actor),
@@ -269,7 +280,12 @@ export class ReceiptsService {
     );
     const order = await this.prisma.materialOrder.findUnique({
       where: { id: orderId },
-      select: { id: true, created_by: true, local_field_id: true },
+      select: {
+        id: true,
+        created_by: true,
+        local_field_id: true,
+        club_section_id: true,
+      },
     });
 
     if (!order) {

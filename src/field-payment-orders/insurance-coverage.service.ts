@@ -46,6 +46,7 @@ export interface SectionPerson {
   picture: string | null;
   is_staff: boolean;
   role_name: string;
+  gender: string | null;
   class_name: string | null;
 }
 
@@ -74,6 +75,8 @@ export interface OverviewPerson {
   name: string;
   picture: string | null;
   role_label: string;
+  /** Lets clients use the gendered role name (Consejera / Consejero). */
+  gender: string | null;
   is_staff: boolean;
   status: PersonInsuranceStatus;
   coverage: OverviewCoverage | null;
@@ -246,7 +249,9 @@ export class InsuranceCoverageService {
         user_id: true,
         club_section_id: true,
         roles: { select: { role_name: true } },
-        users: { select: { ...USER_NAME_SELECT, user_image: true } },
+        users: {
+          select: { ...USER_NAME_SELECT, user_image: true, gender: true },
+        },
       },
     });
   }
@@ -739,6 +744,7 @@ export class InsuranceCoverageService {
         picture: row.users?.user_image ?? null,
         is_staff: isStaff,
         role_name: row.roles.role_name,
+        gender: row.users?.gender ?? null,
         class_name: null,
       });
     }
@@ -948,6 +954,7 @@ export class InsuranceCoverageService {
           role_label: person.is_staff
             ? person.role_name
             : (person.class_name ?? 'Miembro'),
+          gender: person.gender,
           is_staff: person.is_staff,
           status,
           coverage: coverageView,

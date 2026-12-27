@@ -1,3 +1,4 @@
+import { CamporeeDivisionReadOnlyGuard } from '../common/guards/camporee-division-read-only.guard';
 import {
   Body,
   Controller,
@@ -42,7 +43,7 @@ import {
 
 @ApiTags('camporee order products')
 @ApiBearerAuth()
-@UseGuards(JwtAuthGuard, PermissionsGuard)
+@UseGuards(JwtAuthGuard, PermissionsGuard, CamporeeDivisionReadOnlyGuard)
 @AuthorizationResource({ type: 'global' })
 @Controller()
 export class CatalogController {

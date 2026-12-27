@@ -1,6 +1,7 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import {
   AppBadRequestException,
+  AppConflictException,
   AppForbiddenException,
   AppNotFoundException,
   AppUnauthorizedException,
@@ -30,6 +31,7 @@ import { QR_MEMBER_AUDIENCE } from '../common/constants/jwt-audiences';
 import type { QrMemberTokenDto } from './dto/qr-token.dto';
 import type { ScanResponseDto } from './dto/scan-qr.dto';
 import { GlobalRole } from '../common/authorization/roles';
+import { isBeforeActivityDay } from '../activities/activity-attendance-day';
 
 const QR_MEMBER_VERSION = 1;
 const QR_MEMBER_TTL_SECONDS = 24 * 60 * 60;
@@ -481,6 +483,7 @@ export class QrService {
         activity_id: true,
         platform: true,
         attendees: true,
+        activity_date: true,
         activity_type_id: true,
         is_joint: true,
         club_section_id: true,
@@ -489,6 +492,7 @@ export class QrService {
           select: {
             club_section_id: true,
             main_club_id: true,
+            clubs: { select: { local_fields: { select: { timezone: true } } } },
           },
         },
         activity_instances: {
@@ -523,6 +527,16 @@ export class QrService {
         already_present: true,
         activity_id: activityId,
       };
+    }
+
+    if (
+      isBeforeActivityDay(
+        activity.activity_date,
+        activity.club_sections?.clubs?.local_fields?.timezone,
+        new Date(),
+      )
+    ) {
+      throw new AppConflictException(ErrorCode.ACTIVITY_ATTENDANCE_NOT_OPEN);
     }
 
     const next = [...current, memberUserId];

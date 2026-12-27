@@ -682,4 +682,36 @@ describe('AnnualFoldersService — getEvaluationQueue', () => {
       });
     });
   });
+
+  it('lists needs_review with the longest waiting folder first', async () => {
+    actAs(GlobalRole.SUPER_ADMIN);
+    const folder = (id: string, submitted: string) => ({
+      ...mockFolder,
+      annual_folder_id: id,
+      section_submissions: [
+        { section_id: 'section-a', submitted_at: new Date(submitted) },
+      ],
+    });
+    const recent = folder('recent', '2026-12-26T10:00:00Z');
+    const old = folder('old', '2026-10-28T10:00:00Z');
+    const middle = folder('middle', '2026-11-06T10:00:00Z');
+    mockPrismaService.annual_folders.findMany
+      .mockResolvedValueOnce([recent, old, middle])
+      .mockResolvedValueOnce([middle, old]);
+    mockPrismaService.annual_folders.count.mockResolvedValue(3);
+
+    const result = await service.getEvaluationQueue('reviewer-1', {
+      status: 'needs_review',
+      limit: 2,
+    });
+
+    expect(
+      mockPrismaService.annual_folders.findMany.mock.calls[1][0].where,
+    ).toEqual({ annual_folder_id: { in: ['old', 'middle'] } });
+    expect(result.data.map((item) => item.annual_folder_id)).toEqual([
+      'old',
+      'middle',
+    ]);
+    expect(result.total).toBe(3);
+  });
 });

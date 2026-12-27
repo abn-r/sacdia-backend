@@ -694,6 +694,22 @@ describe('AdminGeographyService', () => {
       );
     });
 
+    it('rejects moving a church with active clubs to another district', async () => {
+      prismaMock.churches.findUnique.mockResolvedValue(baseChurch);
+      prismaMock.clubs.count.mockResolvedValue(2);
+      prismaMock.districts.findUnique.mockResolvedValue({
+        districlub_type_id: 9,
+        active: true,
+      });
+
+      await expect(
+        service.updateChurch(1, { district_id: 9 }, ACTOR_ID),
+      ).rejects.toMatchObject({
+        code: ErrorCode.ADMIN_CHURCH_MOVE_HAS_ACTIVE_CLUBS,
+      });
+      expect(prismaMock.churches.update).not.toHaveBeenCalled();
+    });
+
     it('TC16 - validateTranslations throws for "es" locale → error propagates, update not called', async () => {
       prismaMock.churches.findUnique.mockResolvedValue(baseChurch);
       translationMock.validateTranslations.mockImplementation(() => {

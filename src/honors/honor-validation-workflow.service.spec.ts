@@ -197,13 +197,14 @@ describe('HonorValidationWorkflowService', () => {
       99,
       ['coordinator', 'director'],
       'Especialidad lista para revisar',
-      'Un miembro completó una especialidad y espera revisión',
+      'Un miembro completó la especialidad «Arte cristiano» y espera revisión',
       {
         type: 'validation',
         entity_type: 'honor',
         entity_id: '10',
       },
       'validation:honor_submitted',
+      'user-1',
     );
   });
 
@@ -274,6 +275,7 @@ describe('HonorValidationWorkflowService', () => {
       expect.anything(),
       expect.anything(),
       'validation:honor_submitted',
+      'user-1',
     );
   });
 
@@ -562,7 +564,7 @@ describe('HonorValidationWorkflowService', () => {
     expect(notifications.notifySafe).toHaveBeenCalledWith(
       'user-1',
       '¡Tu especialidad fue aprobada!',
-      'Tu especialidad ya quedó validada. ¡Buen trabajo!',
+      'La especialidad «Arte cristiano» ya quedó validada. ¡Buen trabajo!',
       {
         type: 'validation',
         entity_type: 'honor',
@@ -600,7 +602,7 @@ describe('HonorValidationWorkflowService', () => {
     expect(notifications.notifySafe).toHaveBeenCalledWith(
       'user-1',
       'Tu especialidad necesita ajustes',
-      'Tu especialidad necesita ajustes: Falta evidencia',
+      'La especialidad «Arte cristiano» necesita ajustes: Falta evidencia',
       {
         type: 'validation',
         entity_type: 'honor',

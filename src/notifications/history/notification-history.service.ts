@@ -40,9 +40,12 @@ import {
 /** Calendar day of a notification (same zone as reports and scoring weeks). */
 export const NOTIFICATION_DAY_TIME_ZONE = 'America/Mexico_City';
 const DAY = Prisma.sql`((l.created_at AT TIME ZONE 'America/Mexico_City')::date)`;
-/** Literal so the partial indexes `WHERE source LIKE 'admin:%'` match. */
-const MANUAL = Prisma.sql`l.source LIKE 'admin:%'`;
-const AUTO = Prisma.sql`(l.source IS NULL OR l.source NOT LIKE 'admin:%')`;
+/**
+ * Same rule as `isManualSource`. The first literal is kept as is so the partial
+ * indexes `WHERE source LIKE 'admin:%'` match.
+ */
+const MANUAL = Prisma.sql`(l.source LIKE 'admin:%' AND NOT starts_with(l.source, 'admin:year_'))`;
+const AUTO = Prisma.sql`(l.source IS NULL OR l.source NOT LIKE 'admin:%' OR starts_with(l.source, 'admin:year_'))`;
 
 export const DEST_KINDS = [
   'user',

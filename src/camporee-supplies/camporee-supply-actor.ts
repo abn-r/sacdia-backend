@@ -36,6 +36,12 @@ const ORGANIZER_ROLES = new Set([
   GlobalRole.SUPER_ADMIN,
 ]);
 
+/** Division supervises: it reads plans and reports, never writes them. */
+const READ_ONLY_ROLES = new Set([
+  GlobalRole.DIRECTOR_DIA,
+  GlobalRole.ASSISTANT_DIA,
+]);
+
 export type CamporeeKind = 'local' | 'union';
 
 export type SupplyCamporeeTarget = {
@@ -98,6 +104,14 @@ export function isLfCaja(actor: CamporeeSupplyActor): boolean {
 
 export function isSupplyOrganizer(actor: CamporeeSupplyActor): boolean {
   return hasAnyRole(actor, ORGANIZER_ROLES);
+}
+
+export function canReadSupplies(actor: CamporeeSupplyActor): boolean {
+  return (
+    isSupplyOrganizer(actor) ||
+    isLfCaja(actor) ||
+    hasAnyRole(actor, READ_ONLY_ROLES)
+  );
 }
 
 export function canOperateLocalFieldCaja(

@@ -51,10 +51,6 @@ export const TENANT_BODY_ALLOWLIST: Readonly<Record<string, string>> = {
     PENDING_BODY_REVIEW,
   'camporee-orders/camporee-orders.controller.ts GET /camporee-orders':
     PENDING_BODY_REVIEW,
-  'camporee-supplies/plans.controller.ts PATCH /camporees/:camporeeId/supply-plan/lines':
-    PENDING_BODY_REVIEW,
-  'camporee-supplies/plans.controller.ts PATCH /union-camporees/:camporeeId/supply-plan/lines':
-    PENDING_BODY_REVIEW,
   'camporee-venues/camporee-venues.controller.ts GET /camporee-venues':
     PENDING_BODY_REVIEW,
   'camporees/camporees.controller.ts GET /camporees/union': PENDING_BODY_REVIEW,

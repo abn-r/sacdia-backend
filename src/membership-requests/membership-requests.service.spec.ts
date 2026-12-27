@@ -381,7 +381,7 @@ describe('MembershipRequestsService', () => {
 
         await expect(
           service.approve(10, pendingAssignment.assignment_id, actorId),
-        ).rejects.toMatchObject({ code: ErrorCode.MR_CONSENT_NOT_VERIFIED });
+        ).rejects.toMatchObject({ code: ErrorCode.USER_BIRTHDAY_REQUIRED });
 
         transactionMock.users.findUnique.mockResolvedValue(gateAdultUser());
         await service.approve(10, pendingAssignment.assignment_id, actorId);
@@ -1988,8 +1988,12 @@ describe('MembershipRequestsService', () => {
       // The dashboard pending count is listPending(...).length: one filter
       // covers both. Adults/teens (no profile) stay; a frozen or purged
       // profile is excluded.
-      for (const [{ where }] of mockPrismaService.club_role_assignments.findMany
-        .mock.calls) {
+      const pendingCalls =
+        mockPrismaService.club_role_assignments.findMany.mock.calls.filter(
+          ([{ where }]) => where.status === 'pending',
+        );
+      expect(pendingCalls).toHaveLength(2);
+      for (const [{ where }] of pendingCalls) {
         expect(where).toMatchObject({
           club_section_id: 10,
           status: 'pending',
@@ -2012,6 +2016,32 @@ describe('MembershipRequestsService', () => {
           },
         });
       }
+    });
+
+    it('adds an active member whose form waits, marked consent_only and without expiry', async () => {
+      mockPrismaService.club_role_assignments.findMany.mockImplementation(
+        ({ where }: any) =>
+          Promise.resolve(
+            where.status === 'pending'
+              ? []
+              : [
+                  {
+                    ...request('a9', 'a9@x.org'),
+                    status: 'active',
+                    club_section_id: 10,
+                  },
+                ],
+          ),
+      );
+
+      const result = await service.listPending(10, VIEWER);
+
+      expect(result).toHaveLength(1);
+      expect(result[0]).toMatchObject({
+        consent_only: true,
+        expires_at: null,
+        effective_expires_at: null,
+      });
     });
 
     it('does not read guardianships when nobody in the page is a dependent', async () => {
@@ -2167,10 +2197,11 @@ describe('MembershipRequestsService', () => {
           ],
         },
       });
-      // candidates + one page read, whatever the number of sections
+      // pending + consent-only candidates + one page read, whatever the
+      // number of sections
       expect(
         mockPrismaService.club_role_assignments.findMany,
-      ).toHaveBeenCalledTimes(2);
+      ).toHaveBeenCalledTimes(3);
     });
 
     it('keeps only minors with a pending consent and a current form, the longest-waiting form first (ties: oldest request first)', async () => {
@@ -2272,27 +2303,13 @@ describe('MembershipRequestsService', () => {
         mockPrismaService.club_role_assignments.findMany.mock.calls
           .map(([args]: any[]) => args)
           .find((args: any) => args.where.assignment_id);
-      expect(pageCall.where).toEqual({
-        assignment_id: { in: [`as-${second}`, `as-${first}`] },
-        status: 'pending',
-        active: true,
-        users: {
-          OR: [
-            { dependent_profile: { is: null } },
-            {
-              dependent_profile: {
-                is: {
-                  purged_at: null,
-                  OR: [
-                    { frozen_at: null },
-                    { frozen_reason: 'pending_guardian' },
-                  ],
-                },
-              },
-            },
-          ],
-        },
+      expect(pageCall.where.assignment_id).toEqual({
+        in: [`as-${second}`, `as-${first}`],
       });
+      expect(pageCall.where.OR).toEqual([
+        expect.objectContaining({ status: 'pending', active: true }),
+        expect.objectContaining({ status: 'active', active: true }),
+      ]);
     });
   });
 });

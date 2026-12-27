@@ -25,6 +25,7 @@ import {
 import { MemberTerritoryScopeService } from '../common/authorization/member-territory-scope.service';
 import { decodeMultipartFileName } from '../common/utils/multipart-file-name';
 import { GlobalRole } from '../common/authorization/roles';
+import { businessToday } from '../common/clock/business-today';
 
 type InsuranceMutationInput = {
   insurance_type?: string;
@@ -47,6 +48,7 @@ type MemberSnapshot = {
   paternal_last_name?: string | null;
   maternal_last_name?: string | null;
   user_image?: string | null;
+  gender?: string | null;
   enrollments?: EnrollmentSnapshot[];
 };
 
@@ -108,6 +110,7 @@ export class InsuranceService {
             paternal_last_name: true,
             maternal_last_name: true,
             user_image: true,
+            gender: true,
             enrollments: {
               where: {
                 active: true,
@@ -177,7 +180,7 @@ export class InsuranceService {
       where: {
         user_id: memberId,
         status: 'ACTIVE',
-        valid_until: { gte: new Date() },
+        valid_until: { gte: businessToday() },
       },
       orderBy: { valid_until: 'desc' },
       select: {
@@ -518,6 +521,7 @@ export class InsuranceService {
       paternal_last_name: member.paternal_last_name ?? null,
       maternal_last_name: member.maternal_last_name ?? null,
       user_image: userImage,
+      gender: member.gender ?? null,
       insurance: insurance ? await this.mapInsurance(insurance) : null,
     };
 

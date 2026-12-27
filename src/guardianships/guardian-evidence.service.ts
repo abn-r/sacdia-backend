@@ -24,6 +24,7 @@ import { actingForScopeDenied } from '../auth/acting-for/acting-for.errors';
 import { consentHasVerifyWork } from '../membership-requests/consent-four-eyes';
 import { DependentActionLimiter } from './dependent-action-limiter';
 import type { Db } from './guardianship-queries';
+import { GuardianNotificationsService } from './guardian-notifications.service';
 import { CONSENT_EVIDENCE_MIME_TYPES } from './consent-evidence-file.pipe';
 import {
   ACTIVE_USER_GUARDIAN,
@@ -134,6 +135,7 @@ export class GuardianEvidenceService {
     private readonly storage: FileStorageService,
     private readonly auditLogs: AuditLogsService,
     private readonly limiter: DependentActionLimiter,
+    private readonly guardianNotifications: GuardianNotificationsService,
   ) {}
 
   // ---------------------------------------------------------------------------
@@ -154,7 +156,10 @@ export class GuardianEvidenceService {
       CONSENT_EVIDENCE_UPLOADS_PER_HOUR,
       3_600_000,
     );
-    return this.store(target, guardianId, file, 'guardian');
+    const uploaded = await this.store(target, guardianId, file, 'guardian');
+    // Only notifies when the child is already an active member.
+    void this.guardianNotifications.onConsentFormAwaitingReview(dependentId);
+    return uploaded;
   }
 
   /**
@@ -403,6 +408,7 @@ export class GuardianEvidenceService {
     try {
       target = await this.resolveDirectorTarget(clubSectionId, assignmentId, [
         'pending',
+        'active',
       ]);
     } catch (error) {
       if (error instanceof AppNotFoundException) {

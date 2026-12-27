@@ -635,22 +635,45 @@ export class HonorValidationWorkflowService {
     });
   }
 
+  /** Names for the notices, so the reader knows which honor and whose. */
+  private async loadHonorNoticeNames(userHonorId: number) {
+    const record = await this.prisma.users_honors.findUnique({
+      where: { user_honor_id: userHonorId },
+      select: {
+        honors: { select: { name: true } },
+        users: { select: { name: true, paternal_last_name: true } },
+      },
+    });
+    return {
+      honorName: record?.honors?.name ?? null,
+      memberName:
+        [record?.users?.name, record?.users?.paternal_last_name]
+          .filter(Boolean)
+          .join(' ') || null,
+    };
+  }
+
   private async notifyHonorSubmitted(userHonorId: number, userId: string) {
     try {
       const memberSection = await this.resolveNotificationSection(userId);
 
       if (memberSection?.club_section_id) {
+        const { honorName, memberName } =
+          await this.loadHonorNoticeNames(userHonorId);
         void this.notifications.sendToSectionRole(
           memberSection.club_section_id,
           ['coordinator', 'director'],
           'Especialidad lista para revisar',
-          'Un miembro completó una especialidad y espera revisión',
+          `${memberName ?? 'Un miembro'} completó ${
+            honorName ? `la especialidad «${honorName}»` : 'una especialidad'
+          } y espera revisión`,
           {
             type: 'validation',
             entity_type: 'honor',
             entity_id: String(userHonorId),
           },
           'validation:honor_submitted',
+          userId,
         );
       }
     } catch (error: unknown) {
@@ -669,14 +692,18 @@ export class HonorValidationWorkflowService {
     reason?: string,
   ) {
     try {
+      const { honorName } = await this.loadHonorNoticeNames(userHonorId);
+      const subject = honorName
+        ? `La especialidad «${honorName}»`
+        : 'Tu especialidad';
       const title =
         action === 'approved'
           ? '¡Tu especialidad fue aprobada!'
           : 'Tu especialidad necesita ajustes';
       const body =
         action === 'approved'
-          ? 'Tu especialidad ya quedó validada. ¡Buen trabajo!'
-          : `Tu especialidad necesita ajustes${reason ? ': ' + reason : '.'}`;
+          ? `${subject} ya quedó validada. ¡Buen trabajo!`
+          : `${subject} necesita ajustes${reason ? ': ' + reason : '.'}`;
 
       void this.notifications.notifySafe(
         userId,

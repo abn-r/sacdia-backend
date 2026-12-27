@@ -100,12 +100,16 @@ function setup(options: { bucket?: string | undefined } = {}) {
     recordEventOrThrow: jest.fn().mockResolvedValue(undefined),
   };
   const limiter = { consume: jest.fn().mockResolvedValue(undefined) };
+  const notifications = {
+    onConsentFormAwaitingReview: jest.fn().mockResolvedValue(undefined),
+  };
   const service = new GuardianEvidenceService(
     prisma,
     config,
     storage,
     audit,
     limiter as any,
+    notifications as any,
   );
 
   /** guardian row found, then the dependent's primary consent row. */
@@ -146,6 +150,7 @@ function setup(options: { bucket?: string | undefined } = {}) {
     calls,
     asGuardian,
     asDirector,
+    notifications,
   };
 }
 
@@ -873,8 +878,8 @@ describe('GuardianEvidenceService', () => {
     });
 
     it.each([
-      ['an approved request', { status: 'active' }],
       ['a rejected request', { status: 'rejected' }],
+      ['an expired request', { status: 'expired' }],
     ])(
       'GET: %s is 404 MR_NOT_FOUND (not in the filtered list)',
       async (_l, over) => {
@@ -949,6 +954,27 @@ describe('GuardianEvidenceService', () => {
       );
 
       expect(codeOf(error)).toBe(ErrorCode.MR_NOT_FOUND);
+    });
+
+    it('GET: an active member with a pending consent and a current form is in the list', async () => {
+      const { service, prisma, asDirector } = setup();
+      asDirector({
+        assignment_id: ASSIGNMENT,
+        club_section_id: SECTION,
+        user_id: DEPENDENT,
+        status: 'active',
+        active: true,
+      });
+      prisma.guardianships.findFirst.mockResolvedValue(consentRow('pending'));
+      prisma.guardianship_consent_evidences.findFirst.mockResolvedValue(
+        currentEvidence(),
+      );
+
+      await expect(
+        service.getForDirector(DIRECTOR, SECTION, ASSIGNMENT, {
+          verifyOnly: true,
+        }),
+      ).resolves.toMatchObject({ url: 'https://signed/x' });
     });
 
     it('GET without the option keeps reading approved requests and the full director behavior', async () => {
@@ -1143,5 +1169,18 @@ describe('GuardianEvidenceService: shared counter and the acting entry point (ph
       ).rejects.toMatchObject({ code: ErrorCode.ACTING_FOR_SCOPE_DENIED });
       expect(ctx.storage.upload).not.toHaveBeenCalled();
     });
+  });
+});
+
+describe('GuardianEvidenceService: notice to the verifiers', () => {
+  it('a guardian upload asks the notifier to tell whoever verifies', async () => {
+    const { service, asGuardian, notifications } = setup();
+    asGuardian();
+
+    await service.uploadForGuardian(GUARDIAN, DEPENDENT, pdf());
+
+    expect(notifications.onConsentFormAwaitingReview).toHaveBeenCalledWith(
+      DEPENDENT,
+    );
   });
 });

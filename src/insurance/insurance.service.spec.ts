@@ -182,6 +182,7 @@ describe('InsuranceService', () => {
         paternal_last_name: 'García',
         maternal_last_name: 'López',
         user_image: 'user-profiles/member-1.jpg?signed=true',
+        gender: null,
         current_class: { name: 'Explorador' },
         insurance: {
           insurance_id: 11,

@@ -1344,6 +1344,31 @@ describe('NotificationsProcessor — dependent push routing', () => {
     );
   });
 
+  it('send-to-section-role: whoever caused the event is left out', async () => {
+    mockPrismaService.club_role_assignments.findMany.mockResolvedValue([]);
+
+    await processor.process({
+      id: 'job-role-self',
+      name: 'send-to-section-role',
+      data: {
+        clubSectionId: 5,
+        roleNames: ['director'],
+        title: 'T',
+        body: 'B',
+        source: 'validation:honor_submitted',
+        excludeUserId: 'submitter',
+      },
+    } as any);
+
+    expect(
+      mockPrismaService.club_role_assignments.findMany,
+    ).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ user_id: { not: 'submitter' } }),
+      }),
+    );
+  });
+
   it('broadcast-chunk: ONE router call for the whole chunk (batched guardian query)', async () => {
     const userIds = Array.from({ length: 50 }, (_, idx) => `u-${idx}`);
 

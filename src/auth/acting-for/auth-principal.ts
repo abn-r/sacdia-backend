@@ -169,7 +169,8 @@ export const TEEN_SCOPES = [
 /**
  * Phase 3b: an under-13 child's paired phone. Replaces the Phase 2
  * LINKED_DEVICE_SCOPES. `health:read` and `classes:write` are deliberately absent
- * (the device submits through the narrower `evidence:submit`). It adds the own
+ * (the device submits class sections and honors through the narrower
+ * `evidence:submit`). It adds the own
  * honors (`honors:write`; the instructor proposal is `member:write` and stays
  * out), the own achievements and the certificate import.
  */

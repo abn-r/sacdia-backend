@@ -28,7 +28,10 @@ import {
 } from '../../common/decorators';
 import { JwtAuthGuard, PermissionsGuard } from '../../common/guards';
 import { PrismaService } from '../../prisma/prisma.service';
-import { resolveMaterialsActor } from '../shared/materials-actor';
+import {
+  materialsPayableSectionOf,
+  resolveMaterialsActor,
+} from '../shared/materials-actor';
 import {
   MATERIALS_READ,
   MATERIALS_UPLOAD_RECEIPT,
@@ -99,7 +102,7 @@ export class ReceiptsController {
   })
   @ApiResponse({
     status: 403,
-    description: 'Order belongs to another director',
+    description: 'Not who made the order, nor the treasury of its section',
   })
   @ApiResponse({ status: 404, description: 'Order not found' })
   @ApiResponse({ status: 422, description: 'Order not in aprobada state' })
@@ -112,6 +115,9 @@ export class ReceiptsController {
   ): Promise<ComprobanteDto> {
     return this.receiptsService.upload(folio, file, dto, {
       id: req.user.sub,
+      payableSectionId: materialsPayableSectionOf(
+        req.authorizationProfile?.authorization ?? req.authorization,
+      ),
     });
   }
 

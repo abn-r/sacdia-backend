@@ -614,6 +614,22 @@ describe('FinanceReportsService', () => {
           const model = render.mock.calls[0][0];
           expect(model.sectionFiltered).toBe(true);
         });
+
+        it('names the section of a section-scoped caller that asked for none', async () => {
+          mockAggregation.resolveClubScope.mockResolvedValueOnce({
+            club: { club_id: 1, name: 'Club Orión' },
+            sections: [{ club_section_id: 10, name: 'Aventureros' }],
+            sectionIds: [10],
+            ownSectionOnly: true,
+          });
+
+          await service.buildExport(1, { year: 2026, format: 'pdf' }, 10);
+
+          expect(render.mock.calls[0][0]).toMatchObject({
+            sectionLabel: 'Aventureros',
+            sectionFiltered: true,
+          });
+        });
       });
 
       it('looks up the month closing and renders a closed month', async () => {

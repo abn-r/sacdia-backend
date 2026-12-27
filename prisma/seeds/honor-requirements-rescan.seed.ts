@@ -17,6 +17,7 @@ import { PrismaPg } from '@prisma/adapter-pg';
 import { Pool } from 'pg';
 import * as fs from 'fs';
 import * as path from 'path';
+import { applyHonorRequirementsPdfRebuild } from './honor-requirements-pdf-rebuild';
 
 // ─── Config ──────────────────────────────────────────────────────────────────
 
@@ -1182,6 +1183,7 @@ async function main() {
       console.log(`\n--- Apply Results ---`);
       console.log(`   Requirements updated: ${totalAppliedUpdates}`);
       console.log(`   Sub-items inserted:   ${totalAppliedInserts}`);
+      await applyHonorRequirementsPdfRebuild(pool);
       console.log(`\n[DONE] Re-scan complete.\n`);
     }
   } finally {

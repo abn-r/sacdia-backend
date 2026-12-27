@@ -247,65 +247,30 @@ describe('AdminReferenceService', () => {
   // =========================================================
 
   describe('listHonorCategories', () => {
-    it('should return paginated honor categories', async () => {
-      const items = [
-        {
-          honor_category_id: 1,
-          name: 'Naturaleza',
-          _count: { honors: 2 },
-        },
-      ];
-
-      prismaMock.honors_categories.findMany.mockResolvedValue(items);
-      prismaMock.honors_categories.count.mockResolvedValue(1);
+    it('searches without accents and paginates the matches', async () => {
+      const item = (id: number, name: string) => ({
+        honor_category_id: id,
+        name,
+        _count: { honors: 2 },
+      });
+      prismaMock.honors_categories.findMany.mockResolvedValue([
+        item(1, 'Acuáticas'),
+        item(2, 'Naturaleza'),
+        item(3, 'Deportes acuáticos'),
+      ]);
 
       const result = await service.listHonorCategories({
         page: 2,
-        limit: 10,
-        search: 'nature',
+        limit: 1,
+        search: ' acuatic ',
       } as unknown as Parameters<typeof service.listHonorCategories>[0]);
 
       expect(result).toEqual({
-        items,
-        total: 1,
+        items: [item(3, 'Deportes acuáticos')],
+        total: 2,
         page: 2,
-        limit: 10,
+        limit: 1,
       });
-      expect(prismaMock.honors_categories.findMany).toHaveBeenCalledWith(
-        expect.objectContaining({
-          where: {
-            name: {
-              contains: 'nature',
-              mode: 'insensitive',
-            },
-          },
-          skip: 10,
-          take: 10,
-          orderBy: { name: 'asc' },
-          include: {
-            _count: {
-              select: { honors: true },
-            },
-          },
-        }),
-      );
-    });
-
-    it('should escape LIKE wildcards in the search term', async () => {
-      prismaMock.honors_categories.findMany.mockResolvedValue([]);
-      prismaMock.honors_categories.count.mockResolvedValue(0);
-
-      await service.listHonorCategories({
-        search: ' 100%_ok ',
-      } as unknown as Parameters<typeof service.listHonorCategories>[0]);
-
-      expect(prismaMock.honors_categories.findMany).toHaveBeenCalledWith(
-        expect.objectContaining({
-          where: {
-            name: { contains: '100\\%\\_ok', mode: 'insensitive' },
-          },
-        }),
-      );
     });
 
     it('should list all categories without search', async () => {
@@ -316,7 +281,6 @@ describe('AdminReferenceService', () => {
 
       expect(prismaMock.honors_categories.findMany).toHaveBeenCalledWith(
         expect.objectContaining({
-          where: {},
           skip: 0,
           take: 20,
         }),

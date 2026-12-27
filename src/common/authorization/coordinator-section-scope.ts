@@ -2,6 +2,7 @@ import { coordinator_assignment_type, type Prisma } from '@prisma/client';
 import type { PrismaService } from '../../prisma/prisma.service';
 import { ActorScope } from './actor-scope';
 import { COORDINATOR_ROLES } from './role-sets';
+import { businessToday } from '../clock/business-today';
 
 /**
  * Canonical coordinator territory (docs/canon/runtime-coordination.md):
@@ -63,8 +64,8 @@ export type CoordinatorAssignmentInput = {
   clubSectionId?: number | null;
 };
 
-/** Assignment windows are DATE columns: compare against the UTC day. */
-export function startOfUtcDay(now: Date = new Date()): Date {
+/** Drops the time of a received date, as a DATE column stores it. */
+export function startOfUtcDay(now: Date): Date {
   const today = new Date(now.getTime());
   today.setUTCHours(0, 0, 0, 0);
   return today;
@@ -225,7 +226,7 @@ export async function coordinatorScopeIncludesSection(
     where: {
       user_id: userId,
       AND: [
-        activeCoordinatorAssignmentWhere(startOfUtcDay(now)),
+        activeCoordinatorAssignmentWhere(businessToday(now)),
         { OR: covering },
       ],
     },

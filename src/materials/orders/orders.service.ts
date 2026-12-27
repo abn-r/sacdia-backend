@@ -6,18 +6,23 @@ import {
   NotFoundException,
   UnprocessableEntityException,
 } from '@nestjs/common';
-import type { Prisma } from '@prisma/client';
+import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import { escapeLikeWildcards } from '../../common/utils/escape-like';
 import {
   AppBadRequestException,
   AppUnprocessableEntityException,
 } from '../../common/errors/app.exception';
+import {
+  accentInsensitiveMatchSql,
+  searchTokens,
+} from '../../common/search/accent-insensitive';
 import { ErrorCode } from '../../common/errors/error-codes';
 import { EventsPublisher } from '../shared/events.publisher';
 import {
   assertCanOperate,
   assertCanRead,
+  clubOrdersWhere,
   assertPanelActor,
   buildMaterialsActor,
   canOperateOn,
@@ -573,8 +578,8 @@ export class OrdersService {
   // -------------------------------------------------------------------------
 
   /**
-   * Territory decides visibility: club callers see their own orders
-   * (`clubLocalFieldScope` keeps today's narrowing to their club's field);
+   * Territory decides visibility: club callers see their own orders and those
+   * of the section they lead (`clubLocalFieldScope` keeps today's narrowing to their club's field);
    * operate / supervise callers see the fields in their reach, narrowed by
    * `query.local_field_id` (outside reach → 403 local_field_scope_violation).
    */
@@ -590,7 +595,7 @@ export class OrdersService {
     const and: Prisma.MaterialOrderWhereInput[] = [];
 
     if (actor.mode === 'club') {
-      and.push({ created_by: actor.userId });
+      and.push(clubOrdersWhere(actor));
       if (clubLocalFieldScope !== undefined) {
         and.push({
           local_field_id: Array.isArray(clubLocalFieldScope)
@@ -615,20 +620,36 @@ export class OrdersService {
     const queueWhere = this.queueWhere(query);
     if (queueWhere) and.push(queueWhere);
 
-    if (query.q) {
-      const contains = escapeLikeWildcards(query.q);
+    const tokens = searchTokens(query.q);
+    if (tokens.length > 0) {
+      // Names match ignoring accents; Prisma cannot fold them, so the matching
+      // creators and clubs are found in SQL first.
+      const [creators, clubs] = await Promise.all([
+        this.prisma.$queryRaw<{ id: string }[]>(
+          Prisma.sql`SELECT u.user_id AS id FROM users u WHERE ${accentInsensitiveMatchSql(
+            ['u.name', 'u.paternal_last_name', 'u.maternal_last_name'],
+            tokens,
+          )}`,
+        ),
+        this.prisma.$queryRaw<{ id: number }[]>(
+          Prisma.sql`SELECT c.club_id AS id FROM clubs c WHERE ${accentInsensitiveMatchSql(
+            ['c.name'],
+            tokens,
+          )}`,
+        ),
+      ]);
       and.push({
         OR: [
-          { folio_referencia: { contains, mode: 'insensitive' } },
-          { creator: { name: { contains, mode: 'insensitive' } } },
           {
-            creator: {
-              paternal_last_name: { contains, mode: 'insensitive' },
+            folio_referencia: {
+              contains: escapeLikeWildcards(query.q!),
+              mode: 'insensitive',
             },
           },
+          { created_by: { in: creators.map((row) => row.id) } },
           {
             club_section: {
-              clubs: { name: { contains, mode: 'insensitive' } },
+              main_club_id: { in: clubs.map((row) => Number(row.id)) },
             },
           },
         ],
@@ -654,6 +675,7 @@ export class OrdersService {
           estado: true,
           entrega: true,
           created_at: true,
+          created_by: true,
           step_since: true,
           approved_at: true,
           paid_at: true,
@@ -791,6 +813,7 @@ export class OrdersService {
         folio_referencia: r.folio_referencia,
         estado: r.estado,
         created_at: r.created_at,
+        created_by: r.created_by,
         director: {
           nombre: [r.creator.name, r.creator.paternal_last_name]
             .filter(Boolean)
@@ -1034,7 +1057,8 @@ export class OrdersService {
 
   /**
    * Full order (lines, comprobantes count, actors, collection preview).
-   * Club: own orders. Panel: orders of the fields in reach. A miss is 404.
+   * Club: own orders and those of their section. Panel: orders of the fields
+   * in reach. A miss is 404.
    */
   async getByFolio(folio: string, actor: MaterialsActor): Promise<OrderDto> {
     const order = await this.loadOrder(folio, actor);
@@ -1101,20 +1125,21 @@ export class OrdersService {
   }
 
   /**
-   * historial — returns own orders for the caller, regardless of permissions.
-   * REQ-ORD-005: created_by forced = actor.id even if actor has materiales:approve.
+   * historial — the club's view for any caller, regardless of permissions:
+   * own orders, plus those of the section they lead (`clubSectionId`).
+   * REQ-ORD-005: never widened to a field, even with materiales:approve.
    */
   async historial(
     query: ListOrdersQueryDto,
     userId: string,
     localFieldId: number | number[] | undefined,
+    clubSectionId: number | null = null,
   ): Promise<PaginatedOrdersDto> {
-    // Force created_by = userId regardless of any permission the caller may have.
     // local_field still applies: a director only sees orders within their LF
-    // (which already matches every order they themselves created).
+    // (which already matches every order of their section).
     return this.list(
       query,
-      buildMaterialsActor(userId, { level: 'open' }),
+      buildMaterialsActor(userId, { level: 'open' }, [], clubSectionId),
       localFieldId,
     );
   }
@@ -1222,8 +1247,14 @@ export class OrdersService {
     const currentEstado = order.estado;
 
     if (actor.mode === 'club') {
-      // The club only sees (and cancels) its own orders.
+      // The section reads the order; only who made it cancels it.
       assertCanRead(actor, order);
+      if (order.created_by !== actor.userId) {
+        throw new ForbiddenException({
+          code: 'order_access_denied',
+          message: 'Only who made the order can cancel it',
+        });
+      }
     } else {
       assertCanOperate(actor, order.local_field_id);
     }

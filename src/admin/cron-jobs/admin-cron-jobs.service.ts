@@ -47,6 +47,12 @@ type CronJob = ReturnType<SchedulerRegistry['getCronJob']>;
 
 type CronHandler = () => Promise<unknown>;
 
+const CRON_RUN_STATUS_LABELS: Record<string, string> = {
+  success: 'correcta',
+  failed: 'fallida',
+  skipped: 'omitida',
+};
+
 @Injectable()
 export class AdminCronJobsService {
   private readonly logger = new Logger(AdminCronJobsService.name);
@@ -232,7 +238,9 @@ export class AdminCronJobsService {
       actor_user_id: actorUserId,
       actor_kind: 'user',
       result: result.status === 'failed' ? 'failed' : 'succeeded',
-      summary: `Manual run of cron job ${result.job_name}: ${result.status}`,
+      summary: `Ejecución manual de la tarea ${result.job_name}: ${
+        CRON_RUN_STATUS_LABELS[result.status] ?? result.status
+      }`,
       changes: {
         job_name: result.job_name,
         status: result.status,

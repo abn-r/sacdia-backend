@@ -39,8 +39,18 @@ export type NotificationDestinationColumns = {
 
 export const MANUAL_SOURCE_PREFIX = 'admin:';
 
+/**
+ * `admin:year_*` (year end and year cut) keeps the prefix so it can never be
+ * opted out, but the system sends it: nobody wrote it by hand.
+ */
+export const SYSTEM_ADMIN_SOURCE_PREFIX = 'admin:year_';
+
 export function isManualSource(source: string | null | undefined): boolean {
-  return typeof source === 'string' && source.startsWith(MANUAL_SOURCE_PREFIX);
+  return (
+    typeof source === 'string' &&
+    source.startsWith(MANUAL_SOURCE_PREFIX) &&
+    !source.startsWith(SYSTEM_ADMIN_SOURCE_PREFIX)
+  );
 }
 
 const SEGMENT_PREFIX: Record<Exclude<NodeLevel, 'system'>, string> = {

@@ -378,7 +378,7 @@ export class RbacService {
       entityType: 'roles',
       entityId: role!.role_id,
       action: 'CREATED',
-      summary: `Created role ${role!.role_name}`,
+      summary: `Se creó el rol ${role!.role_name}`,
       changes: {
         role_name: role!.role_name,
         role_category: role!.role_category,
@@ -462,7 +462,7 @@ export class RbacService {
         entityType: 'roles',
         entityId: roleId,
         action: 'UPDATED',
-        summary: `Updated role ${role.role_name}`,
+        summary: `Se actualizó el rol ${role.role_name}`,
         changes: {
           description: { before: role.description, after: dto.description },
         },
@@ -554,7 +554,7 @@ export class RbacService {
       entityType: 'roles',
       entityId: roleId,
       action: 'DELETED',
-      summary: `Deactivated role ${role.role_name}`,
+      summary: `Se desactivó el rol ${role.role_name}`,
       changes: { active: { before: true, after: false } },
     });
 
@@ -684,8 +684,17 @@ export class RbacService {
         entityType: 'role_permissions',
         entityId: roleId,
         action: 'UPDATED',
-        summary: `Assigned permissions to role ${role.role_name}`,
-        changes: { permission_ids: permissionIds, created, reactivated, added },
+        summary: `Se asignaron permisos al rol ${role.role_name}`,
+        changes: {
+          permission_ids: permissionIds,
+          created,
+          reactivated,
+          added: added.map(
+            (id) =>
+              permissions.find((p) => p.permission_id === id)
+                ?.permission_name ?? id,
+          ),
+        },
       });
     }
 
@@ -695,6 +704,20 @@ export class RbacService {
       created,
       reactivated,
     };
+  }
+
+  /** Names for the audit trail, same order; the id when the name is unknown. */
+  private async permissionNames(ids: string[]): Promise<string[]> {
+    if (ids.length === 0) return [];
+    const rows =
+      (await this.prisma.permissions.findMany({
+        where: { permission_id: { in: ids } },
+        select: { permission_id: true, permission_name: true },
+      })) ?? [];
+    return ids.map(
+      (id) =>
+        rows.find((row) => row.permission_id === id)?.permission_name ?? id,
+    );
   }
 
   async removePermissionFromRole(
@@ -733,14 +756,15 @@ export class RbacService {
     await this.invalidateAuthorizationCacheForRoleHolders(roleId);
 
     this.logger.log(`Permiso ${permissionId} removido del rol ${roleId}`);
+    const [permissionName] = await this.permissionNames([permissionId]);
 
     this.auditMatrixChange({
       actorUserId,
       entityType: 'role_permissions',
       entityId: roleId,
       action: 'DELETED',
-      summary: `Removed permission ${permissionId} from role ${roleId}`,
-      changes: { permission_id: permissionId },
+      summary: `Se quitó el permiso ${permissionName} del rol ${role.role_name}`,
+      changes: { permission_id: permissionId, removed: [permissionName] },
     });
 
     return { success: true, message: 'Permiso removido del rol' };
@@ -794,7 +818,7 @@ export class RbacService {
           entityType: 'users_permissions',
           entityId: userId,
           action: 'UPDATED',
-          summary: `Reactivated direct permission ${permissionId}`,
+          summary: `Se reactivó el permiso directo ${(await this.permissionNames([permissionId]))[0]}`,
           changes: { permission_id: permissionId, reactivated: true },
         });
         return { success: true, message: 'Permiso reactivado' };
@@ -816,7 +840,7 @@ export class RbacService {
       entityType: 'users_permissions',
       entityId: userId,
       action: 'CREATED',
-      summary: `Assigned direct permission ${permissionId}`,
+      summary: `Se asignó el permiso directo ${(await this.permissionNames([permissionId]))[0]}`,
       changes: { permission_id: permissionId },
     });
     return { success: true, message: 'Permiso asignado' };
@@ -850,7 +874,7 @@ export class RbacService {
       entityType: 'users_permissions',
       entityId: userId,
       action: 'DELETED',
-      summary: `Removed direct permission ${permissionId}`,
+      summary: `Se quitó el permiso directo ${(await this.permissionNames([permissionId]))[0]}`,
       changes: { permission_id: permissionId },
     });
     return { success: true, message: 'Permiso removido del usuario' };
@@ -1056,12 +1080,12 @@ export class RbacService {
         entityType: 'role_permissions',
         entityId: roleId,
         action: 'UPDATED',
-        summary: `Synced permissions for role ${role.role_name}`,
+        summary: `Se actualizaron los permisos del rol ${role.role_name}`,
         changes: {
           before: currentIds,
           after: desiredIds,
-          added: toAdd,
-          removed: toRemove,
+          added: await this.permissionNames(toAdd),
+          removed: await this.permissionNames(toRemove),
         },
       });
     }

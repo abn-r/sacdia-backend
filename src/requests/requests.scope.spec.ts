@@ -41,7 +41,10 @@ function setup(persona: Persona) {
           ),
       ),
     },
-    club_role_assignments: { count: jest.fn().mockResolvedValue(0) },
+    club_role_assignments: {
+      count: jest.fn().mockResolvedValue(0),
+      findMany: jest.fn().mockResolvedValue([]),
+    },
   };
   const authorizationContext = {
     resolveUserAuthorization: jest.fn().mockResolvedValue(profile),
@@ -343,6 +346,20 @@ describe('transfer reads scope', () => {
     expect(
       prisma.club_transfer_requests.findMany.mock.calls[0][0].where,
     ).toEqual({ user_id: actorId });
+  });
+
+  it('lists only own transfers with mine, whatever the scope covers', async () => {
+    const { service, prisma, actorId } = setup('localFieldDirector');
+
+    await service.getTransferRequests({
+      userId: actorId,
+      status: 'pending',
+      mine: true,
+    });
+
+    expect(
+      prisma.club_transfer_requests.findMany.mock.calls[0][0].where,
+    ).toEqual({ status: 'pending', user_id: actorId });
   });
 
   it('adds the territory of a local-field director without a section filter', async () => {

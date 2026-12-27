@@ -30,3 +30,15 @@ export const CLUB_DIRECTIVA_ROLE_LABELS_ES: Record<string, string> = {
 export function directivaRoleLabel(role: string): string {
   return CLUB_DIRECTIVA_ROLE_LABELS_ES[role] ?? role;
 }
+
+/** Spanish name of any club role, for texts a person reads. */
+const CLUB_ROLE_LABELS_ES: Record<string, string> = {
+  ...CLUB_DIRECTIVA_ROLE_LABELS_ES,
+  [ClubRole.COUNSELOR]: 'Consejero',
+  [ClubRole.INSTRUCTOR]: 'Instructor',
+  [ClubRole.MEMBER]: 'Miembro',
+};
+
+export function clubRoleLabel(role: string): string {
+  return CLUB_ROLE_LABELS_ES[role] ?? role;
+}

@@ -16,7 +16,7 @@ import {
   EcclesiasticalYearService,
 } from '../common/services/ecclesiastical-year.service';
 import { calendarDateIn } from '../common/age/age.util';
-import { escapeLikeWildcards } from '../common/utils/escape-like';
+import { filterBySearch } from '../common/search/accent-insensitive';
 import { deriveUniqueCatalogCode } from '../common/utils/catalog-code';
 import {
   CatalogCacheService,
@@ -1492,28 +1492,38 @@ export class AdminReferenceService {
     const page = query.page ?? 1;
     const limit = query.limit ?? 20;
     const search = query.search?.trim();
-    const where: Prisma.honors_categoriesWhereInput = search
-      ? {
-          name: {
-            contains: escapeLikeWildcards(search),
-            mode: 'insensitive',
-          },
-        }
-      : {};
+    const args = {
+      orderBy: { name: 'asc' as const },
+      include: {
+        _count: {
+          select: { honors: true },
+        },
+      },
+    };
+
+    // Accent-insensitive search cannot be expressed as a Prisma filter. The
+    // catalog is tiny, so it is filtered and paginated here.
+    if (search) {
+      const matches = filterBySearch(
+        await this.prisma.honors_categories.findMany(args),
+        search,
+        (category) => [category.name],
+      );
+      return {
+        items: matches.slice((page - 1) * limit, page * limit),
+        total: matches.length,
+        page,
+        limit,
+      };
+    }
 
     const [items, total] = await Promise.all([
       this.prisma.honors_categories.findMany({
-        where,
+        ...args,
         skip: (page - 1) * limit,
         take: limit,
-        orderBy: { name: 'asc' },
-        include: {
-          _count: {
-            select: { honors: true },
-          },
-        },
       }),
-      this.prisma.honors_categories.count({ where }),
+      this.prisma.honors_categories.count(),
     ]);
 
     return {

@@ -1,7 +1,8 @@
 import { CatalogService } from './catalog.service';
 
-describe('CatalogService.list search escaping', () => {
+describe('CatalogService.list search', () => {
   const prisma = {
+    $queryRaw: jest.fn().mockResolvedValue([{ id: 'p-1' }]),
     materialProduct: {
       findMany: jest.fn().mockResolvedValue([]),
       count: jest.fn().mockResolvedValue(0),
@@ -11,13 +12,14 @@ describe('CatalogService.list search escaping', () => {
 
   beforeEach(() => jest.clearAllMocks());
 
-  it('escapes LIKE wildcards in q for the title', async () => {
-    await service.list({ q: 'cap%_x' }, false, undefined);
+  it('matches the title ignoring accents, with LIKE wildcards literal', async () => {
+    await service.list({ q: 'pañoleta cap%_x' }, false, undefined);
 
+    const [sql] = prisma.$queryRaw.mock.calls[0];
+    expect(sql.values).toEqual(
+      expect.arrayContaining(['%panoleta%', '%cap\\%\\_x%']),
+    );
     const { where } = prisma.materialProduct.findMany.mock.calls[0][0];
-    expect(where.title).toEqual({
-      contains: 'cap\\%\\_x',
-      mode: 'insensitive',
-    });
+    expect(where.id).toEqual({ in: ['p-1'] });
   });
 });

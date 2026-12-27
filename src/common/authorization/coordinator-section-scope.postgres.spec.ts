@@ -5,11 +5,11 @@ import { PrismaPg } from '@prisma/adapter-pg';
 import { coordinator_assignment_type, PrismaClient } from '@prisma/client';
 import { Client, Pool } from 'pg';
 import { assertLoopbackDatabaseUrl } from '../testing/loopback-database-url';
+import { businessToday } from '../clock/business-today';
 import {
   activeCoordinatorAssignmentWhere,
   coordinatorScopeIncludesSection,
   resolveCoordinatorAssignmentSectionIds,
-  startOfUtcDay,
   type CoordinatorScopePrisma,
 } from './coordinator-section-scope';
 
@@ -98,7 +98,7 @@ const DAY = {
   longAgo: '2026-01-01',
   farAhead: '2026-12-31',
 };
-/** A fixed "now" in the middle of the UTC day 2026-06-15. */
+/** A fixed "now" in the middle of 2026-06-15, in UTC and in Mexico City. */
 const NOW = new Date('2026-06-15T12:00:00.000Z');
 
 const ME = 'a1a1a1a1-a1a1-4a1a-8a1a-a1a1a1a1a1a1';
@@ -266,7 +266,7 @@ pgDescribe('coordinator scope filters against real PostgreSQL', () => {
     const assignments = await prisma.coordinator_assignments.findMany({
       where: {
         user_id: user,
-        ...activeCoordinatorAssignmentWhere(startOfUtcDay(now)),
+        ...activeCoordinatorAssignmentWhere(businessToday(now)),
       },
     });
     const perAssignment: number[][] = [];
@@ -647,21 +647,22 @@ pgDescribe('coordinator scope filters against real PostgreSQL', () => {
       await expectScope(['a1_conq']);
     });
 
-    it('compares against the UTC day, not the local day', async () => {
-      // 2026-06-15T23:30 in UTC-6 is already 2026-06-16 in UTC.
+    it('compares against the institutional day, not the UTC day', async () => {
+      // 23:30 of 2026-06-15 in Mexico City is already 2026-06-16 in UTC.
       const lateLocal = new Date('2026-06-16T05:30:00.000Z');
       await assign(general({ start: DAY.tomorrow }));
-      await expectScope(GENERAL_LF1, ME, lateLocal);
+      await expectScope([], ME, lateLocal);
       await admin.query('DELETE FROM coordinator_assignments');
       await assign(general({ end: DAY.today }));
-      await expectScope([], ME, lateLocal);
+      await expectScope(GENERAL_LF1, ME, lateLocal);
     });
 
-    it('keeps the last instant of the UTC day inside the window', async () => {
+    it('keeps the last instant of the institutional day inside the window', async () => {
       await assign(general({ start: DAY.today, end: DAY.today }));
-      await expectScope(GENERAL_LF1, ME, new Date('2026-06-15T23:59:59.999Z'));
-      await expectScope(GENERAL_LF1, ME, new Date('2026-06-15T00:00:00.000Z'));
-      await expectScope([], ME, new Date('2026-06-16T00:00:00.000Z'));
+      await expectScope([], ME, new Date('2026-06-15T05:59:59.999Z'));
+      await expectScope(GENERAL_LF1, ME, new Date('2026-06-15T06:00:00.000Z'));
+      await expectScope(GENERAL_LF1, ME, new Date('2026-06-16T05:59:59.999Z'));
+      await expectScope([], ME, new Date('2026-06-16T06:00:00.000Z'));
     });
 
     it('does not leak the assignment of another user', async () => {

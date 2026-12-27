@@ -1,3 +1,4 @@
+import { clubRoleLabel } from '../common/constants/club-directiva-roles';
 import {
   gateAwareUserFindUnique,
   gateDependentUser,
@@ -95,6 +96,7 @@ describe('RequestsService', () => {
     },
     club_role_assignments: {
       findFirst: jest.fn(),
+      findMany: jest.fn().mockResolvedValue([]),
       count: jest.fn(),
     },
     users_pr: {
@@ -395,10 +397,10 @@ describe('RequestsService', () => {
         expect.any(String),
         expect.any(String),
         expect.objectContaining({
-          type: 'transfer',
+          type: 'transfer_request_created',
           entity_id: 'transfer-1',
           status: 'pending',
-          route: '/transfer/transfer-1',
+          clubSectionId: '20',
         }),
         'requests:transfer_created',
       );
@@ -858,6 +860,25 @@ describe('RequestsService', () => {
       return call?.[0].where;
     }
 
+    it('adds the service roles held in the section being left', async () => {
+      actorSectionScope.resolve.mockResolvedValue({ all: true });
+      prisma.club_transfer_requests.findMany.mockResolvedValue([
+        { user_id: 'u1', from_section_id: 3 },
+        { user_id: 'u2', from_section_id: 4 },
+      ]);
+      prisma.club_role_assignments.findMany.mockResolvedValue([
+        {
+          user_id: 'u1',
+          club_section_id: 3,
+          roles: { role_name: 'director' },
+        },
+      ]);
+
+      const result = await service.getTransferRequests({ userId: 'admin-1' });
+
+      expect(result.map((row) => row.from_roles)).toEqual([['director'], []]);
+    });
+
     it('lists every request for an actor with a global scope', async () => {
       actorSectionScope.resolve.mockResolvedValue({ all: true });
 
@@ -972,5 +993,13 @@ describe('RequestsService', () => {
       expect(prisma.club_transfer_requests.count).not.toHaveBeenCalled();
       expect(prisma.role_assignment_requests.count).not.toHaveBeenCalled();
     });
+  });
+});
+
+describe('clubRoleLabel', () => {
+  it('never shows the role key to a person', () => {
+    expect(clubRoleLabel('member')).toBe('Miembro');
+    expect(clubRoleLabel('secretary-treasurer')).toBe('Secretario tesorero');
+    expect(clubRoleLabel('counselor')).toBe('Consejero');
   });
 });

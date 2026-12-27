@@ -4,7 +4,10 @@ import { AdminSetPasswordDto } from '../admin/dto/admin-auth.dto';
 import { RegisterDto } from './dto/register.dto';
 import { ResetPasswordDto } from './dto/reset-password.dto';
 import { UpdatePasswordDto } from './dto/update-password.dto';
-import { NEW_PASSWORD_MIN_LENGTH } from './password-policy';
+import {
+  NEW_PASSWORD_COMPLEXITY,
+  NEW_PASSWORD_MIN_LENGTH,
+} from './password-policy';
 
 const COMPLEX_12 = 'Password123!';
 const COMPLEX_8 = 'Pass1!ab';
@@ -87,5 +90,15 @@ describe('new password policy', () => {
     expect(adminErrors.some((error) => error.property === 'newPassword')).toBe(
       true,
     );
+  });
+
+  it.each([
+    ['a hyphen', 'Password-1234', true],
+    ['an underscore', 'Password_1234', true],
+    ['a leading symbol', '#Password1234', true],
+    ['only a space', 'Password 1234', false],
+    ['only an accented letter', 'Passwordé1234', false],
+  ])('special character rule: %s', (_label, password, valid) => {
+    expect(NEW_PASSWORD_COMPLEXITY.test(password)).toBe(valid);
   });
 });

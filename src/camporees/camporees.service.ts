@@ -3945,7 +3945,14 @@ export class CamporeesService {
       return;
     }
 
-    if (scope.type === 'division') {
+    // Division leadership only reads; admin-scope roles with a division scope
+    // keep writing their territory.
+    if (
+      scope.type === 'division' &&
+      this.hasGlobalRole(authorization!.grants.global_roles, [
+        ...CAMPOREE_TERRITORY_WRITE_ROLES,
+      ])
+    ) {
       const union = await this.prisma.unions.findUnique({
         where: { union_id: unionId },
         select: { division_id: true },

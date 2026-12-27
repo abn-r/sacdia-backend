@@ -54,6 +54,8 @@ export interface DependentSummary {
     consent_status: Exclude<ConsentStatus, 'revoked'>;
     verified_at: string | null;
     evidence_uploaded: boolean;
+    /** Why the club returned the last signed form, until another one is uploaded. */
+    consent_return: { reason: string; returned_at: string } | null;
   };
   club_membership: DependentClubMembership | null;
 }

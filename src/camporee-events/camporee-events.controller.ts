@@ -1,3 +1,4 @@
+import { CamporeeDivisionReadOnlyGuard } from '../common/guards/camporee-division-read-only.guard';
 import {
   Body,
   Controller,
@@ -48,7 +49,7 @@ import {
 @ApiTags('camporee-events')
 @ApiBearerAuth()
 @Controller()
-@UseGuards(JwtAuthGuard, PermissionsGuard)
+@UseGuards(JwtAuthGuard, PermissionsGuard, CamporeeDivisionReadOnlyGuard)
 export class CamporeeEventsController {
   constructor(private readonly service: CamporeeEventsService) {}
 

@@ -187,6 +187,7 @@ describe('UsersService', () => {
         where: { user_id: 'u1', active: true },
         select: {
           allergy_id: true,
+          other_text: true,
           severity: true,
           allergies: { select: { name: true } },
         },
@@ -285,6 +286,7 @@ describe('UsersService', () => {
         where: { user_id: 'u1', active: true },
         select: {
           medicine_id: true,
+          other_text: true,
           dose: true,
           medicines: { select: { name: true } },
         },
@@ -357,6 +359,34 @@ describe('UsersService', () => {
           data: expect.objectContaining({ dose: null }),
         }),
       );
+    });
+
+    it('should store the text of the "Otro" entry with its dose', async () => {
+      mockPrismaService.users.findUnique.mockResolvedValue({ user_id: 'u1' });
+      mockPrismaService.medicines.findMany.mockResolvedValue([
+        { medicine_id: 99, is_other: true },
+      ]);
+      transactionMock.users_medicines.findFirst.mockResolvedValue(null);
+      transactionMock.users_medicines.findMany.mockResolvedValue([
+        {
+          medicine_id: 99,
+          dose: '5 ml',
+          other_text: 'Jarabe de hedera',
+          medicines: { name: 'Otro' },
+        },
+      ]);
+
+      const result = await service.updateMedicines('u1', {
+        medicines: [{ id: 99, dose: '5 ml', other_text: 'Jarabe de hedera' }],
+      });
+
+      expect(transactionMock.users_medicines.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          dose: '5 ml',
+          other_text: 'Jarabe de hedera',
+        }),
+      });
+      expect(result.data[0].name).toBe('Jarabe de hedera');
     });
 
     it('should reject invalid or inactive medicines', async () => {
@@ -892,6 +922,28 @@ describe('UsersService', () => {
       expect(mockPrismaService.users.findUnique).toHaveBeenLastCalledWith(
         expect.objectContaining({
           select: expect.objectContaining({ blood: false }),
+        }),
+      );
+    });
+
+    it('a basic read selects no contact, birthday, baptism or blood data', async () => {
+      mockPrismaService.users.findUnique.mockResolvedValue({
+        ...baseUserRow,
+        user_image: null,
+      });
+
+      await service.findOne('u1', { basicOnly: true });
+
+      expect(mockPrismaService.users.findUnique).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          select: expect.objectContaining({
+            name: true,
+            email: false,
+            birthday: false,
+            baptism: false,
+            baptism_date: false,
+            blood: false,
+          }),
         }),
       );
     });
@@ -1505,6 +1557,89 @@ describe('UsersService', () => {
           ],
         }),
       ).rejects.toMatchObject({ code: ErrorCode.USER_ALLERGY_INVALID });
+    });
+
+    describe('the entry the person writes ("Otra")', () => {
+      beforeEach(() => {
+        mockPrismaService.users.findUnique.mockResolvedValue({ user_id: 'u1' });
+        mockPrismaService.allergies.findMany.mockResolvedValue([
+          { allergy_id: 1, is_other: false },
+          { allergy_id: 99, is_other: true },
+        ]);
+        transactionMock.users_allergies.findMany.mockResolvedValue([
+          {
+            allergy_id: 99,
+            severity: SeverityLevel.alta,
+            other_text: 'Níspero',
+            allergies: { name: 'Otra' },
+          },
+        ]);
+      });
+
+      it('TC-UA05 - stores the trimmed text and reads it back as the name', async () => {
+        transactionMock.users_allergies.findFirst.mockResolvedValue(null);
+
+        const result = await service.updateAllergies('u1', {
+          allergies: [
+            { id: 1, severity: SeverityLevel.leve, other_text: 'ignored' },
+            { id: 99, severity: SeverityLevel.alta, other_text: ' Níspero ' },
+          ],
+        });
+
+        const created = transactionMock.users_allergies.create.mock.calls.map(
+          ([{ data }]) => [data.allergy_id, data.other_text],
+        );
+        expect(created).toEqual([
+          [1, null],
+          [99, 'Níspero'],
+        ]);
+        expect(result.data).toEqual([
+          {
+            allergy_id: 99,
+            name: 'Níspero',
+            other_text: 'Níspero',
+            severity: SeverityLevel.alta,
+          },
+        ]);
+      });
+
+      it('TC-UA06 - a client that sends only the id keeps the stored text', async () => {
+        transactionMock.users_allergies.findFirst.mockResolvedValue({
+          user_allergies_id: 7,
+          active: true,
+          other_text: 'Níspero',
+        });
+
+        await service.updateAllergies('u1', {
+          allergies: [{ id: 99, severity: SeverityLevel.media }],
+        });
+
+        expect(transactionMock.users_allergies.update).toHaveBeenCalledWith(
+          expect.objectContaining({
+            data: expect.objectContaining({ other_text: 'Níspero' }),
+          }),
+        );
+      });
+
+      it.each([
+        ['blank', '   ', null],
+        ['missing', undefined, null],
+        [
+          'missing on a deleted entry',
+          undefined,
+          { user_allergies_id: 7, active: false, other_text: 'Níspero' },
+        ],
+      ])('TC-UA07 - rejects a %s text', async (_case, other_text, existing) => {
+        transactionMock.users_allergies.findFirst.mockResolvedValue(existing);
+
+        await expect(
+          service.updateAllergies('u1', {
+            allergies: [{ id: 99, severity: SeverityLevel.leve, other_text }],
+          }),
+        ).rejects.toMatchObject({
+          code: ErrorCode.USER_HEALTH_OTHER_TEXT_REQUIRED,
+        });
+      });
     });
 
     it('TC-UA04 - error: user not found → NotFoundException', async () => {

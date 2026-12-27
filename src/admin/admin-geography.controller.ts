@@ -49,6 +49,7 @@ import {
 } from './dto';
 import { GlobalRole } from '../common/authorization/roles';
 import { canChangeCatalogStatus } from './catalog-status.policy';
+import { filterBySearch } from '../common/search/accent-insensitive';
 
 @ApiTags('admin-geography')
 @ApiBearerAuth()
@@ -68,8 +69,12 @@ export class AdminGeographyController {
   @ApiOperation({
     summary: 'List institutional divisions for admin management',
   })
-  async listDivisions() {
-    const data = await this.geographyService.listDivisions();
+  async listDivisions(@Query('search') search?: string) {
+    const data = filterBySearch(
+      await this.geographyService.listDivisions(),
+      search,
+      (item) => [item.name],
+    );
     return { status: 'success', data };
   }
 
@@ -115,8 +120,12 @@ export class AdminGeographyController {
   @Get('countries')
   @RequirePermissions('countries:read')
   @ApiOperation({ summary: 'List countries for admin management' })
-  async listCountries() {
-    const data = await this.geographyService.listCountries();
+  async listCountries(@Query('search') search?: string) {
+    const data = filterBySearch(
+      await this.geographyService.listCountries(),
+      search,
+      (item) => [item.name],
+    );
     return { status: 'success', data };
   }
 
@@ -169,11 +178,16 @@ export class AdminGeographyController {
     countryId?: number,
     @Query('divisionId', new ParseIntPipe({ optional: true }))
     divisionId?: number,
+    @Query('search') search?: string,
   ) {
-    const data = await this.geographyService.listUnions({
-      countryId,
-      divisionId,
-    });
+    const data = filterBySearch(
+      await this.geographyService.listUnions({
+        countryId,
+        divisionId,
+      }),
+      search,
+      (item) => [item.name],
+    );
     return { status: 'success', data };
   }
 
@@ -220,8 +234,13 @@ export class AdminGeographyController {
   async listLocalFields(
     @Query('unionId', new ParseIntPipe({ optional: true }))
     unionId?: number,
+    @Query('search') search?: string,
   ) {
-    const data = await this.geographyService.listLocalFields(unionId);
+    const data = filterBySearch(
+      await this.geographyService.listLocalFields(unionId),
+      search,
+      (item) => [item.name],
+    );
     return { status: 'success', data };
   }
 
@@ -288,8 +307,13 @@ export class AdminGeographyController {
   async listDistricts(
     @Query('localFieldId', new ParseIntPipe({ optional: true }))
     localFieldId?: number,
+    @Query('search') search?: string,
   ) {
-    const data = await this.geographyService.listDistricts(localFieldId);
+    const data = filterBySearch(
+      await this.geographyService.listDistricts(localFieldId),
+      search,
+      (item) => [item.name],
+    );
     return { status: 'success', data };
   }
 
@@ -339,8 +363,13 @@ export class AdminGeographyController {
   async listChurches(
     @Query('districtId', new ParseIntPipe({ optional: true }))
     districtId?: number,
+    @Query('search') search?: string,
   ) {
-    const data = await this.geographyService.listChurches(districtId);
+    const data = filterBySearch(
+      await this.geographyService.listChurches(districtId),
+      search,
+      (item) => [item.name],
+    );
     return { status: 'success', data };
   }
 

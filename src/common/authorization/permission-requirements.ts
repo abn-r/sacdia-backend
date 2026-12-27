@@ -71,6 +71,21 @@ export function getActiveClubPermissions(
   return new Set(activeGrant.permissions ?? []);
 }
 
+/**
+ * Whether a non-owner may see another person's detailed record (contact data,
+ * birthday, health). Section readers without `users:read_detail`, such as an
+ * instructor, only get the basic profile.
+ */
+export function canReadUserDetail(
+  resolved: ResolvedAuthorizationProfile,
+): boolean {
+  return (
+    getGlobalPermissions(resolved, { excludeBaseRole: true }).has(
+      'users:read_detail',
+    ) || getActiveClubPermissions(resolved).has('users:read_detail')
+  );
+}
+
 /** Resources that belong to the user named by `ownerParam`. */
 export function isOwnerAwareResource(
   resource: AuthorizationResourceMetadata,

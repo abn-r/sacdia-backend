@@ -46,7 +46,9 @@ describe('ClubsService', () => {
   let service: ClubsService;
 
   const mockPrismaService = {
+    $queryRaw: jest.fn(),
     dependent_profiles: { findMany: jest.fn().mockResolvedValue([]) },
+    users_pr: { updateMany: jest.fn().mockResolvedValue({ count: 0 }) },
     clubs: {
       findMany: jest.fn(),
       findUnique: jest.fn(),
@@ -260,22 +262,24 @@ describe('ClubsService', () => {
       );
     });
 
-    it('searches club, church, district and local field names case-insensitively', async () => {
+    it('searches club, church, district and local field names ignoring accents and case', async () => {
       mockPrismaService.clubs.findMany.mockResolvedValue([]);
       mockPrismaService.clubs.count.mockResolvedValue(0);
+      mockPrismaService.$queryRaw.mockResolvedValueOnce([
+        { club_id: 7 },
+        { club_id: 9 },
+      ]);
 
-      await service.findAll({ search: '  Orión  ', active: true });
+      await service.findAll({ search: '  Orión  Norte ', active: true });
 
-      const match = { contains: 'Orión', mode: 'insensitive' };
-      const expectedWhere = {
-        active: true,
-        OR: [
-          { name: match },
-          { churches: { name: match } },
-          { districts: { name: match } },
-          { local_fields: { name: match } },
-        ],
-      };
+      const sql = mockPrismaService.$queryRaw.mock.calls.at(-1)[0];
+      expect(sql.values).toEqual(
+        expect.arrayContaining(['%Orion%', '%Norte%']),
+      );
+      for (const column of ['c.name', 'ch.name', 'd.name', 'lf.name']) {
+        expect(sql.sql).toContain(column);
+      }
+      const expectedWhere = { active: true, club_id: { in: [7, 9] } };
       expect(mockPrismaService.clubs.findMany).toHaveBeenCalledWith(
         expect.objectContaining({ where: expectedWhere }),
       );
@@ -287,17 +291,15 @@ describe('ClubsService', () => {
     it('escapes LIKE wildcards in the search text', async () => {
       mockPrismaService.clubs.findMany.mockResolvedValue([]);
       mockPrismaService.clubs.count.mockResolvedValue(0);
+      mockPrismaService.$queryRaw.mockResolvedValueOnce([]);
 
       await service.findAll({ search: '50%_a' });
 
+      expect(mockPrismaService.$queryRaw.mock.calls.at(-1)[0].values).toContain(
+        '%50\\%\\_a%',
+      );
       expect(mockPrismaService.clubs.findMany).toHaveBeenCalledWith(
-        expect.objectContaining({
-          where: expect.objectContaining({
-            OR: expect.arrayContaining([
-              { name: { contains: '50\\%\\_a', mode: 'insensitive' } },
-            ]),
-          }),
-        }),
+        expect.objectContaining({ where: { club_id: { in: [] } } }),
       );
     });
 
@@ -1158,9 +1160,9 @@ describe('ClubsService', () => {
       mockRoleEligibility.listAssignableRoles.mockResolvedValue(payload);
       mockPrismaService.club_role_assignments.count.mockResolvedValue(1);
 
-      await expect(service.getAssignableRoles(10, 7, 'u1')).resolves.toBe(
-        payload,
-      );
+      await expect(
+        service.getAssignableRoles(10, 7, 'u1', 'actor-1'),
+      ).resolves.toBe(payload);
       expect(mockRoleEligibility.listAssignableRoles).toHaveBeenCalledWith({
         userId: 'u1',
         clubSectionId: 7,
@@ -1171,22 +1173,61 @@ describe('ClubsService', () => {
       mockPrismaService.club_sections.findUnique.mockResolvedValue({
         main_club_id: 99,
       });
-      await expect(service.getAssignableRoles(10, 7, 'u1')).rejects.toThrow(
-        AppNotFoundException,
-      );
+      await expect(
+        service.getAssignableRoles(10, 7, 'u1', 'actor-1'),
+      ).rejects.toThrow(AppNotFoundException);
       expect(mockRoleEligibility.listAssignableRoles).not.toHaveBeenCalled();
     });
   });
 
   describe('getAssignableRoles membership guard', () => {
+    it('answers for an outsider when the actor can name the first director', async () => {
+      mockPrismaService.club_sections.findUnique.mockResolvedValue({
+        main_club_id: 10,
+      });
+      mockPrismaService.club_role_assignments.count.mockResolvedValue(0);
+      mockAuthorizationContextService.hasAnyGlobalRole.mockResolvedValueOnce(
+        true,
+      );
+      mockAuthorizationContextService.canManageClub.mockResolvedValueOnce(true);
+      const payload = { guide_major_eligible: false, roles: [] };
+      mockRoleEligibility.listAssignableRoles.mockResolvedValue(payload);
+
+      await expect(
+        service.getAssignableRoles(10, 7, 'u1', 'field-director'),
+      ).resolves.toBe(payload);
+      expect(
+        mockAuthorizationContextService.canManageClub,
+      ).toHaveBeenCalledWith('field-director', 10);
+    });
+
+    it('stays not found for an outsider when the club is out of the actor territory', async () => {
+      mockPrismaService.club_sections.findUnique.mockResolvedValue({
+        main_club_id: 10,
+      });
+      mockPrismaService.club_role_assignments.count.mockResolvedValue(0);
+      mockAuthorizationContextService.hasAnyGlobalRole.mockResolvedValueOnce(
+        true,
+      );
+      mockAuthorizationContextService.canManageClub.mockResolvedValueOnce(
+        false,
+      );
+      mockRoleEligibility.listAssignableRoles.mockClear();
+
+      await expect(
+        service.getAssignableRoles(10, 7, 'u1', 'other-field'),
+      ).rejects.toThrow(AppNotFoundException);
+      expect(mockRoleEligibility.listAssignableRoles).not.toHaveBeenCalled();
+    });
+
     it('throws not found when the user has no assignment in the section', async () => {
       mockPrismaService.club_sections.findUnique.mockResolvedValue({
         main_club_id: 10,
       });
       mockPrismaService.club_role_assignments.count.mockResolvedValue(0);
-      await expect(service.getAssignableRoles(10, 7, 'u1')).rejects.toThrow(
-        AppNotFoundException,
-      );
+      await expect(
+        service.getAssignableRoles(10, 7, 'u1', 'actor-1'),
+      ).rejects.toThrow(AppNotFoundException);
       expect(
         mockPrismaService.club_role_assignments.count,
       ).toHaveBeenCalledWith(
@@ -1202,6 +1243,49 @@ describe('ClubsService', () => {
   });
 
   describe('getMembers', () => {
+    it('lists every service role of a person on each of their rows', async () => {
+      const row = (assignment_id: string, role_name: string) => ({
+        assignment_id,
+        user_id: 'user-1',
+        active: true,
+        roles: { role_name },
+        users: { user_id: 'user-1', birthday: null, user_image: null },
+      });
+      mockEcclesiasticalYearService.getCurrentYear.mockResolvedValue({
+        year_id: 2026,
+      });
+      mockRoleEligibility.evaluateUsersMatching.mockResolvedValue(new Map());
+      mockPrismaService.club_role_assignments.findMany.mockResolvedValue([
+        row('a-1', 'member'),
+        row('a-2', 'secretary'),
+        row('a-3', 'instructor'),
+      ]);
+
+      const result = await service.getMembers(7, { club_type_id: null });
+
+      expect(result).toHaveLength(3);
+      for (const item of result) {
+        expect(item.club_roles).toEqual([
+          { assignment_id: 'a-2', role_name: 'secretary' },
+          { assignment_id: 'a-3', role_name: 'instructor' },
+        ]);
+      }
+    });
+
+    it('asks for the gender, so a client can word the role title', async () => {
+      mockPrismaService.club_sections.findUnique.mockResolvedValue({
+        club_type_id: 2,
+      });
+      mockPrismaService.club_role_assignments.findMany.mockResolvedValue([]);
+
+      await service.getMembers(7, { club_type_id: null });
+
+      const select =
+        mockPrismaService.club_role_assignments.findMany.mock.calls[0][0]
+          .include.users.select;
+      expect(select.gender).toBe(true);
+    });
+
     it('returns no current members when there is no current ecclesiastical year', async () => {
       mockPrismaService.club_sections.findUnique.mockResolvedValue({
         club_type_id: 2,
@@ -2043,13 +2127,16 @@ describe('ClubsService', () => {
       const tx = {
         // Adult successor: the consent gate is a no-op.
         users: { findUnique: jest.fn().mockResolvedValue(gateAdultUser()) },
+        users_pr: { updateMany: jest.fn().mockResolvedValue({ count: 0 }) },
         club_role_assignments: {
           count: jest.fn().mockResolvedValue(existingDirectorCount),
-          create: jest.fn().mockResolvedValue({
-            assignment_id: assignmentId,
-            user_id: directorUserId,
-            club_section_id: 7,
-          }),
+          create: jest.fn().mockResolvedValue(
+            auditRow({
+              assignment_id: assignmentId,
+              user_id: directorUserId,
+              roles: { role_name: 'director' },
+            }),
+          ),
         },
       };
 
@@ -2111,6 +2198,66 @@ describe('ClubsService', () => {
         'director-lf',
         'assistant-lf',
       ]);
+    });
+
+    it('writes the critical audit event in the same transaction', async () => {
+      mockAuthorizationContextService.hasAnyGlobalRole.mockResolvedValue(true);
+      mockAuthorizationContextService.canManageClub.mockResolvedValue(true);
+      mockPrismaService.club_sections.findUnique.mockResolvedValue({
+        main_club_id: 99,
+      });
+      mockPrismaService.roles.findFirst.mockResolvedValue({
+        role_id: directorRoleId,
+      });
+      const tx = mockInitialAssignmentTransaction(0);
+
+      await service.assignInitialSectionDirector(7, actorUserId, {
+        user_id: directorUserId,
+        ecclesiastical_year_id: 2026,
+      });
+
+      expect(mockCriticalAudit.write).toHaveBeenCalledWith(
+        tx,
+        expect.objectContaining({
+          action: 'CLUB_ROLE_ASSIGNED',
+          entityType: 'club_role_assignment',
+          entityId: assignmentId,
+          actor: expect.objectContaining({ kind: 'user', userId: actorUserId }),
+          target: expect.objectContaining({ userId: directorUserId }),
+          after: expect.objectContaining({ role_name: 'director' }),
+        }),
+      );
+    });
+
+    it('closes the club step only for who has photo and personal data', async () => {
+      mockAuthorizationContextService.hasAnyGlobalRole.mockResolvedValue(true);
+      mockAuthorizationContextService.canManageClub.mockResolvedValue(true);
+      mockPrismaService.club_sections.findUnique.mockResolvedValue({
+        main_club_id: 99,
+      });
+      mockPrismaService.roles.findFirst.mockResolvedValue({
+        role_id: directorRoleId,
+      });
+      const tx = mockInitialAssignmentTransaction(0);
+
+      await service.assignInitialSectionDirector(7, actorUserId, {
+        user_id: directorUserId,
+        ecclesiastical_year_id: 2026,
+      });
+
+      expect(tx.users_pr.updateMany).toHaveBeenCalledWith({
+        where: {
+          user_id: directorUserId,
+          complete: false,
+          profile_picture_complete: true,
+          personal_info_complete: true,
+        },
+        data: {
+          club_selection_complete: true,
+          complete: true,
+          date_completed: expect.any(Date),
+        },
+      });
     });
 
     it('rejects initial assignment when the section already has an active director', async () => {
@@ -3695,7 +3842,9 @@ describe('ClubsService', () => {
       users: { findUnique: jest.Mock };
       guardianships: { findFirst: jest.Mock };
       $executeRaw: jest.Mock;
+      users_pr: { updateMany: jest.Mock };
     } => ({
+      users_pr: { updateMany: jest.fn().mockResolvedValue({ count: 0 }) },
       users: {
         findUnique: jest
           .fn()
@@ -3977,11 +4126,12 @@ describe('ClubsService', () => {
           ...gateModels(consent),
           club_role_assignments: {
             count: jest.fn().mockResolvedValue(0),
-            create: jest.fn().mockResolvedValue({
-              assignment_id: 'new-director',
-              user_id: dependentId,
-              club_section_id: 7,
-            }),
+            create: jest.fn().mockResolvedValue(
+              auditRow({
+                assignment_id: 'new-director',
+                user_id: dependentId,
+              }),
+            ),
           },
         };
         mockPrismaService.$transaction = jest.fn((cb) => cb(tx));

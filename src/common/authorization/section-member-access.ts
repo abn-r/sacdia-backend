@@ -112,10 +112,11 @@ export class SectionMemberAccess {
 
   /**
    * Club-scoped read of a section member's sensitive subresources
-   * (health, emergency contacts, ...). Requires the fine `<family>:read`
-   * permission on the active club assignment — the legacy
-   * `users:read_detail` fallback is intentionally not honored here — and
-   * the target must be an active (not pending) member of the actor's
+   * (health, emergency contacts, ...). Requires, on the active club
+   * assignment, both the fine `<family>:read` permission and
+   * `users:read_detail`: every club role, plain members included, holds the
+   * fine permission for their OWN data, so alone it must not open someone
+   * else's. The target must be an active (not pending) member of the actor's
    * active section.
    */
   async canReadSectionMemberSensitiveSubresource(
@@ -137,7 +138,11 @@ export class SectionMemberAccess {
       sensitiveUserSubresource.family,
       sensitiveUserSubresource.mode,
     ).finePermission;
-    if (!getActiveClubPermissions(resolved).has(finePermission)) {
+    const activeClubPermissions = getActiveClubPermissions(resolved);
+    if (
+      !activeClubPermissions.has(finePermission) ||
+      !activeClubPermissions.has('users:read_detail')
+    ) {
       return false;
     }
 

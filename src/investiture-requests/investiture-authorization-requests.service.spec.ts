@@ -4568,6 +4568,25 @@ describe('investiture authorization requests', () => {
       ]);
     });
 
+    it('carries the last rejection of the year, or null', async () => {
+      const opened = await present([901]);
+      await world.prisma.investiture_authorization_people.updateMany({
+        where: { person_id: opened.people[0].person_id },
+        data: {
+          status: 'REJECTED_BY_PERSON',
+          resolved_at: new Date('2026-05-02T10:00:00.000Z'),
+          rejection_reason: 'Falta la caminata',
+        },
+      });
+
+      const view = await context();
+
+      expect(view.candidates[0].last_rejection).toEqual({
+        reason: 'Falta la caminata',
+        rejected_at: '2026-05-02T10:00:00.000Z',
+      });
+    });
+
     it('adds missing_requirements_count for blocked candidates and null for eligible ones', async () => {
       world.addMember(OTHER);
       world.addEnrollment({ enrollment_id: 902, user_id: OTHER, class_id: 8 });

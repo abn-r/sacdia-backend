@@ -91,6 +91,7 @@ describe('RequestsService territory coverage (union-division-app-surface B8)', (
           },
         ),
       },
+      club_role_assignments: { findMany: jest.fn().mockResolvedValue([]) },
       club_transfer_requests: {
         findUnique: jest.fn(),
         findMany: jest.fn().mockResolvedValue([]),

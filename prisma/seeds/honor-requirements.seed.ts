@@ -14,6 +14,7 @@ import { PrismaPg } from '@prisma/adapter-pg';
 import { Pool } from 'pg';
 import * as fs from 'fs';
 import * as path from 'path';
+import { applyHonorRequirementsPdfRebuild } from './honor-requirements-pdf-rebuild';
 
 // ─── Config ──────────────────────────────────────────────────────────────────
 
@@ -421,6 +422,7 @@ async function main() {
         console.log(
           `   Inserted: ${totalRequirementsInserted} (skipped duplicates: ${allRequirements.length - totalRequirementsInserted})`,
         );
+        await applyHonorRequirementsPdfRebuild(pool);
         console.log(`\n[DONE] Seed complete.\n`);
       }
     }

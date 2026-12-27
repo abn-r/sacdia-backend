@@ -1,5 +1,5 @@
-import type { GlobalRoleName } from './generated/role-names';
-import { GlobalRole } from './roles';
+import type { ClubRoleName, GlobalRoleName } from './generated/role-names';
+import { ClubRole, GlobalRole } from './roles';
 
 /** Platform administration scope. */
 export const ADMIN_SCOPE_ROLES: readonly GlobalRoleName[] = [
@@ -64,4 +64,10 @@ export const COORDINATOR_ROLES: readonly GlobalRoleName[] = [
  */
 export const ROLES_REQUIRING_LOCAL_FIELD: readonly GlobalRoleName[] = [
   GlobalRole.PASTOR,
+];
+
+/** Club roles that handle the money of their section. */
+export const SECTION_TREASURY_ROLES: readonly ClubRoleName[] = [
+  ClubRole.TREASURER,
+  ClubRole.SECRETARY_TREASURER,
 ];

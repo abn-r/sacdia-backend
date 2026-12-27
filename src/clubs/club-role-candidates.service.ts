@@ -17,7 +17,7 @@ import {
   EcclesiasticalYearService,
   ecclesiasticalYearName,
 } from '../common/services/ecclesiastical-year.service';
-import { escapeLikeWildcards } from '../common/utils/escape-like';
+import { filterBySearch } from '../common/search/accent-insensitive';
 import {
   ClubRoleEligibilityService,
   type GuideMajorEligibility,
@@ -46,6 +46,7 @@ import {
 } from './club-role-rules';
 import type { RoleCandidatesQueryDto } from './dto/role-candidates-query.dto';
 import { clubTypeSectionKind } from './section-display';
+import { businessToday } from '../common/clock/business-today';
 
 const PHOTO_URL_TTL_SECONDS = 600;
 const GM_ADVANCED_ASSET_CODE = 'GM-02';
@@ -373,22 +374,10 @@ export class ClubRoleCandidatesService {
   ): Promise<BaseCandidate[]> {
     if (context.gmSectionId === null) return [];
 
-    const tokens = (filter.search ?? '')
-      .trim()
-      .split(/\s+/)
-      .filter(Boolean)
-      .map(escapeLikeWildcards);
     const userWhere: Prisma.usersWhereInput = {
       AND: [
         { OR: [{ dependent_profile: { is: null } }, VISIBLE_DEPENDENT] },
         ...(filter.userId ? [{ user_id: filter.userId }] : []),
-        ...tokens.map((token): Prisma.usersWhereInput => ({
-          OR: [
-            { name: { contains: token, mode: 'insensitive' } },
-            { paternal_last_name: { contains: token, mode: 'insensitive' } },
-            { maternal_last_name: { contains: token, mode: 'insensitive' } },
-          ],
-        })),
       ],
     };
     const yearIds = [context.year.year_id];
@@ -409,7 +398,7 @@ export class ClubRoleCandidatesService {
     );
     if (eligibleIds.length === 0) return [];
 
-    const [users, assignments] = await Promise.all([
+    const [eligibleUsers, assignments] = await Promise.all([
       this.prisma.users.findMany({
         where: { user_id: { in: eligibleIds } },
         select: {
@@ -428,12 +417,14 @@ export class ClubRoleCandidatesService {
       }),
     ]);
 
-    const nowDate = new Date();
-    const todayMs = Date.UTC(
-      nowDate.getUTCFullYear(),
-      nowDate.getUTCMonth(),
-      nowDate.getUTCDate(),
-    );
+    // Name search ignores case and accents, over the already loaded members.
+    const users = filterBySearch(eligibleUsers, filter.search, (user) => [
+      user.name,
+      user.paternal_last_name,
+      user.maternal_last_name,
+    ]);
+
+    const todayMs = businessToday().getTime();
     const gmStatusByUser = new Map<string, GmAnnualStatus>();
     for (const row of gmRows) {
       if (row.ecclesiastical_year_id !== context.year.year_id) continue;
@@ -566,6 +557,7 @@ export class ClubRoleCandidatesService {
         hasGmMembership: row.group !== 'not_enrolled',
         holdsRoleInTargetSection: row.holdsRoleInTargetSection,
         consentBlocked: consentBlock !== null && !consentBlock.verified,
+        birthdayMissing: !row.user.birthday,
         occupiedByRole: slotData.occupiedByRole,
         maxByRole: slotData.maxByRole,
       });
@@ -633,10 +625,7 @@ export class ClubRoleCandidatesService {
   private async loadInsurance(
     userId: string,
   ): Promise<{ active: boolean; expires_at: string | null } | null> {
-    const now = new Date();
-    const today = new Date(
-      Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()),
-    );
+    const today = businessToday();
     const [policies, assignments] = await Promise.all([
       this.prisma.member_insurances.findMany({
         where: { user_id: userId, active: true },

@@ -34,6 +34,8 @@ export interface AuditRequestContext {
   correlationId: string;
   explicitAuditRecorded: boolean;
   actingFor?: AuditActingFor;
+  /** Real `clubs.club_id` of the request, when the route does not carry it. */
+  clubId?: number;
 }
 
 const storage = new AsyncLocalStorage<AuditRequestContext>();
@@ -67,6 +69,13 @@ export function setAuditActingFor(actingFor: AuditActingFor): void {
   const context = storage.getStore();
   if (context) {
     context.actingFor = actingFor;
+  }
+}
+
+export function setAuditClubId(clubId: number | null | undefined): void {
+  const context = storage.getStore();
+  if (context && clubId) {
+    context.clubId = clubId;
   }
 }
 

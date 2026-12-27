@@ -55,8 +55,8 @@ const baseline = {
   'clubs/club-list-signals.service.ts':
     'workflowWhere|allowlist|1|ab8166469074',
   'clubs/club-role-candidates.queries.ts':
-    'workflowWhere|allowlist|5|d208ae353703',
-  'clubs/clubs.service.ts': 'effectiveWhere|T08|10|4d94594e019a',
+    'workflowWhere|allowlist|5|ab52328faa97',
+  'clubs/clubs.service.ts': 'effectiveWhere|T08|10|22bb744143d6',
   'clubs/director-designation.service.ts':
     'workflowWhere|allowlist|2|b32d443733e9',
   // Institutional certificate detail: club shown next to the applicant
@@ -99,6 +99,8 @@ const baseline = {
     'effectiveWhere|T08|1|262b9e188dcc',
   'common/services/authorization-context.service.ts':
     'effectiveWhere|T08|1|756a9b39f554',
+  'common/authorization/active-member-sections.ts':
+    'effectiveWhere|T09|2|b3599050c10d',
   'coordination/actor-section-scope.service.ts':
     'effectiveWhere|T09|1|fcb522b8aa1c',
   'coordination/coordination.service.ts': 'effectiveWhere|T08|2|4019a2c273a3',
@@ -110,7 +112,7 @@ const baseline = {
   'field-payment-orders/insurance-coverage-territory.service.ts':
     'effectiveWhere|T09|1|04e0b737bf59',
   'field-payment-orders/insurance-coverage.service.ts':
-    'effectiveWhere|T09|3|bdb510cc09f3',
+    'effectiveWhere|T09|3|1d5c928cf009',
   'guardianships/guardianship-queries.ts':
     'workflowWhere|allowlist|3|5acfc142566f',
   'guardianships/director-dependents.service.ts':
@@ -123,7 +125,7 @@ const baseline = {
   'honors/master-honors-evaluator.service.ts':
     'effectiveWhere|T08|2|637369e238ef',
   'honors/master-honors.service.ts': 'effectiveWhere|T08|2|2741ba22d4d7',
-  'insurance/insurance.service.ts': 'effectiveWhere|T09|3|d2a51bca41f2',
+  'insurance/insurance.service.ts': 'effectiveWhere|T09|3|c096d03cb707',
   'investiture/investiture.service.ts': 'effectiveWhere|T08|2|130ddfc774da',
   'investiture-requests/investiture-authorization-requests.service.ts':
     'historicalWhere|allowlist|5|619bfde7ccc3',
@@ -136,19 +138,19 @@ const baseline = {
   'membership-requests/membership-request-cancellation.ts':
     'workflowWhere|allowlist|2|fa70b81836f8',
   'membership-requests/membership-requests.service.ts':
-    'workflowWhere|allowlist|17|f9de19b84110',
+    'workflowWhere|allowlist|16|a90b46e56570',
   'monthly-reports/monthly-reports.service.ts':
     'effectiveWhere|T09|3|eb81d3c23f25',
   'notifications/notifications.processor.ts':
-    'effectiveWhere|T09|3|3bf28a58f9e2',
-  'notifications/notifications.service.ts': 'effectiveWhere|T09|2|12585f37569f',
+    'effectiveWhere|T09|3|01191f80dcbd',
+  'notifications/notifications.service.ts': 'effectiveWhere|T09|2|9b836c5428ba',
   'post-registration/post-registration.service.ts':
-    'workflowWhere|allowlist|4|4744c04f28ac',
+    'workflowWhere|allowlist|4|670ca6c112cc',
   'qr/qr.service.ts': 'effectiveWhere|T08|3|fb413b5f37eb',
   'rankings/member-rankings/services/enrollment-club-resolver.service.ts':
     'effectiveWhere|T08|1|11a310c43604',
   'rbac/rbac.service.ts': 'effectiveWhere|T08|5|84eb20317b9d',
-  'rbac/role-holder-assignment.ts': 'workflowWhere|allowlist|1|f807e02d5855',
+  'rbac/role-holder-assignment.ts': 'workflowWhere|allowlist|1|6330fca54eb1',
   'requests/requests.service.ts': 'effectiveWhere|T08|9|dfcece1b51a2',
   'scoring-categories/scoring-categories.service.ts':
     'effectiveWhere|T09|2|13fb6223b7d5',

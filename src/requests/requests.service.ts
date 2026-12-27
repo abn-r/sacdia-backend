@@ -1,3 +1,5 @@
+import { clubRoleLabel } from '../common/constants/club-directiva-roles';
+import { findSectionServiceRoles } from '../common/authorization/active-member-sections';
 import { Injectable, Logger } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
@@ -19,6 +21,7 @@ import { ActorSectionScopeService } from '../coordination/actor-section-scope.se
 import { ClubRoleEligibilityService } from '../club-role-eligibility/club-role-eligibility.service';
 import { assertAssignmentActivationAllowed } from '../membership-requests/assignment-activation-gate';
 import { ClubRole } from '../common/authorization/roles';
+import { businessToday } from '../common/clock/business-today';
 
 /**
  * Reading other people's requests: club staff who approve them
@@ -148,10 +151,12 @@ export class RequestsService {
         'Alguien quiere unirse a tu club',
         `${requesterName || 'Un miembro'} está esperando revisión para integrarse a tu club`,
         {
-          type: 'transfer',
+          // Members > Requests of the destination section, never the
+          // requester's own detail screen.
+          type: 'transfer_request_created',
           entity_id: result.transfer_request_id,
           status: 'pending',
-          route: `/transfer/${result.transfer_request_id}`,
+          clubSectionId: String(toSectionId),
         },
         'requests:transfer_created',
       );
@@ -404,11 +409,13 @@ export class RequestsService {
       const title =
         action === 'approved'
           ? 'Tu traslado fue aprobado'
-          : 'Tu traslado necesita revisión';
+          : 'Tu traslado fue rechazado';
       const body =
         action === 'approved'
           ? 'Ya puedes continuar tu camino en el nuevo club.'
-          : `Tu solicitud de traslado necesita revisión${comment ? ': ' + comment : '.'}`;
+          : comment
+            ? `Motivo: ${comment}`
+            : 'Puedes ver los detalles en Cambiar de club.';
 
       void this.notifications.notifySafe(
         request.user_id,
@@ -439,11 +446,19 @@ export class RequestsService {
     userId: string;
     status?: string;
     sectionId?: number;
+    mine?: boolean;
   }): Promise<Record<string, unknown>> {
     const where: Record<string, unknown> = {};
 
     if (filters?.status) {
       where.status = filters.status;
+    }
+
+    // What the person asked for themselves: a director must not find the
+    // requests of their club listed as their own.
+    if (filters?.mine) {
+      where.user_id = filters.userId;
+      return where;
     }
 
     if (filters?.sectionId) {
@@ -487,10 +502,11 @@ export class RequestsService {
     userId: string;
     status?: string;
     sectionId?: number;
+    mine?: boolean;
   }) {
     const where = await this.buildTransferListWhere(filters);
 
-    return this.prisma.club_transfer_requests.findMany({
+    const requests = await this.prisma.club_transfer_requests.findMany({
       where,
       include: {
         user: {
@@ -522,6 +538,40 @@ export class RequestsService {
       },
       orderBy: { created_at: 'desc' },
     });
+    return this.withFromRoles(requests);
+  }
+
+  /**
+   * `from_roles`: the service roles the person still holds in the section they
+   * are leaving, so the reviewer knows what the club loses. [] = only member.
+   */
+  private async withFromRoles<
+    T extends { user_id: string; from_section_id: number },
+  >(requests: T[]): Promise<Array<T & { from_roles: string[] }>> {
+    const rows = requests.length
+      ? await findSectionServiceRoles(
+          this.prisma,
+          requests.map((request) => ({
+            user_id: request.user_id,
+            club_section_id: request.from_section_id,
+          })),
+        )
+      : [];
+    return requests.map((request) => ({
+      ...request,
+      from_roles: [
+        ...new Set(
+          rows
+            .filter(
+              (row) =>
+                row.user_id === request.user_id &&
+                row.club_section_id === request.from_section_id,
+            )
+            .map((row) => row.roles?.role_name)
+            .filter((name): name is string => Boolean(name)),
+        ),
+      ],
+    }));
   }
 
   /**
@@ -596,7 +646,8 @@ export class RequestsService {
       throw new AppNotFoundException(ErrorCode.REQUEST_TRANSFER_NOT_FOUND);
     }
 
-    return request;
+    const [view] = await this.withFromRoles([request]);
+    return view;
   }
 
   /** Owner, or staff whose read scope covers the origin or destination. */
@@ -757,7 +808,7 @@ export class RequestsService {
         sectionId,
         ['director'],
         'Hay un rol pendiente por revisar',
-        `Revisa la solicitud para asignar ${result.role.role_name} a ${userName}`,
+        `Revisa la solicitud para asignar ${clubRoleLabel(result.role.role_name)} a ${userName}`,
         { type: 'assignment', entity_id: result.request_id, status: 'pending' },
         'requests:assignment_created',
       );
@@ -887,7 +938,7 @@ export class RequestsService {
             role_id: request.role_id,
             club_section_id: request.club_section_id,
             ecclesiastical_year_id: ecclesiasticalYearId,
-            start_date: new Date(),
+            start_date: businessToday(),
             active: true,
             status: 'active',
           },
@@ -988,12 +1039,12 @@ export class RequestsService {
 
     // Notify the requester and the target user about the decision
     try {
-      const roleName = request.role.role_name;
-      const title = action === 'approved' ? 'Rol aprobado' : 'Rol en revisión';
+      const roleName = clubRoleLabel(request.role.role_name);
+      const title = action === 'approved' ? 'Rol aprobado' : 'Rol rechazado';
       const body =
         action === 'approved'
           ? `La asignación del rol ${roleName} fue aprobada`
-          : `La asignación del rol ${roleName} necesita revisión${comment ? ': ' + comment : '.'}`;
+          : `La asignación del rol ${roleName} fue rechazada${comment ? ': ' + comment : '.'}`;
       const notifData = { type: 'assignment', entity_id: requestId, action };
 
       const assignmentSource = `requests:assignment_${action}`;
@@ -1320,10 +1371,11 @@ export class RequestsService {
     tx?: Parameters<Parameters<PrismaService['$transaction']>[0]>[0],
   ): Promise<number> {
     const prisma = tx ?? this.prisma;
+    const today = businessToday();
     const currentYear = await prisma.ecclesiastical_years.findFirst({
       where: {
-        start_date: { lte: new Date() },
-        end_date: { gte: new Date() },
+        start_date: { lte: today },
+        end_date: { gte: today },
       },
       select: { year_id: true },
     });

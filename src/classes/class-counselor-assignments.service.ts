@@ -14,6 +14,7 @@ import {
   UpdateClassCounselorAssignmentDto,
 } from './dto';
 import { ClubRole } from '../common/authorization/roles';
+import { businessToday } from '../common/clock/business-today';
 
 type CreateAssignmentParams = {
   clubId: number;
@@ -237,7 +238,7 @@ export class ClassCounselorAssignmentsService {
         exceptional: dto.exceptional ?? false,
         exception_reason: dto.exception_reason?.trim() || null,
         assigned_by_id: actorUserId,
-        start_date: dto.start_date ?? new Date(),
+        start_date: dto.start_date ?? businessToday(),
         end_date: dto.end_date ?? null,
         active: true,
       },
@@ -373,7 +374,7 @@ export class ClassCounselorAssignmentsService {
       where: { assignment_id: assignmentId },
       data: {
         active: false,
-        end_date: new Date(),
+        end_date: businessToday(),
         modified_at: new Date(),
       },
       select: this.assignmentSelect(),
@@ -418,10 +419,11 @@ export class ClassCounselorAssignmentsService {
   }
 
   private async getActiveEcclesiasticalYearId(): Promise<number> {
+    const today = businessToday();
     const year = await this.prisma.ecclesiastical_years.findFirst({
       where: {
-        start_date: { lte: new Date() },
-        end_date: { gte: new Date() },
+        start_date: { lte: today },
+        end_date: { gte: today },
       },
       select: { year_id: true },
       orderBy: { start_date: 'desc' },

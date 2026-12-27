@@ -20,6 +20,7 @@ import {
   CATALOG_CACHE_KEYS,
 } from '../catalogs/catalog-cache.service';
 import { decodeMultipartFileName } from '../common/utils/multipart-file-name';
+import { setAuditClubId } from '../audit-logs/audit-request-context';
 
 type InventoryEvidenceRow = {
   inventory_evidence_file_id: number;
@@ -319,6 +320,7 @@ export class InventoryService {
     if (!section) {
       throw new AppNotFoundException(ErrorCode.INVENTORY_SECTION_NOT_FOUND);
     }
+    setAuditClubId(section.main_club_id);
 
     // Crear item
     const item = await this.prisma.club_inventory.create({
@@ -376,11 +378,13 @@ export class InventoryService {
     // Verificar que el item existe
     const existingItem = await this.prisma.club_inventory.findUnique({
       where: { club_inventory_id: inventoryId },
+      include: { club_sections: { select: { main_club_id: true } } },
     });
 
     if (!existingItem) {
       throw new AppNotFoundException(ErrorCode.INVENTORY_NOT_FOUND);
     }
+    setAuditClubId(existingItem.club_sections?.main_club_id);
 
     // Si se actualiza la categoría, validar que existe
     if (dto.inventory_category_id) {
@@ -612,11 +616,13 @@ export class InventoryService {
   async delete(inventoryId: number, performedBy: string) {
     const item = await this.prisma.club_inventory.findUnique({
       where: { club_inventory_id: inventoryId },
+      include: { club_sections: { select: { main_club_id: true } } },
     });
 
     if (!item) {
       throw new AppNotFoundException(ErrorCode.INVENTORY_NOT_FOUND);
     }
+    setAuditClubId(item.club_sections?.main_club_id);
 
     await this.prisma.club_inventory.update({
       where: { club_inventory_id: inventoryId },

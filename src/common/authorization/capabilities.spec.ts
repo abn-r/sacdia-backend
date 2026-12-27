@@ -503,6 +503,29 @@ const ACTORS: Array<{
     ],
   },
   {
+    name: 'club treasurer',
+    fixture: resolvedFor({
+      globalRoles: ['user'],
+      club: { role: 'treasurer' },
+    }),
+    territory: {
+      level: 'open',
+      name: null,
+      division_id: null,
+      union_id: null,
+      local_field_id: null,
+    },
+    assignable: [],
+    capabilities: [
+      'camporee_orders.issue',
+      'club.administrative_staff',
+      'club.operational_staff',
+      'club.staff_mode',
+      'materials.pay_section_orders',
+      'scoring_categories.manage',
+    ],
+  },
+  {
     name: 'club member',
     fixture: resolvedFor({ globalRoles: ['user'], club: { role: 'member' } }),
     territory: {
@@ -551,7 +574,7 @@ describe('capabilities catalog', () => {
       ...CAPABILITY_KEYS,
     ]);
     expect([...CAPABILITY_KEYS]).toEqual(sorted([...CAPABILITY_KEYS]));
-    expect(CAPABILITY_KEYS).toHaveLength(66);
+    expect(CAPABILITY_KEYS).toHaveLength(67);
   });
 
   describe.each(ACTORS)(

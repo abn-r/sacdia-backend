@@ -1004,11 +1004,11 @@ describe('YearEndClosureService advance notices', () => {
     ]);
     expect(calls[1][3]).toEqual(expect.objectContaining({ window: 'd7' }));
     expect(ctx.service['i18n'].translate).toHaveBeenCalledWith(
-      'notifications.notifications.year_end.item_folders',
+      'notifications.notifications.year_end.item_folders_one',
       { lang: 'es', args: { count: 1 } },
     );
     expect(ctx.service['i18n'].translate).toHaveBeenCalledWith(
-      'notifications.notifications.year_end.item_insurance_proofs',
+      'notifications.notifications.year_end.item_insurance_proofs_one',
       { lang: 'es', args: { count: 1 } },
     );
   });

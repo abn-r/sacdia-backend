@@ -72,6 +72,8 @@ export interface FinanceClubScope {
   /** Sections the caller may see, already narrowed by the requested section. */
   sections: Array<{ club_section_id: number; name: string }>;
   sectionIds: number[];
+  /** True when the caller only sees their own section of the club. */
+  ownSectionOnly?: boolean;
 }
 
 const ZERO_TOTALS: FinanceTotals = {
@@ -150,6 +152,7 @@ export class FinanceAggregationService {
         club: { club_id: club.club_id, name: club.name },
         sections,
         sectionIds: [userSectionId],
+        ownSectionOnly: true,
       };
     }
 

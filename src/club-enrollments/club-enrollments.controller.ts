@@ -111,7 +111,12 @@ export class ClubEnrollmentsController {
   // the same club_instances:read an adult member does; the list above stays
   // unscoped (nothing in the app uses it).
   @ActingScope('member:read')
-  @RequirePermissions('club_instances:read')
+  // reports:read too: the treasurer opens monthly reports, which need the
+  // current enrollment. Same section reach, read only.
+  @RequirePermissions({
+    permissions: ['club_instances:read', 'reports:read'],
+    mode: 'any',
+  })
   @AuthorizationResource({
     type: 'club_section',
     clubIdParam: 'clubId',

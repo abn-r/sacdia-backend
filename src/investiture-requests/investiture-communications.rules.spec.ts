@@ -7,6 +7,7 @@ import {
 } from './investiture-dispatch';
 import {
   INVESTITURE_PERSON_INVESTED_TEXT,
+  INVESTITURE_PERSON_INVESTED_TEXT,
   INVESTITURE_PERSON_REJECTED_TEXT,
   INVESTITURE_WINDOW_CLOSED_REMINDER,
   dueReminders,
@@ -1233,6 +1234,27 @@ describe('backend cierre reminders and results', () => {
     );
     expect(drafts.find((draft) => draft.recipientUserId === BRUNO)?.body).toBe(
       INVESTITURE_PERSON_REJECTED_TEXT,
+    );
+  });
+});
+
+describe('resultDrafts class name', () => {
+  it('names the class in the person notice', () => {
+    const drafts = resultDrafts({
+      requestId: 'r-1',
+      sectionId: 1,
+      yearId: 1,
+      actorName: 'Pastor',
+      officers: [],
+      invested: [
+        { personId: 'p-1', userId: 'u-1', name: 'Ana', className: 'Amigo' },
+      ],
+      rejectedByPerson: [],
+      rejectedBySystem: [],
+    });
+
+    expect(drafts[0].body).toBe(
+      `Clase Amigo. ${INVESTITURE_PERSON_INVESTED_TEXT}`,
     );
   });
 });

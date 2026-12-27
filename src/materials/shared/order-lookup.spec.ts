@@ -79,6 +79,20 @@ describe('resolveOrderId', () => {
     );
   });
 
+  it('the board of a section also finds its orders', async () => {
+    prisma.materialOrder.findMany.mockResolvedValue([{ id: 'o1' }]);
+    const board = buildMaterialsActor('owner', { level: 'open' }, [], 5);
+    await resolveOrderId(prisma as never, lookupScopeFor(board), 'SOL1');
+    expect(prisma.materialOrder.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          folio_referencia: 'SOL1',
+          OR: [{ created_by: 'owner' }, { club_section_id: 5 }],
+        },
+      }),
+    );
+  });
+
   it('answers 404 order_not_found outside the reach (no hit)', async () => {
     prisma.materialOrder.findMany.mockResolvedValue([]);
     await expect(

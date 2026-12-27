@@ -1065,6 +1065,21 @@ export class AdminGeographyService {
     const name = dto.name ? this.normalizeName(dto.name) : undefined;
     const nextDistrictId = dto.district_id ?? current.districlub_type_id;
 
+    // A club's district must be its church's district (CLUB_LOCATION_MISMATCH),
+    // so the church cannot move away from its clubs.
+    if (nextDistrictId !== current.districlub_type_id) {
+      const clubs = await this.prisma.clubs.count({
+        where: { church_id: churchId, active: true },
+      });
+      if (clubs > 0) {
+        throw catalogInUseConflict(
+          ErrorCode.ADMIN_CHURCH_MOVE_HAS_ACTIVE_CLUBS,
+          churchId,
+          clubs,
+        );
+      }
+    }
+
     if (name) {
       const existingChurch = await this.prisma.churches.findFirst({
         where: {

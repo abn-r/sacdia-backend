@@ -14,14 +14,14 @@ import type { PrismaService } from '../prisma/prisma.service';
 
 type Handler = 'create' | 'findAll' | 'findCurrent' | 'update';
 
-const PERMISSION_BY_HANDLER: Record<Handler, string> = {
-  create: 'club_instances:create',
-  findAll: 'club_instances:read',
-  findCurrent: 'club_instances:read',
-  update: 'club_instances:update',
+const PERMISSIONS_BY_HANDLER: Record<Handler, string[]> = {
+  create: ['club_instances:create'],
+  findAll: ['club_instances:read'],
+  findCurrent: ['club_instances:read', 'reports:read'],
+  update: ['club_instances:update'],
 };
 
-const HANDLERS = Object.keys(PERMISSION_BY_HANDLER) as Handler[];
+const HANDLERS = Object.keys(PERMISSIONS_BY_HANDLER) as Handler[];
 
 describe('ClubEnrollmentsController section binding', () => {
   const proto = ClubEnrollmentsController.prototype;
@@ -39,7 +39,7 @@ describe('ClubEnrollmentsController section binding', () => {
         });
         expect(
           Reflect.getMetadata(PERMISSIONS_KEY, proto[handler]).permissions,
-        ).toEqual([PERMISSION_BY_HANDLER[handler]]);
+        ).toEqual(PERMISSIONS_BY_HANDLER[handler]);
       },
     );
   });
@@ -59,7 +59,7 @@ describe('ClubEnrollmentsController section binding', () => {
       ...clubAssignmentEffectivityArgs(),
     );
 
-    const permissions = Object.values(PERMISSION_BY_HANDLER);
+    const permissions = Object.values(PERMISSIONS_BY_HANDLER).flat();
     const resolvedDirector = {
       authorization: {
         grants: {

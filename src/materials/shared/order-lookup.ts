@@ -2,7 +2,7 @@ import { NotFoundException } from '@nestjs/common';
 import type { PrismaService } from '../../prisma/prisma.service';
 import { AppConflictException } from '../../common/errors/app.exception';
 import { ErrorCode } from '../../common/errors/error-codes';
-import type { MaterialsActor } from './materials-actor';
+import { clubOrdersWhere, type MaterialsActor } from './materials-actor';
 
 const UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -11,15 +11,22 @@ export function isUuid(value: string): boolean {
   return UUID_RE.test(value);
 }
 
-/** Where a folio is searched: only the caller's orders, or a set of fields. */
+/**
+ * Where a folio is searched: the caller's orders, plus those of their section
+ * when they may read them, or a set of fields.
+ */
 export type OrderLookupScope =
-  | { kind: 'own'; userId: string }
+  | { kind: 'own'; userId: string; clubSectionId?: number | null }
   | { kind: 'reach'; localFieldIds: number[] | 'all' };
 
-/** Club callers only find their own orders; panel callers, their reach. */
+/** Club callers find what they may read; panel callers, their reach. */
 export function lookupScopeFor(actor: MaterialsActor): OrderLookupScope {
   return actor.mode === 'club'
-    ? { kind: 'own', userId: actor.userId }
+    ? {
+        kind: 'own',
+        userId: actor.userId,
+        clubSectionId: actor.readClubSectionId,
+      }
     : { kind: 'reach', localFieldIds: actor.readLocalFieldIds };
 }
 
@@ -41,7 +48,13 @@ export async function resolveOrderId(
 
   const where: Record<string, unknown> = { folio_referencia: folioOrId };
   if (scope.kind === 'own') {
-    where.created_by = scope.userId;
+    Object.assign(
+      where,
+      clubOrdersWhere({
+        userId: scope.userId,
+        readClubSectionId: scope.clubSectionId ?? null,
+      }),
+    );
   } else if (scope.localFieldIds !== 'all') {
     where.local_field_id = { in: scope.localFieldIds };
   }

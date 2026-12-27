@@ -124,9 +124,22 @@ export async function assertAssignmentActivationAllowed(
   tx: Prisma.TransactionClient,
   userId: string,
 ): Promise<void> {
-  if (!(await isAssignmentActivationAllowed(tx, userId))) {
-    throw new AppConflictException(ErrorCode.MR_CONSENT_NOT_VERIFIED);
-  }
+  if (await isAssignmentActivationAllowed(tx, userId)) return;
+
+  // Still refused either way; an unknown age just needs a different fix than a
+  // minor's consent.
+  const user = await tx.users.findUnique({
+    where: { user_id: userId },
+    select: {
+      birthday: true,
+      dependent_profile: { select: { user_id: true } },
+    },
+  });
+  throw new AppConflictException(
+    user && !user.birthday && !user.dependent_profile
+      ? ErrorCode.USER_BIRTHDAY_REQUIRED
+      : ErrorCode.MR_CONSENT_NOT_VERIFIED,
+  );
 }
 
 /**

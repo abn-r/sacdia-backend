@@ -90,6 +90,16 @@ const makePrismaMock = () => ({
     create: jest.fn(),
     update: jest.fn(),
   },
+  finances_categories: {
+    findFirst: jest.fn(),
+    create: jest.fn().mockResolvedValue({ finance_category_id: 1 }),
+    findUniqueOrThrow: jest.fn().mockResolvedValue({}),
+  },
+  inventory_categories: {
+    findFirst: jest.fn(),
+    create: jest.fn().mockResolvedValue({ inventory_category_id: 1 }),
+    findUniqueOrThrow: jest.fn().mockResolvedValue({}),
+  },
   honors: {
     findMany: jest.fn(),
     findFirst: jest.fn(),
@@ -971,6 +981,39 @@ describe('AdminPhaseECatalogsService', () => {
       expect(
         txMock.master_honors.update.mock.calls[0][0].data,
       ).not.toHaveProperty('active');
+    });
+  });
+
+  describe('active defaults to true on create', () => {
+    it('finance category', async () => {
+      await service.createFinanceCategory(
+        { name: 'Cuotas', type: 0 },
+        ACTOR_ID,
+      );
+
+      expect(
+        txMock.finances_categories.create.mock.calls[0][0].data.active,
+      ).toBe(true);
+    });
+
+    it('inventory category', async () => {
+      await service.createInventoryCategory({ name: 'Carpas' }, ACTOR_ID);
+
+      expect(
+        txMock.inventory_categories.create.mock.calls[0][0].data.active,
+      ).toBe(true);
+    });
+
+    it('master honor', async () => {
+      txMock.master_honors.create.mockResolvedValue({ master_honor_id: 1 });
+
+      await service
+        .createMasterHonor({ name: 'Acuática' }, ACTOR_ID)
+        .catch(() => undefined);
+
+      expect(txMock.master_honors.create.mock.calls[0][0].data.active).toBe(
+        true,
+      );
     });
   });
 });

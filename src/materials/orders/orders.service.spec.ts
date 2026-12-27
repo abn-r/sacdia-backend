@@ -16,8 +16,11 @@ const operator = (lf = 9): MaterialsActor =>
 const superAdmin = () => buildMaterialsActor('sa1', { level: 'all' });
 const supervisor = (): MaterialsActor =>
   buildMaterialsActor('sv1', { level: 'union', unionId: 2 }, [9, 10]);
-const club = (userId = 'owner'): MaterialsActor =>
-  buildMaterialsActor(userId, { level: 'open' });
+const club = (
+  userId = 'owner',
+  sectionId: number | null = null,
+): MaterialsActor =>
+  buildMaterialsActor(userId, { level: 'open' }, [], sectionId);
 
 function line(over: Record<string, unknown> = {}) {
   return {
@@ -168,6 +171,26 @@ describe('OrdersService.list', () => {
     await service.list({}, club('owner'), 9);
     const { where } = prisma.materialOrder.findMany.mock.calls[0][0];
     expect(where.AND).toEqual([{ created_by: 'owner' }, { local_field_id: 9 }]);
+  });
+
+  it('club board: own orders and those of their section, in list and history', async () => {
+    const { service, prisma } = makeService();
+    await service.list({}, club('treasurer', 5), 9);
+    await service.historial({}, 'treasurer', 9, 5);
+    const expected = [
+      { OR: [{ created_by: 'treasurer' }, { club_section_id: 5 }] },
+      { local_field_id: 9 },
+    ];
+    const calls = prisma.materialOrder.findMany.mock.calls;
+    expect(calls[0][0].where.AND).toEqual(expected);
+    expect(calls[1][0].where.AND).toEqual(expected);
+  });
+
+  it('each row says who made the order', async () => {
+    const { service, prisma } = makeService();
+    prisma.materialOrder.findMany.mockResolvedValue([orderRow()]);
+    const { data } = await service.list({}, club('treasurer', 5), 9);
+    expect(data[0].created_by).toBe('owner');
   });
 
   it('operate: restricts to its own field', async () => {
@@ -1244,6 +1267,18 @@ describe('OrdersService.cancel', () => {
     await expect(
       service.cancel(ORDER_ID, { cancel_reason: 'x' }, club('owner')),
     ).resolves.toBeDefined();
+  });
+
+  it('the board of the section reads the order but cannot cancel it (403)', async () => {
+    const { service, prisma } = makeService();
+    prisma.materialOrder.findUnique.mockResolvedValue(orderRow());
+    await expect(
+      service.cancel(ORDER_ID, { cancel_reason: 'x' }, club('treasurer', 5)),
+    ).rejects.toMatchObject({ response: { code: 'order_access_denied' } });
+    expect(prisma.materialOrder.update).not.toHaveBeenCalled();
+    await expect(
+      service.cancel(ORDER_ID, { cancel_reason: 'x' }, club('treasurer', 6)),
+    ).rejects.toMatchObject({ response: { code: 'order_not_found' } });
   });
 
   it("club cannot cancel another club's order (404) nor an approved one (403)", async () => {

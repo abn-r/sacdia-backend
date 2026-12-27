@@ -97,6 +97,7 @@ describe('ClubsService role mutations: durable audit with the real actor', () =>
     prisma.$transaction.mockImplementation(async (cb: (tx: any) => any) => {
       const staged: string[] = [];
       const tx = {
+        users_pr: { updateMany: closeRegistration },
         club_role_assignments: {
           create: jest.fn(async (args: { data: unknown }) => {
             staged.push('create');
@@ -165,6 +166,7 @@ describe('ClubsService role mutations: durable audit with the real actor', () =>
     jest.spyOn(service as any, 'validateRoleSlot').mockResolvedValue(undefined);
   });
 
+  const closeRegistration = jest.fn();
   let currentRole = 'secretary';
   let updatedOver: Record<string, unknown> = {};
 
@@ -172,6 +174,7 @@ describe('ClubsService role mutations: durable audit with the real actor', () =>
     beforeEach(() => {
       currentRole = roleName;
       updatedOver = {};
+      closeRegistration.mockReset().mockResolvedValue({ count: 0 });
       prisma.roles.findUnique.mockResolvedValue({ role_name: roleName });
       prisma.roles.findFirst.mockResolvedValue({ role_id: `role-${roleName}` });
       prisma.club_role_assignments.findUnique.mockResolvedValue(row(roleName));
@@ -189,6 +192,10 @@ describe('ClubsService role mutations: durable audit with the real actor', () =>
         ACTOR,
       );
 
+      // Only a director may be named without having asked to join a club.
+      expect(closeRegistration).toHaveBeenCalledTimes(
+        roleName === 'director' ? 1 : 0,
+      );
       expect(assertCanMutate).toHaveBeenCalledWith(
         expect.objectContaining({
           actorUserId: ACTOR,

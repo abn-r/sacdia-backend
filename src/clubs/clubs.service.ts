@@ -3,7 +3,10 @@ import { randomUUID } from 'node:crypto';
 import { isUUID } from 'class-validator';
 import { PrismaService } from '../prisma/prisma.service';
 import { Prisma } from '@prisma/client';
-import { escapeLikeWildcards } from '../common/utils/escape-like';
+import {
+  accentInsensitiveMatchSql,
+  searchTokens,
+} from '../common/search/accent-insensitive';
 import {
   CreateClubDto,
   UpdateClubDto,
@@ -79,6 +82,7 @@ import {
   type ClubListSignalFilter,
 } from './club-list-signals.types';
 import type { ResolvedAuthorizationProfile } from '../common/services/authorization-context.service';
+import { businessToday } from '../common/clock/business-today';
 
 /**
  * How `GET /clubs` scopes the list.
@@ -207,7 +211,7 @@ export class ClubsService {
       }),
       ...(filters?.churchId && { church_id: filters.churchId }),
       ...(filters?.active !== undefined && { active: filters.active }),
-      ...this.buildClubListSearchWhere(filters?.search),
+      ...(await this.buildClubListSearchWhere(filters?.search)),
     };
 
     let where: Prisma.clubsWhereInput = clientWhere;
@@ -303,24 +307,23 @@ export class ClubsService {
 
   // Matches the club name or the name of its church, district or local
   // field, so the admin list search keeps working across every page.
-  private buildClubListSearchWhere(
+  private async buildClubListSearchWhere(
     search: string | undefined,
-  ): Prisma.clubsWhereInput {
-    const trimmed = search?.trim();
-    if (!trimmed) return {};
-    const match = {
-      contains: escapeLikeWildcards(trimmed),
-      mode: 'insensitive' as const,
-    };
-
-    return {
-      OR: [
-        { name: match },
-        { churches: { name: match } },
-        { districts: { name: match } },
-        { local_fields: { name: match } },
-      ],
-    };
+  ): Promise<Prisma.clubsWhereInput> {
+    const tokens = searchTokens(search);
+    if (tokens.length === 0) return {};
+    // Prisma cannot fold accents, so the matching clubs are found in SQL first.
+    const matches = await this.prisma.$queryRaw<{ club_id: number }[]>(
+      Prisma.sql`SELECT c.club_id FROM clubs c
+        LEFT JOIN churches ch ON ch.church_id = c.church_id
+        LEFT JOIN districts d ON d.districlub_type_id = c.districlub_type_id
+        LEFT JOIN local_fields lf ON lf.local_field_id = c.local_field_id
+        WHERE ${accentInsensitiveMatchSql(
+          ['c.name', 'ch.name', 'd.name', 'lf.name'],
+          tokens,
+        )}`,
+    );
+    return { club_id: { in: matches.map((match) => match.club_id) } };
   }
 
   /**
@@ -814,10 +817,16 @@ export class ClubsService {
     return { club_type_id: section.club_type_id ?? null };
   }
 
-  async getAssignableRoles(clubId: number, sectionId: number, userId: string) {
+  async getAssignableRoles(
+    clubId: number,
+    sectionId: number,
+    userId: string,
+    actorUserId: string,
+  ) {
     await this.assertSectionBelongsToClub(clubId, sectionId);
     // Do not let `club_roles:read` holders probe the GM eligibility of
-    // arbitrary users: the target must hold an assignment in this section.
+    // arbitrary users: the target must hold an assignment in this section,
+    // unless the actor can name its first director (who comes from outside).
     const assignmentCount = await this.prisma.club_role_assignments.count({
       where: {
         user_id: userId,
@@ -825,7 +834,10 @@ export class ClubsService {
         OR: [{ status: null }, { status: { not: 'deleted' } }],
       },
     });
-    if (assignmentCount === 0) {
+    if (
+      assignmentCount === 0 &&
+      !(await this.canSucceedSectionDirector(actorUserId, sectionId))
+    ) {
       throw new AppNotFoundException(ErrorCode.GUARD_ASSIGNMENT_NOT_FOUND);
     }
     return this.roleEligibility.listAssignableRoles({
@@ -932,6 +944,8 @@ export class ClubsService {
               paternal_last_name: true,
               maternal_last_name: true,
               user_image: true,
+              // So a role title agrees with the person: Secretaria, Tesorera.
+              gender: true,
               // Read only to compute `age`; the date itself is not returned.
               birthday: true,
             },
@@ -1013,6 +1027,23 @@ export class ClubsService {
       classByUserId: guideMajorClassByUserId,
     } = guideMajor;
 
+    // Every service role each person holds here (one list row per assignment),
+    // so no second role stays hidden behind the one a client shows.
+    const clubRolesByUserId = new Map<
+      string,
+      Array<{ assignment_id: string; role_name: string }>
+    >();
+    for (const member of members) {
+      const roleName = member.roles?.role_name;
+      if (!roleName || roleName === ClubRole.MEMBER) continue;
+      const roles = clubRolesByUserId.get(member.user_id) ?? [];
+      roles.push({
+        assignment_id: member.assignment_id,
+        role_name: roleName,
+      });
+      clubRolesByUserId.set(member.user_id, roles);
+    }
+
     return Promise.all(
       members.map(async (member) => {
         const user = member.users;
@@ -1052,6 +1083,7 @@ export class ClubsService {
 
         return {
           ...member,
+          club_roles: clubRolesByUserId.get(member.user_id) ?? [],
           age,
           // Read-only badge for the roles that already see the member list.
           release_status: releasePending ? ('pending' as const) : null,
@@ -1087,8 +1119,6 @@ export class ClubsService {
       throw new AppBadRequestException(ErrorCode.CLUB_SECTION_ID_REQUIRED);
     }
 
-    const startDate = dto.start_date ?? new Date();
-    this.assertValidRoleDateRange(startDate, dto.end_date);
     const roleId = await this.resolveRoleId(dto);
     const targetRoleName = await this.resolveRoleName(roleId);
     await this.sectionRoleMutation.assertCanMutate({
@@ -1101,6 +1131,8 @@ export class ClubsService {
     const auditContext = await this.resolveRoleAuditContext(
       dto.club_section_id,
     );
+    const startDate = dto.start_date ?? auditContext.today;
+    this.assertValidRoleDateRange(startDate, dto.end_date);
     const ecclesiasticalYearId =
       dto.ecclesiastical_year_id ??
       (await this.getActiveEcclesiasticalYearId());
@@ -1160,6 +1192,9 @@ export class ClubsService {
           roles: { select: { role_name: true } },
         },
       });
+      if (targetRoleName === ClubRole.DIRECTOR) {
+        await this.closeClubSelection(tx, dto.user_id);
+      }
       const fullName = [created.users?.name, created.users?.paternal_last_name]
         .filter(Boolean)
         .join(' ');
@@ -1436,7 +1471,7 @@ export class ClubsService {
         data: {
           active: false,
           status: 'ended',
-          end_date: new Date(),
+          end_date: auditContext.today,
           modified_at: new Date(),
         },
         select: {
@@ -1523,7 +1558,7 @@ export class ClubsService {
     }
 
     const auditContext = await this.resolveRoleAuditContext(sectionId);
-    const startDate = dto.start_date ?? auditContext.now;
+    const startDate = dto.start_date ?? auditContext.today;
 
     const result = await this.prisma.$transaction(async (tx) => {
       const current = await tx.club_role_assignments.findUnique({
@@ -1710,7 +1745,8 @@ export class ClubsService {
       );
     }
 
-    const startDate = dto.start_date ?? new Date();
+    const auditContext = await this.resolveRoleAuditContext(sectionId);
+    const startDate = dto.start_date ?? auditContext.today;
 
     const created = await this.prisma.$transaction(async (tx) => {
       await this.roleEligibility.assertAssignment({
@@ -1750,12 +1786,26 @@ export class ClubsService {
           status: 'active',
           club_section_id: sectionId,
         },
-        select: {
-          assignment_id: true,
-          user_id: true,
-          club_section_id: true,
+        include: {
+          users: { select: { name: true, paternal_last_name: true } },
+          roles: { select: { role_name: true } },
         },
       });
+      await this.closeClubSelection(tx, dto.user_id);
+      await this.criticalAudit.write(
+        tx,
+        this.buildRoleAuditEvent({
+          action: 'CLUB_ROLE_ASSIGNED',
+          actorUserId,
+          assignmentId: created.assignment_id,
+          targetUserId: created.user_id,
+          clubSectionId: sectionId,
+          context: auditContext,
+          before: {},
+          after: this.roleAuditSnapshot(created),
+          summary: `Asignado ${created.roles.role_name}: ${this.fullName(created.users) || created.user_id}`,
+        }),
+      );
       return created;
     });
 
@@ -1940,7 +1990,7 @@ export class ClubsService {
           ? this.prisma.activities.findMany({
               where: {
                 club_section_id: { in: sectionIds },
-                activity_date: { gte: now },
+                activity_date: { gte: businessToday(now) },
                 active: true,
               },
               include: {
@@ -2361,6 +2411,30 @@ export class ClubsService {
   }
 
   /**
+   * A first director may be named without a membership request. Their only
+   * registration step left can be choosing a club, which no longer applies;
+   * the app would keep asking for it. Photo and personal data stay required.
+   */
+  private async closeClubSelection(
+    tx: Prisma.TransactionClient,
+    userId: string,
+  ): Promise<void> {
+    await tx.users_pr.updateMany({
+      where: {
+        user_id: userId,
+        complete: false,
+        profile_picture_complete: true,
+        personal_info_complete: true,
+      },
+      data: {
+        club_selection_complete: true,
+        complete: true,
+        date_completed: new Date(),
+      },
+    });
+  }
+
+  /**
    * Club + local field + business date of the section's local field, resolved
    * before the transaction. An unusable local-field timezone falls back to the
    * institutional one (an audit write must not fail on bad geography data).
@@ -2389,6 +2463,7 @@ export class ClubsService {
         clubId: undefined,
         localFieldId: null as number | null,
         now: new Date(),
+        today: businessToday(),
         temporal: undefined,
       };
     }
@@ -2404,6 +2479,7 @@ export class ClubsService {
       clubId: club.club_id,
       localFieldId: club.local_field_id,
       now: context.now,
+      today: businessToday(context.now, timezone),
       temporal: {
         businessDate: context.businessDate,
         businessTimezone: context.businessTimeZone,
@@ -2531,6 +2607,19 @@ export class ClubsService {
 
   private utcDay(date: Date) {
     return Math.floor(date.getTime() / 86400000);
+  }
+
+  private async canSucceedSectionDirector(
+    actorUserId: string,
+    sectionId: number,
+  ): Promise<boolean> {
+    try {
+      await this.assertCanSucceedSectionDirector(actorUserId, sectionId);
+      return true;
+    } catch (error) {
+      if (error instanceof AppForbiddenException) return false;
+      throw error;
+    }
   }
 
   private async assertCanSucceedSectionDirector(

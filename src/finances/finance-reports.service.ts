@@ -430,7 +430,10 @@ export class FinanceReportsService {
       total: r.total,
     });
 
-    const sectionFiltered = query.club_section_id != null;
+    // A section director never asked for a section, yet the report only covers
+    // theirs: it must not claim «Todas las secciones».
+    const sectionFiltered =
+      query.club_section_id != null || scope.ownSectionOnly === true;
     const sectionLabel = sectionFiltered
       ? scope.sections.map((s) => s.name).join(', ')
       : 'Todas las secciones';

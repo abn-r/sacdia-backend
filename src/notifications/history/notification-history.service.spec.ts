@@ -256,6 +256,10 @@ describe('NotificationHistoryService', () => {
     // The manual predicate is a literal so the partial indexes match.
     const firstQuery = prisma.$queryRaw.mock.calls[0][0] as Prisma.Sql;
     expect(firstQuery.sql).toContain("l.source LIKE 'admin:%'");
+    // The year-end notices share the prefix but the system sends them.
+    expect(firstQuery.sql).toContain(
+      "NOT starts_with(l.source, 'admin:year_')",
+    );
   });
 
   it('returns no remaining days when the window is exhausted', async () => {

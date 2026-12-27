@@ -1,12 +1,23 @@
 import {
   accentInsensitiveMatchSql,
   escapeLike,
+  filterBySearch,
   foldAccents,
   foldedColumnSql,
   searchTokens,
 } from './accent-insensitive';
 
 describe('accent-insensitive search', () => {
+  it('filters loaded rows ignoring case and accents, all words required', () => {
+    const rows = [{ name: 'Ácaro del polvo' }, { name: 'Polen' }];
+    const names = (row: { name: string }) => [row.name];
+
+    expect(filterBySearch(rows, 'acaro POLVO', names)).toEqual([rows[0]]);
+    expect(filterBySearch(rows, 'zzzz', names)).toEqual([]);
+    expect(filterBySearch(rows, '  ', names)).toEqual(rows);
+    expect(filterBySearch(rows, undefined, names)).toEqual(rows);
+  });
+
   it('folds accents in the search term', () => {
     expect(foldAccents('Pérez Núñez Çağla São')).toBe('Perez Nunez Cagla Sao');
   });

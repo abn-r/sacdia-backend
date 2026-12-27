@@ -77,7 +77,7 @@ export class CamporeeEventTemplatesService {
         [GlobalRole.DIRECTOR_UNION, GlobalRole.ASSISTANT_UNION] as string[]
       ).includes(g.role_name),
     );
-    return (grant as any)?.union_id ?? null;
+    return grant?.scope.union ? Number(grant.scope.union.id) : null;
   }
 
   /**
@@ -91,7 +91,7 @@ export class CamporeeEventTemplatesService {
         g.role_name,
       ),
     );
-    return (grant as any)?.local_field_id ?? null;
+    return grant?.scope.local_field ? Number(grant.scope.local_field.id) : null;
   }
 
   /**

@@ -12,7 +12,11 @@ import {
   buildReportClubSectionWhere,
   resolveReportVisibilityScopeForActor,
 } from './report-visibility-scope';
-import { loadOwedMonths, owesPeriod } from './operating-sections';
+import {
+  loadOwedMonths,
+  OWING_ENROLLMENT_STATUSES,
+  owesPeriod,
+} from './operating-sections';
 import { MONTHLY_REPORT_CLOSED_UNDELIVERED } from '../year-end/year-end-closure.types';
 import {
   ecclesiasticalQuarters,
@@ -187,7 +191,8 @@ export function quarterlyPeriods(
  * one ecclesiastical year. Visibility is the SAME as the admin report lists
  * (resolveReportVisibilityScopeForActor): territory for territorial roles,
  * coordinator_assignments for coordinators, the active club section
- * otherwise. Monthly counts use only the sections in that scope. Quarterly
+ * otherwise. Monthly counts use only the enrolled sections in that scope,
+ * like the delivery board and the panel home. Quarterly
  * and annual reports belong to a SECTION: each section in scope that should
  * have one for a period (it has an applicable month in it, and it is active,
  * which the scope already requires) adds one expected report to its club's
@@ -337,6 +342,8 @@ export class ReportsComplianceService {
         where: {
           ecclesiastical_year_id: ecclesiasticalYear.year_id,
           club_section_id: { in: sectionIds },
+          // Only enrolled sections add to the monthly totals.
+          status: { in: OWING_ENROLLMENT_STATUSES },
         },
         select: {
           club_enrollment_id: true,

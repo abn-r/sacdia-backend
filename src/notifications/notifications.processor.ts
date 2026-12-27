@@ -128,6 +128,8 @@ export interface SendToSectionRoleJobData {
   body: string;
   data?: Record<string, string>;
   source?: string;
+  /** Who caused the event: not notified of their own action. */
+  excludeUserId?: string;
 }
 
 export interface SendToGlobalRoleJobData {
@@ -369,7 +371,15 @@ export class NotificationsProcessor
   // ---------------------------------------------------------------------------
 
   private async handleSendToSectionRole(job: Job<SendToSectionRoleJobData>) {
-    const { clubSectionId, roleNames, title, body, data, source } = job.data;
+    const {
+      clubSectionId,
+      roleNames,
+      title,
+      body,
+      data,
+      source,
+      excludeUserId,
+    } = job.data;
 
     // Step 1: Resolve target users by role — genuine empty set is a hard stop.
     const assignments = await this.prisma.club_role_assignments.findMany({
@@ -378,6 +388,7 @@ export class NotificationsProcessor
         active: true,
         status: 'active',
         roles: { role_name: { in: roleNames } },
+        ...(excludeUserId ? { user_id: { not: excludeUserId } } : {}),
       },
       select: { user_id: true },
     });

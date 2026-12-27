@@ -203,7 +203,7 @@ ON CONFLICT (role_id, permission_id) DO NOTHING;
 -- ============================
 -- Counselor inherits ALL member permissions plus additional ones
 -- for managing their unit members' progress and viewing detailed profiles.
--- Additional over MEMBER: users:read_detail, classes:update, units:update,
+-- Additional over MEMBER: users:read_detail, classes:update,
 -- club_roles:read, insurance:read
 
 DELETE FROM role_permissions
@@ -276,8 +276,6 @@ WHERE r.role_name = 'counselor'
     'users:read_detail',
     -- Validate/return class progress for members in their classes
     'classes:submit_progress',
-    -- Assign weekly scores/points for unit meetings
-    'units:update',
     -- Scoring Categories (manage)
     'scoring_categories:manage',
     -- Member of the Month
@@ -611,8 +609,6 @@ WHERE r.role_name = 'treasurer'
     'users:read_detail',
     -- Validate/return class progress
     'classes:submit_progress',
-    -- Assign weekly scores/points for unit meetings
-    'units:update',
     -- Scoring Categories (manage)
     'scoring_categories:manage',
     -- Member of the Month
@@ -1887,13 +1883,15 @@ WHERE rp.role_id = r.role_id
   AND p.permission_name = 'annual_folders:evaluate';
 
 -- ============================
--- units:create / units:delete — create is club management; delete is direction
+-- units:create / units:delete — create is club management; delete is the
+-- director only. The treasurer reads units and the counselor works on the units
+-- they lead (migration 20261226130000_units_role_matrix).
 -- ============================
 INSERT INTO role_permissions (role_permission_id, role_id, permission_id)
 SELECT gen_random_uuid(), r.role_id, p.permission_id
 FROM roles r
 CROSS JOIN permissions p
-WHERE r.role_name IN ('secretary', 'secretary-treasurer', 'deputy-director', 'director', 'treasurer')
+WHERE r.role_name IN ('secretary', 'secretary-treasurer', 'deputy-director', 'director')
   AND r.role_category = 'CLUB'
   AND r.active = true
   AND p.active = true
@@ -1904,7 +1902,7 @@ INSERT INTO role_permissions (role_permission_id, role_id, permission_id)
 SELECT gen_random_uuid(), r.role_id, p.permission_id
 FROM roles r
 CROSS JOIN permissions p
-WHERE r.role_name IN ('deputy-director', 'director')
+WHERE r.role_name = 'director'
   AND r.role_category = 'CLUB'
   AND r.active = true
   AND p.active = true
@@ -1927,6 +1925,22 @@ WHERE r.role_name IN ('director', 'deputy-director', 'secretary', 'secretary-tre
   AND p.permission_name IN (
     'materiales:read',
     'materiales:create',
+    'materiales:upload-receipt'
+  )
+ON CONFLICT (role_id, permission_id) DO NOTHING;
+
+-- The treasurer reads the orders of the section and pays them, but does not
+-- order (migration 20261226120000_materials_treasurer_payments).
+INSERT INTO role_permissions (role_permission_id, role_id, permission_id)
+SELECT gen_random_uuid(), r.role_id, p.permission_id
+FROM roles r
+CROSS JOIN permissions p
+WHERE r.role_name = 'treasurer'
+  AND r.role_category = 'CLUB'
+  AND r.active = true
+  AND p.active = true
+  AND p.permission_name IN (
+    'materiales:read',
     'materiales:upload-receipt'
   )
 ON CONFLICT (role_id, permission_id) DO NOTHING;

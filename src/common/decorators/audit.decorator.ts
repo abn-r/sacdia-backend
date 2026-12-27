@@ -9,6 +9,11 @@ export interface AuditOptions {
   entityType?: string;
   /** Overrides the action derived from the HTTP method (e.g. 'APPROVED'). */
   action?: string;
+  /**
+   * The route's `:clubId` actually carries a `club_section_id`, so it must not
+   * be stored as the club. The service reports it with `setAuditClubId`.
+   */
+  clubParamIsSection?: boolean;
 }
 
 /**

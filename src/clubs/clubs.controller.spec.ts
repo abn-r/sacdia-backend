@@ -18,10 +18,10 @@ describe('ClubsController.getAssignableRoles', () => {
       {} as never,
     );
 
-    await expect(controller.getAssignableRoles(10, 7, 'u1')).resolves.toEqual({
-      roles: [],
-    });
-    expect(getAssignableRoles).toHaveBeenCalledWith(10, 7, 'u1');
+    await expect(
+      controller.getAssignableRoles(10, 7, 'u1', { sub: 'actor-1' }),
+    ).resolves.toEqual({ roles: [] });
+    expect(getAssignableRoles).toHaveBeenCalledWith(10, 7, 'u1', 'actor-1');
   });
 
   it('requires club_roles:read', () => {

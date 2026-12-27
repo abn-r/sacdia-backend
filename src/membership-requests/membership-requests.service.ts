@@ -1,3 +1,4 @@
+import { roleHolderAssignmentWhere } from '../rbac/role-holder-assignment';
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import type { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
@@ -22,6 +23,7 @@ import {
 import {
   REACHABLE_FOR_GUARDIAN_LINK,
   lockDependentsAscending,
+  NOT_REVOKED,
 } from '../guardianships/guardianship-queries';
 import {
   LINKED_DEVICE_REVOKER,
@@ -86,6 +88,40 @@ const PENDING_REQUESTS_WHERE = {
   ...LIVE_REQUESTER_WHERE,
 } satisfies Prisma.club_role_assignmentsWhereInput;
 
+/**
+ * Consent-only work: a minor who is ALREADY an active member and whose signed
+ * form waits for verification. Not a membership request: approve/reject require
+ * `pending` and cannot act on it. The DB prefilter keeps the read small; the
+ * verify-work lookup stays the authority.
+ */
+const activeConsentWhere = () => ({
+  ...roleHolderAssignmentWhere(),
+  status: 'active',
+  users: {
+    AND: [
+      { dependent_profile: { is: { purged_at: null } } },
+      { OR: LIVE_REQUESTER_WHERE.users.OR },
+      {
+        guardianships_as_dependent: {
+          some: {
+            is_primary: true,
+            is_test_data: false,
+            ...NOT_REVOKED,
+            // After the spread: NOT_REVOKED carries its own consent_status.
+            consent_status: 'pending',
+            consent_evidences: {
+              some: { superseded_at: null, purged_at: null },
+            },
+          },
+        },
+      },
+    ],
+  } satisfies Prisma.usersWhereInput,
+});
+
+const isConsentOnly = (row: object): boolean =>
+  (row as { status?: string | null }).status === 'active';
+
 export type PendingMembershipRequestNotificationInput = {
   userId: string;
   clubSectionId: number;
@@ -139,7 +175,66 @@ export class MembershipRequestsService {
       include: PENDING_REQUEST_INCLUDE,
       orderBy: { created_at: 'asc' },
     });
-    return this.presentPending(requests, viewerId, options);
+    const consentOnly = await this.findActiveConsentRows(
+      { club_section_id: clubSectionId },
+      requests,
+    );
+    const ids = consentOnly.map((row) => row.assignment_id);
+    const activeRows = ids.length
+      ? await this.prisma.club_role_assignments.findMany({
+          where: { assignment_id: { in: ids } },
+          include: PENDING_REQUEST_INCLUDE,
+          orderBy: { created_at: 'asc' },
+        })
+      : [];
+    return this.presentPending([...requests, ...activeRows], viewerId, options);
+  }
+
+  /**
+   * One row per (person, section) of consent-only work inside `where`, skipping
+   * people who already have a pending request in that section (`pending`).
+   */
+  private async findActiveConsentRows(
+    where: Prisma.club_role_assignmentsWhereInput,
+    pending: ReadonlyArray<{
+      user_id: string;
+      club_section_id?: number | null;
+    }>,
+  ) {
+    const rows = await this.prisma.club_role_assignments.findMany({
+      where: { AND: [where, activeConsentWhere()] },
+      select: {
+        assignment_id: true,
+        user_id: true,
+        club_section_id: true,
+        created_at: true,
+      },
+      orderBy: { created_at: 'asc' },
+    });
+    const key = (row: { user_id: string; club_section_id?: number | null }) =>
+      `${row.user_id}:${row.club_section_id}`;
+    const seen = new Set(pending.map(key));
+    return rows.filter((row) => {
+      if (seen.has(key(row))) return false;
+      seen.add(key(row));
+      return true;
+    });
+  }
+
+  /** Pending requests plus consent-only rows: the verify-work candidates. */
+  private async findVerifyCandidates(clubSectionIds: number[]) {
+    const where = { club_section_id: { in: clubSectionIds } };
+    const pending = await this.prisma.club_role_assignments.findMany({
+      where: { ...where, ...PENDING_REQUESTS_WHERE },
+      select: {
+        assignment_id: true,
+        user_id: true,
+        club_section_id: true,
+        created_at: true,
+      },
+    });
+    const consentOnly = await this.findActiveConsentRows(where, pending);
+    return [...pending, ...consentOnly];
   }
 
   /**
@@ -169,7 +264,15 @@ export class MembershipRequestsService {
       _count: { _all: true },
       _min: { created_at: true },
     });
-    return { count: _count._all, oldest: _min.created_at };
+    const consentOnly = await this.findActiveConsentRows(
+      sectionWhere ? { club_sections: { is: sectionWhere } } : {},
+      [],
+    );
+    let oldest = _min.created_at;
+    for (const row of consentOnly) {
+      if (!oldest || row.created_at < oldest) oldest = row.created_at;
+    }
+    return { count: _count._all + consentOnly.length, oldest };
   }
 
   private pendingInSectionsWhere(
@@ -196,16 +299,23 @@ export class MembershipRequestsService {
       },
       _count: { _all: true },
     });
-    return groups.flatMap((group) =>
-      group.club_section_id === null
-        ? []
-        : [
-            {
-              club_section_id: group.club_section_id,
-              pending: group._count._all,
-            },
-          ],
+    const tally = new Map<number, number>();
+    for (const group of groups) {
+      if (group.club_section_id === null) continue;
+      tally.set(group.club_section_id, group._count._all);
+    }
+    const consentOnly = await this.findActiveConsentRows(
+      sectionWhere ? { club_sections: { is: sectionWhere } } : {},
+      [],
     );
+    for (const row of consentOnly) {
+      if (row.club_section_id === null) continue;
+      tally.set(row.club_section_id, (tally.get(row.club_section_id) ?? 0) + 1);
+    }
+    return [...tally].map(([club_section_id, pending]) => ({
+      club_section_id,
+      pending,
+    }));
   }
 
   /**
@@ -218,13 +328,7 @@ export class MembershipRequestsService {
     if (clubSectionIds.length === 0) {
       return [];
     }
-    const candidates = await this.prisma.club_role_assignments.findMany({
-      where: {
-        club_section_id: { in: clubSectionIds },
-        ...PENDING_REQUESTS_WHERE,
-      },
-      select: { user_id: true, club_section_id: true },
-    });
+    const candidates = await this.findVerifyCandidates(clubSectionIds);
     const waitingSince = await this.consentGate.loadVerifyWorkSince(
       this.prisma,
       [...new Set(candidates.map((candidate) => candidate.user_id))],
@@ -318,13 +422,7 @@ export class MembershipRequestsService {
     if (clubSectionIds.length === 0) {
       return { candidates: [], waitingSince: new Map() };
     }
-    const candidates = await this.prisma.club_role_assignments.findMany({
-      where: {
-        club_section_id: { in: clubSectionIds },
-        ...PENDING_REQUESTS_WHERE,
-      },
-      select: { user_id: true },
-    });
+    const candidates = await this.findVerifyCandidates(clubSectionIds);
     const waitingSince = await this.consentGate.loadVerifyWorkSince(
       this.prisma,
       [...new Set(candidates.map((candidate) => candidate.user_id))],
@@ -364,18 +462,7 @@ export class MembershipRequestsService {
       return { items: [], total: 0, by_section: [] };
     }
 
-    const candidates = await this.prisma.club_role_assignments.findMany({
-      where: {
-        club_section_id: { in: clubSectionIds },
-        ...PENDING_REQUESTS_WHERE,
-      },
-      select: {
-        assignment_id: true,
-        user_id: true,
-        club_section_id: true,
-        created_at: true,
-      },
-    });
+    const candidates = await this.findVerifyCandidates(clubSectionIds);
     const waitingSince = await this.consentGate.loadVerifyWorkSince(
       this.prisma,
       [...new Set(candidates.map((candidate) => candidate.user_id))],
@@ -419,9 +506,7 @@ export class MembershipRequestsService {
         assignment_id: {
           in: pageEntries.map((entry) => entry.assignment_id),
         },
-        status: 'pending',
-        active: true,
-        ...LIVE_REQUESTER_WHERE,
+        OR: [PENDING_REQUESTS_WHERE, activeConsentWhere()],
       },
       include: PENDING_REQUEST_INCLUDE,
     });
@@ -478,13 +563,18 @@ export class MembershipRequestsService {
       declared_age: ageFacts.get(request.user_id)?.declaredAge ?? null,
       age_confirmation_required:
         ageFacts.get(request.user_id)?.confirmationRequired ?? false,
+      // Additive: true for an active member with only the consent to verify.
+      consent_only: isConsentOnly(request),
       // `expires_at` is the stored base timeout; this one applies the real
-      // rule the cron uses (same helper).
-      effective_expires_at: effectiveMembershipExpiry({
-        createdAt: request.created_at,
-        timeoutDays,
-        consent: consentStates.get(request.user_id),
-      }).toISOString(),
+      // rule the cron uses (same helper). A membership never expires here.
+      ...(isConsentOnly(request) ? { expires_at: null } : {}),
+      effective_expires_at: isConsentOnly(request)
+        ? null
+        : effectiveMembershipExpiry({
+            createdAt: request.created_at,
+            timeoutDays,
+            consent: consentStates.get(request.user_id),
+          }).toISOString(),
     }));
   }
 

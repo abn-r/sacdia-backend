@@ -648,6 +648,10 @@ export class InvestitureAuthorizationRequestService {
     const pendingByEnrollment = new Map(
       pending.map((row) => [row.enrollment_id, row.person_id]),
     );
+    const lastRejection = await this.lastRejections(
+      clubSectionId,
+      ecclesiasticalYearId,
+    );
     const candidates: PresentationCandidate[] = enrollments.map((row) => {
       const verdict = verdicts.get(row.enrollment_id);
       const eligible = verdict?.eligible ?? false;
@@ -668,6 +672,7 @@ export class InvestitureAuthorizationRequestService {
             ? counts.submitted + counts.rejected + counts.pending
             : 0,
         pending_person_id: pendingByEnrollment.get(row.enrollment_id) ?? null,
+        last_rejection: lastRejection.get(row.enrollment_id) ?? null,
       };
     });
     candidates.sort(
@@ -693,6 +698,43 @@ export class InvestitureAuthorizationRequestService {
       authorizers: await this.districtAuthorizers(context.districtId),
       candidates,
     };
+  }
+
+  /** Newest rejection per enrollment among the section's requests of the year. */
+  private async lastRejections(
+    clubSectionId: number,
+    ecclesiasticalYearId: number,
+  ): Promise<Map<number, { reason: string | null; rejected_at: string }>> {
+    const rows = await this.prisma.investiture_authorization_people.findMany({
+      where: {
+        status: { in: ['REJECTED_BY_PERSON', 'REJECTED_BY_SYSTEM'] },
+        request: {
+          club_section_id: clubSectionId,
+          ecclesiastical_year_id: ecclesiasticalYearId,
+        },
+      },
+      select: {
+        enrollment_id: true,
+        rejection_reason: true,
+        system_reason: true,
+        resolved_at: true,
+      },
+    });
+    const result = new Map<
+      number,
+      { reason: string | null; rejected_at: string }
+    >();
+    for (const row of rows) {
+      if (!row.resolved_at) continue;
+      const rejectedAt = row.resolved_at.toISOString();
+      const current = result.get(row.enrollment_id);
+      if (current && current.rejected_at >= rejectedAt) continue;
+      result.set(row.enrollment_id, {
+        reason: row.rejection_reason ?? row.system_reason ?? null,
+        rejected_at: rejectedAt,
+      });
+    }
+    return result;
   }
 
   /** Active, eligible investiture pastors of the district, sorted by name. */

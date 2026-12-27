@@ -64,6 +64,8 @@ const SUMMARY_SELECT = {
         where: { is_primary: true, is_test_data: false, ...NOT_REVOKED },
         take: 1,
         select: {
+          guardianship_id: true,
+          consent_status: true,
           consent_evidences: {
             where: { superseded_at: null, purged_at: null },
             select: { evidence_id: true },
@@ -518,6 +520,8 @@ export class GuardianshipsService {
       deviceCounts.set(group.dependent_user_id, group._count._all);
     }
 
+    const consentReturns = await this.loadConsentReturns(rows);
+
     const visibleRows = options.dropOfAge
       ? rows.filter((row) => {
           const policy = policies.get(
@@ -586,9 +590,62 @@ export class GuardianshipsService {
           evidence_uploaded:
             (dependent.guardianships_as_dependent[0]?.consent_evidences
               .length ?? 0) > 0,
+          consent_return: consentReturns.get(row.dependent_user_id) ?? null,
         },
         club_membership: memberships.get(dependent.user_id) ?? null,
       } satisfies DependentSummary;
     });
+  }
+
+  /**
+   * The last time the club returned the signed form of each dependent. Only
+   * while no other form is waiting and the consent is not verified.
+   */
+  private async loadConsentReturns(
+    rows: SummaryRow[],
+  ): Promise<Map<string, { reason: string; returned_at: string }>> {
+    const dependentByConsentId = new Map<string, string>();
+    for (const row of rows) {
+      const consent = row.dependent.guardianships_as_dependent[0];
+      if (
+        consent &&
+        consent.consent_status !== 'verified' &&
+        consent.consent_evidences.length === 0
+      ) {
+        dependentByConsentId.set(
+          consent.guardianship_id,
+          row.dependent_user_id,
+        );
+      }
+    }
+    const result = new Map<string, { reason: string; returned_at: string }>();
+    if (dependentByConsentId.size === 0) return result;
+
+    const returns = await this.prisma.audit_logs.findMany({
+      where: {
+        entity_type: 'guardianship',
+        entity_id: { in: [...dependentByConsentId.keys()] },
+        action: 'consent_returned',
+        result: 'succeeded',
+      },
+      orderBy: { created_at: 'desc' },
+      select: { entity_id: true, changes: true, created_at: true },
+    });
+    for (const entry of returns) {
+      const dependentId = dependentByConsentId.get(entry.entity_id);
+      const changes = entry.changes as { reason?: unknown } | null;
+      if (
+        !dependentId ||
+        result.has(dependentId) ||
+        typeof changes?.reason !== 'string'
+      ) {
+        continue;
+      }
+      result.set(dependentId, {
+        reason: changes.reason,
+        returned_at: entry.created_at.toISOString(),
+      });
+    }
+    return result;
   }
 }

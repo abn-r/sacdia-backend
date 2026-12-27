@@ -21,6 +21,9 @@ export enum SeverityLevel {
   alta = 'alta',
 }
 
+/** Same as `users_allergies.other_text` and `users_medicines.other_text`. */
+export const OTHER_TEXT_MAX_LENGTH = 120;
+
 // ── Per-entry DTOs ────────────────────────────────────────────────────────────
 
 export class AllergyEntryDto {
@@ -35,6 +38,17 @@ export class AllergyEntryDto {
   })
   @IsEnum(SeverityLevel)
   severity!: SeverityLevel;
+
+  @ApiPropertyOptional({
+    example: 'Níspero',
+    description:
+      'Texto que escribe la persona. Solo aplica a la entrada con `is_other`; en las demás se ignora',
+    maxLength: OTHER_TEXT_MAX_LENGTH,
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLengthIfString(OTHER_TEXT_MAX_LENGTH)
+  other_text?: string;
 }
 
 export class DiseaseEntryDto {
@@ -73,6 +87,17 @@ export class MedicineEntryDto {
   @IsString()
   @MaxLengthIfString(255)
   dose?: string;
+
+  @ApiPropertyOptional({
+    example: 'Jarabe de hedera',
+    description:
+      'Texto que escribe la persona. Solo aplica a la entrada con `is_other`; en las demás se ignora',
+    maxLength: OTHER_TEXT_MAX_LENGTH,
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLengthIfString(OTHER_TEXT_MAX_LENGTH)
+  other_text?: string;
 }
 
 // ── Top-level request DTOs ────────────────────────────────────────────────────

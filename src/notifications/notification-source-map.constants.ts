@@ -82,6 +82,8 @@ export const NOTIFICATION_SOURCE_MAP: Readonly<
   'family:custody_transferred': 'approvals',
   'family:evidence_uploaded': 'approvals',
   'family:consent_verified': 'approvals',
+  'family:consent_form_uploaded': 'approvals',
+  'family:consent_returned': 'approvals',
   // Phase 3a. `family:security` is MANDATORY (see MANDATORY_SOURCE_PREFIXES):
   // the category only decides where it shows in the app, a guardian cannot mute
   // it. Reminders to the teen / nudges to the guardian are ordinary reminders.

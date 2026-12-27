@@ -48,6 +48,7 @@ import {
 } from './periodic-report-period';
 import {
   buildMonthlyDeliveryRow,
+  countsInMonthlyTotals,
   isYearClosed,
   type MonthlyRowState,
   type MonthlySnapshotFigures,
@@ -205,6 +206,7 @@ function countMonthly(rows: MonthlyRowState[]): MonthlyCounts {
       counts.closed_undelivered += 1;
       continue;
     }
+    if (!countsInMonthlyTotals(row)) continue;
     counts.expected += 1;
     if (row.state === 'delivered') counts.delivered_with_data += 1;
     else if (row.state === 'empty') counts.delivered_empty += 1;
@@ -232,6 +234,8 @@ function countPeriodic(rows: PeriodicRowState[]): PeriodicCounts {
 
 /** "Por atender" order: late (most days first), delivered empty, not opened, empty draft. */
 function monthlyAttentionRank(row: MonthlyRowState): number | null {
+  // Same universe as the totals, so the list matches the count above it.
+  if (!countsInMonthlyTotals(row)) return null;
   if (row.state === 'late') return 0;
   if (row.state === 'empty') return 1;
   if (row.capture_kind === 'not_opened') return 2;
@@ -298,14 +302,19 @@ export class ReportsDeliveryService {
         query.club_type_id,
       );
       const territory = await this.loadTerritorySections(scope);
+      // A month closed undelivered keeps its own count, outside `expected`.
+      const counted = rows.filter(
+        (row) =>
+          countsInMonthlyTotals(row) || row.state === 'closed_undelivered',
+      );
       return {
         as_of: now.toISOString(),
         ecclesiastical_year: this.yearRef(ctx.year),
         period: this.monthlyPeriodRef(ctx, now),
-        scope: this.scopeRef(scope, rows),
-        totals: countMonthly(rows),
+        scope: this.scopeRef(scope, counted),
+        totals: countMonthly(counted),
         children: this.groupChildren(
-          rows,
+          counted,
           territory,
           scope.childLevel,
           (group) => countMonthly(group),
@@ -978,6 +987,7 @@ export class ReportsDeliveryService {
    * One row per section that owes the month: an enrollment of the month's
    * ecclesiastical year that is active (or closed with the year), plus any
    * section that has a report for the month whatever its enrollment status.
+   * The latter is listed but adds to no total (`countsInMonthlyTotals`).
    */
   private async loadMonthlyRows(
     scope: ResolvedTerritoryScope,

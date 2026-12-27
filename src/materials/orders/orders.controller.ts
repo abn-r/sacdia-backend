@@ -31,7 +31,10 @@ import {
   MATERIALS_READ,
 } from '../shared/permissions';
 import { resolveMaterialsListLocalFieldId } from '../shared/actor-local-field';
-import { resolveMaterialsActor } from '../shared/materials-actor';
+import {
+  materialsSectionOf,
+  resolveMaterialsActor,
+} from '../shared/materials-actor';
 import { OrdersService } from './orders.service';
 import { BulkUpdateOrderLinesDto } from './dto/bulk-update-order-lines.dto';
 import { CancelOrderDto } from './dto/cancel-order.dto';
@@ -75,6 +78,12 @@ export class OrdersController {
 
   @Post()
   @RequirePermissions(MATERIALS_CREATE)
+  // The order shows up to the whole board of the section: the caller must
+  // belong to its club.
+  @AuthorizationResource({
+    type: 'active_assignment',
+    bind: [{ kind: 'club_section', source: 'body', field: 'club_section_id' }],
+  })
   @ApiOperation({ summary: 'Create a new order' })
   @ApiResponse({ status: 201, type: OrderDto })
   @ApiResponse({ status: 404, description: 'Product not found or inactive' })
@@ -86,13 +95,15 @@ export class OrdersController {
   // ---------------------------------------------------------------------------
   // GET /api/v1/materials/orders/history
   // REQ-ORD-005 — MUST be declared BEFORE /:folio (static before param — R-1 rule)
-  // Always scoped to the caller's own orders, regardless of permissions.
+  // Always the club's view: own orders and those of the section the caller
+  // leads, regardless of permissions.
   // ---------------------------------------------------------------------------
 
   @Get('history')
   @RequirePermissions(MATERIALS_READ)
   @ApiOperation({
-    summary: "Caller's own order history (always scoped to own orders)",
+    summary:
+      "Order history of the club: the caller's own orders and those of the section of their active assignment",
   })
   @ApiResponse({ status: 200, type: PaginatedOrdersDto })
   async history(
@@ -102,21 +113,26 @@ export class OrdersController {
   ): Promise<PaginatedOrdersDto> {
     const userId: string = req.user.sub;
     const localFieldId = await this.resolveLfForRead(req, localFieldIdParam);
-    return this.ordersService.historial(query, userId, localFieldId);
+    return this.ordersService.historial(
+      query,
+      userId,
+      localFieldId,
+      materialsSectionOf(req.authorization),
+    );
   }
 
   // ---------------------------------------------------------------------------
   // GET /api/v1/materials/orders
   // REQ-ORD-003, REQ-ORD-004, SC-11
   // Visibility is server-side and by territory: club callers see their own
-  // orders; operate / supervise callers see the fields in their reach.
+  // orders and their section's; operate / supervise callers see the fields in their reach.
   // ---------------------------------------------------------------------------
 
   @Get()
   @RequirePermissions(MATERIALS_READ)
   @ApiOperation({
     summary:
-      'List orders (own for the club; by territory, queue, step and sort for the panel)',
+      'List orders (own and section for the club; by territory, queue, step and sort for the panel)',
   })
   @ApiResponse({ status: 200, type: PaginatedOrdersDto })
   @ApiResponse({
@@ -413,7 +429,7 @@ export class OrdersController {
   @ApiResponse({
     status: 404,
     description:
-      'Order not found, not yours (club) or outside your territory (panel)',
+      'Order not found, not of your section (club) or outside your territory (panel)',
   })
   @ApiResponse({
     status: 409,

@@ -6,6 +6,7 @@ import {
 } from '../common/services/file-storage.service';
 import type { FileStorageService } from '../common/services/file-storage.service';
 import { ClassRequirementEligibilityService } from '../classes/class-requirement-eligibility.service';
+import { businessToday } from '../common/clock/business-today';
 
 export interface UpcomingActivityDto {
   id: number;
@@ -223,7 +224,7 @@ export class DashboardService {
           },
         },
         active: true,
-        activity_date: { gte: new Date() },
+        activity_date: { gte: businessToday() },
       },
       orderBy: { activity_date: 'asc' },
       take: 5,

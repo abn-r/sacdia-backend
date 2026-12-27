@@ -1,4 +1,5 @@
 import type { PrismaService } from '../prisma/prisma.service';
+import { enrollmentOwesMonths } from './operating-sections';
 import { ECCLESIASTICAL_YEAR_TIMEZONE } from '../common/services/ecclesiastical-year.service';
 import { addDaysUtc, startOfDayInTimeZone } from './periodic-report-period';
 import {
@@ -216,6 +217,17 @@ export type MonthlySnapshotFigures = {
   activities_count: number | null;
 };
 
+/**
+ * Whether a section adds to the monthly totals: only an enrolled one does. A
+ * report of a section whose enrollment is pending or rejected stays in the
+ * lists without adding to any total, like the panel home.
+ */
+export function countsInMonthlyTotals(
+  row: Pick<MonthlyRowState, 'enrollment_status'>,
+): boolean {
+  return enrollmentOwesMonths(row.enrollment_status);
+}
+
 /** One section's monthly report for a month, as lists and details return it. */
 export function buildMonthlyDeliveryRow(
   row: MonthlyRowState,
@@ -227,6 +239,7 @@ export function buildMonthlyDeliveryRow(
   return {
     ...territorySectionRefs(row.section),
     enrollment_status: row.enrollment_status,
+    counts_in_totals: countsInMonthlyTotals(row),
     monthly_report_id: row.report?.monthly_report_id ?? null,
     status: row.report?.status ?? null,
     state: row.state,

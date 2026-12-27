@@ -79,13 +79,23 @@ export async function loadResolution(
     input.actorId,
   ]);
   const byId = new Map(people.map((person) => [person.person_id, person]));
+  const classes = await prisma.classes.findMany({
+    where: { class_id: { in: [...new Set(people.map((p) => p.class_id))] } },
+    select: { class_id: true, name: true },
+  });
+  const classNames = new Map(classes.map((row) => [row.class_id, row.name]));
   const named = (personId: string) => {
     const person = byId.get(personId);
     return {
       personId,
       userId: person?.user_id ?? '',
       name: names.get(person?.user_id ?? '') ?? 'Sin nombre',
-      ...(person ? { classId: person.class_id } : {}),
+      ...(person
+        ? {
+            classId: person.class_id,
+            className: classNames.get(person.class_id),
+          }
+        : {}),
     };
   };
   const officers = await prisma.club_role_assignments.findMany({

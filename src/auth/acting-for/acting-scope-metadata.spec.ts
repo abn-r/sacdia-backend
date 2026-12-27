@@ -97,6 +97,9 @@ const EXPECTED_SCOPED_ROUTES: Record<string, ActingForScope> = {
   // section without being able to enroll or patch progress)
   'POST /users/:userId/classes/:classId/sections/:moduleSectionId/submit':
     'evidence:submit',
+  // Retagged from member:write: whoever works on the honors of an under-13
+  // child (verified guardian acting, linked device) can also send them.
+  'POST /validation/submit': 'evidence:submit',
   // ---- evidence:upload
   'POST /users/:userId/classes/:classId/sections/:moduleSectionId/files':
     'evidence:upload',
@@ -201,7 +204,6 @@ const EXPECTED_SCOPED_ROUTES: Record<string, ActingForScope> = {
   'GET /local-fields/:fieldId/scoring-categories': 'member:read',
   // ---- member:write (teen only)
   'PUT /activities/:activityId/rsvp': 'member:write',
-  'POST /validation/submit': 'member:write',
   'POST /users/:userId/honors/:honorId/instructor-proposal': 'member:write',
   'DELETE /users/:userId/honors/:honorId/instructor-proposal': 'member:write',
   // Weekly points of a unit the teen leads (captain, secretary, advisor). The
@@ -427,8 +429,8 @@ const DEVICE_ACCESS: Record<ActingForScope, boolean> = {
  *  - own_read: the child's own profile, progress, notifications and dashboard;
  *  - class_evidence: the class-section evidence upload / delete / submit;
  *  - honors: add / update / abandon the OWN honors, requirement progress and
- *    honor evidence (honors:write; the instructor proposal is member:write and
- *    stays out);
+ *    honor evidence (honors:write), and send one for review (evidence:submit);
+ *    the instructor proposal is member:write and stays out;
  *  - achievements: the own achievements and the catalog the app shows with them;
  *  - certificates: the certificate import ("Carga por certificado") of the own
  *    account, incl. the institutional-requests list the same screen reads;
@@ -489,6 +491,7 @@ const DEVICE_SURFACE: Record<
     'honors',
   'DELETE /users/:userId/honors/:honorId/requirements/:requirementId/evidence/:evidenceId':
     'honors',
+  'POST /validation/submit': 'honors',
   'GET /achievements/me': 'achievements',
   'GET /achievements/categories': 'achievements',
   'GET /achievements': 'achievements',
@@ -1269,7 +1272,8 @@ describe('acting-scope metadata snapshot', () => {
             key,
           ),
         ),
-      ).toEqual([]);
+        // Sending the OWN honor is the only validation route of a device.
+      ).toEqual(['POST /validation/submit']);
     });
 
     it('reaches the own honors, honor evidence, achievements and certificate import (device scopes)', () => {
@@ -1278,8 +1282,9 @@ describe('acting-scope metadata snapshot', () => {
           ['honors', 'achievements', 'certificates'].includes(label),
         )
         .map(([key]) => key);
-      // 11 honors:write + 3 achievements + 15 import + 1 institutional list.
-      expect(reachable).toHaveLength(30);
+      // 11 honors:write + 1 honor submit + 3 achievements + 15 import + 1
+      // institutional list.
+      expect(reachable).toHaveLength(31);
       for (const key of reachable) {
         const route = routes.find((r) => r.key === key);
         expect({ key, exists: route !== undefined }).toEqual({
@@ -1353,6 +1358,25 @@ describe('acting-scope metadata snapshot', () => {
         const route = routes.find((r) => r.key === key)!;
         expect(route.scope).toBe('member:write');
         expect(isAllowed(route, device)).toBe(false);
+      }
+    });
+
+    it('an under-13 honor can be sent for review by the verified guardian, the active teen and the device, never by a pending guardian or a pending teen', () => {
+      const scope = routes.find((r) => r.key === 'POST /validation/submit')!
+        .scope as ActingForScope;
+      for (const set of [
+        GUARDIAN_VERIFIED_SCOPES,
+        TEEN_SCOPES,
+        DEVICE_SCOPES,
+      ] as const) {
+        expect((set as readonly ActingForScope[]).includes(scope)).toBe(true);
+      }
+      for (const set of [
+        GUARDIAN_PENDING_SCOPES,
+        TEEN_PENDING_SCOPES,
+        AGE_UNKNOWN_SCOPES,
+      ] as const) {
+        expect((set as readonly ActingForScope[]).includes(scope)).toBe(false);
       }
     });
 
