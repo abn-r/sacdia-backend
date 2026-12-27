@@ -984,6 +984,8 @@ describe('PostRegistrationService', () => {
         transactionMock.club_role_assignments.update,
       ).not.toHaveBeenCalled();
       expect(mockRoleEligibility.assertAssignment).not.toHaveBeenCalled();
+      // The member age limit does not apply to a leader already in the section.
+      expect(ageRangeSpy).not.toHaveBeenCalled();
       expect(transactionMock.users_pr.update).toHaveBeenCalledWith(
         expect.objectContaining({
           where: { user_id: userId },
@@ -993,6 +995,25 @@ describe('PostRegistrationService', () => {
       expect(
         mockMembershipRequestsService.notifyNewRequestCreated,
       ).not.toHaveBeenCalled();
+    });
+
+    it('keeps the Guía Mayor class a leader is studying', async () => {
+      transactionMock.club_role_assignments.findFirst.mockResolvedValueOnce({
+        assignment_id: 'counselor-assignment',
+        user_id: userId,
+        club_section_id: dto.club_section_id,
+        status: 'active',
+        active: true,
+      });
+      transactionMock.enrollments.findFirst.mockResolvedValueOnce({
+        class_id: 13,
+      });
+
+      const result = await service.completeStep3(userId, dto, ownerActor);
+
+      expect(result).toMatchObject({ data: { classId: 13 } });
+      expect(transactionMock.enrollments.updateMany).not.toHaveBeenCalled();
+      expect(transactionMock.enrollments.create).not.toHaveBeenCalled();
     });
 
     it('should notify section reviewers when a pending membership request is created', async () => {

@@ -105,7 +105,7 @@ export class ClubsController {
     required: false,
     type: String,
     description:
-      'Texto a buscar (sin distinguir mayúsculas) en el nombre del club, su iglesia, distrito o campo local. Se usan los primeros 100 caracteres.',
+      'Texto a buscar (sin distinguir mayúsculas ni acentos; cada palabra debe aparecer) en el nombre del club, su iglesia, distrito o campo local. Se usan los primeros 100 caracteres.',
   })
   @ApiQuery({
     name: 'page',
@@ -587,8 +587,14 @@ export class ClubsController {
     @Param('clubId', ParseIntPipe) clubId: number,
     @Param('sectionId', ParseIntPipe) sectionId: number,
     @Param('userId') userId: string,
+    @CurrentUser() user: { sub: string },
   ) {
-    return this.clubsService.getAssignableRoles(clubId, sectionId, userId);
+    return this.clubsService.getAssignableRoles(
+      clubId,
+      sectionId,
+      userId,
+      user.sub,
+    );
   }
 
   @Get(':clubId/sections/:sectionId/role-candidates')

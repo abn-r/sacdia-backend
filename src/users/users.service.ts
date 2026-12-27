@@ -9,9 +9,7 @@ import { ErrorCode } from '../common/errors/error-codes';
 import { PrismaService } from '../prisma/prisma.service';
 import { UpdateUserDto } from './dto/update-user.dto';
 import {
-  AllergyEntryDto,
   DiseaseEntryDto,
-  MedicineEntryDto,
   UpdateUserAllergiesDto,
   UpdateUserDiseasesDto,
   UpdateUserMedicinesDto,
@@ -159,15 +157,40 @@ export class UsersService {
     }
   }
 
-  private async validateAllergiesExist(allergyIds: number[]) {
-    if (!allergyIds.length) return;
+  /**
+   * Text of the "other" entry. A client that does not know the field sends only
+   * the id, so an entry that was already active keeps its stored text.
+   */
+  private requireOtherText(
+    sent: string | undefined,
+    existing: { active: boolean; other_text: string | null } | null,
+  ): string {
+    const text =
+      sent === undefined
+        ? existing?.active
+          ? existing.other_text
+          : null
+        : sent.trim();
+    if (!text) {
+      throw new AppBadRequestException(
+        ErrorCode.USER_HEALTH_OTHER_TEXT_REQUIRED,
+      );
+    }
+    return text;
+  }
+
+  /** Rejects unknown or inactive ids; returns the id of the "other" entry, if sent. */
+  private async validateAllergiesExist(
+    allergyIds: number[],
+  ): Promise<number | null> {
+    if (!allergyIds.length) return null;
 
     const rows = await this.prisma.allergies.findMany({
       where: {
         allergy_id: { in: allergyIds },
         active: true,
       },
-      select: { allergy_id: true },
+      select: { allergy_id: true, is_other: true },
     });
 
     const found = new Set(rows.map((row) => row.allergy_id));
@@ -178,6 +201,8 @@ export class UsersService {
         ids: invalid.join(', '),
       });
     }
+
+    return rows.find((row) => row.is_other)?.allergy_id ?? null;
   }
 
   private async validateDiseasesExist(diseaseIds: number[]) {
@@ -201,27 +226,22 @@ export class UsersService {
     }
   }
 
-  private async validateAllergyEntriesExist(entries: AllergyEntryDto[]) {
-    await this.validateAllergiesExist(entries.map((e) => e.id));
-  }
-
   private async validateDiseaseEntriesExist(entries: DiseaseEntryDto[]) {
     await this.validateDiseasesExist(entries.map((e) => e.id));
   }
 
-  private async validateMedicineEntriesExist(entries: MedicineEntryDto[]) {
-    await this.validateMedicinesExist(entries.map((e) => e.id));
-  }
-
-  private async validateMedicinesExist(medicineIds: number[]) {
-    if (!medicineIds.length) return;
+  /** Rejects unknown or inactive ids; returns the id of the "other" entry, if sent. */
+  private async validateMedicinesExist(
+    medicineIds: number[],
+  ): Promise<number | null> {
+    if (!medicineIds.length) return null;
 
     const rows = await this.prisma.medicines.findMany({
       where: {
         medicine_id: { in: medicineIds },
         active: true,
       },
-      select: { medicine_id: true },
+      select: { medicine_id: true, is_other: true },
     });
 
     const found = new Set(rows.map((row) => row.medicine_id));
@@ -232,26 +252,32 @@ export class UsersService {
         ids: invalid.join(', '),
       });
     }
+
+    return rows.find((row) => row.is_other)?.medicine_id ?? null;
   }
 
   /**
    * `withoutHealth` drops the blood type: a child's paired phone (3b) reads
    * its own profile but never health data (design §2.2).
    */
-  async findOne(userId: string, opts: { withoutHealth?: boolean } = {}) {
+  async findOne(
+    userId: string,
+    opts: { withoutHealth?: boolean; basicOnly?: boolean } = {},
+  ) {
+    const detailed = !opts.basicOnly;
     const user = await this.prisma.users.findUnique({
       where: { user_id: userId },
       select: {
         user_id: true,
-        email: true,
+        email: detailed,
         name: true,
         paternal_last_name: true,
         maternal_last_name: true,
         gender: true,
-        birthday: true,
-        baptism: true,
-        baptism_date: true,
-        blood: !opts.withoutHealth,
+        birthday: detailed,
+        baptism: detailed,
+        baptism_date: detailed,
+        blood: detailed && !opts.withoutHealth,
         user_image: true,
         country_id: true,
         union_id: true,
@@ -492,6 +518,7 @@ export class UsersService {
       },
       select: {
         allergy_id: true,
+        other_text: true,
         severity: true,
         allergies: {
           select: {
@@ -506,7 +533,8 @@ export class UsersService {
       status: 'success',
       data: data.map((row) => ({
         allergy_id: row.allergy_id,
-        name: row.allergies ? row.allergies.name : null,
+        name: row.other_text ?? row.allergies?.name ?? null,
+        other_text: row.other_text,
         severity: row.severity,
       })),
     };
@@ -552,6 +580,7 @@ export class UsersService {
       },
       select: {
         medicine_id: true,
+        other_text: true,
         dose: true,
         medicines: {
           select: {
@@ -566,7 +595,8 @@ export class UsersService {
       status: 'success',
       data: data.map((row) => ({
         medicine_id: row.medicine_id,
-        name: row.medicines.name,
+        name: row.other_text ?? row.medicines.name,
+        other_text: row.other_text,
         dose: row.dose,
       })),
     };
@@ -579,7 +609,9 @@ export class UsersService {
     const uniqueEntries = [
       ...new Map(dto.allergies.map((e) => [e.id, e])).values(),
     ];
-    await this.validateAllergyEntriesExist(uniqueEntries);
+    const otherId = await this.validateAllergiesExist(
+      uniqueEntries.map((e) => e.id),
+    );
 
     const data = await this.prisma.$transaction(async (tx) => {
       const now = new Date();
@@ -607,8 +639,12 @@ export class UsersService {
             user_id: userId,
             allergy_id: entry.id,
           },
-          select: { user_allergies_id: true },
+          select: { user_allergies_id: true, active: true, other_text: true },
         });
+        const other_text =
+          entry.id === otherId
+            ? this.requireOtherText(entry.other_text, existing)
+            : null;
 
         if (existing) {
           await tx.users_allergies.update({
@@ -616,6 +652,7 @@ export class UsersService {
             data: {
               active: true,
               severity: entry.severity,
+              other_text,
               modified_at: now,
             },
           });
@@ -624,6 +661,7 @@ export class UsersService {
             data: {
               user_id: userId,
               allergy_id: entry.id,
+              other_text,
               severity: entry.severity,
               active: true,
             },
@@ -638,6 +676,7 @@ export class UsersService {
         },
         select: {
           allergy_id: true,
+          other_text: true,
           severity: true,
           allergies: {
             select: {
@@ -655,7 +694,8 @@ export class UsersService {
       status: 'success',
       data: data.map((row) => ({
         allergy_id: row.allergy_id,
-        name: row.allergies ? row.allergies.name : null,
+        name: row.other_text ?? row.allergies?.name ?? null,
+        other_text: row.other_text,
         severity: row.severity,
       })),
       message: 'Alergias actualizadas exitosamente',
@@ -759,7 +799,9 @@ export class UsersService {
     const uniqueEntries = [
       ...new Map(dto.medicines.map((e) => [e.id, e])).values(),
     ];
-    await this.validateMedicineEntriesExist(uniqueEntries);
+    const otherId = await this.validateMedicinesExist(
+      uniqueEntries.map((e) => e.id),
+    );
 
     const data = await this.prisma.$transaction(async (tx) => {
       const now = new Date();
@@ -787,8 +829,12 @@ export class UsersService {
             user_id: userId,
             medicine_id: entry.id,
           },
-          select: { user_medicine_id: true },
+          select: { user_medicine_id: true, active: true, other_text: true },
         });
+        const other_text =
+          entry.id === otherId
+            ? this.requireOtherText(entry.other_text, existing)
+            : null;
 
         if (existing) {
           await tx.users_medicines.update({
@@ -796,6 +842,7 @@ export class UsersService {
             data: {
               active: true,
               dose: entry.dose ?? null,
+              other_text,
               modified_at: now,
             },
           });
@@ -804,6 +851,7 @@ export class UsersService {
             data: {
               user_id: userId,
               medicine_id: entry.id,
+              other_text,
               dose: entry.dose ?? null,
               active: true,
             },
@@ -818,6 +866,7 @@ export class UsersService {
         },
         select: {
           medicine_id: true,
+          other_text: true,
           dose: true,
           medicines: {
             select: {
@@ -835,7 +884,8 @@ export class UsersService {
       status: 'success',
       data: data.map((row) => ({
         medicine_id: row.medicine_id,
-        name: row.medicines.name,
+        name: row.other_text ?? row.medicines.name,
+        other_text: row.other_text,
         dose: row.dose,
       })),
       message: 'Medicamentos actualizados exitosamente',

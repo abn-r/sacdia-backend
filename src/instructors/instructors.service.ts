@@ -15,6 +15,7 @@ import {
   INSTRUCTOR_QUERY_MIN,
   INSTRUCTOR_TOKEN_MIN,
 } from './dto/search-instructor-candidates.dto';
+import { businessToday } from '../common/clock/business-today';
 
 export const INSTRUCTOR_CANDIDATE_LIMIT = 10;
 export const INSTRUCTOR_MIN_AGE = 18;
@@ -29,11 +30,14 @@ export type InstructorCandidateView = {
 
 /** Último día de nacimiento que ya cumple la mayoría de edad hoy. */
 export function adultBirthdayCutoff(now: Date = new Date()): Date {
-  const year = now.getUTCFullYear() - INSTRUCTOR_MIN_AGE;
-  const cutoff = new Date(Date.UTC(year, now.getUTCMonth(), now.getUTCDate()));
+  const today = businessToday(now);
+  const year = today.getUTCFullYear() - INSTRUCTOR_MIN_AGE;
+  const cutoff = new Date(
+    Date.UTC(year, today.getUTCMonth(), today.getUTCDate()),
+  );
   // 29 de febrero hacia un año no bisiesto: se queda en el 28, no pasa a marzo.
-  if (cutoff.getUTCMonth() !== now.getUTCMonth()) {
-    return new Date(Date.UTC(year, now.getUTCMonth() + 1, 0));
+  if (cutoff.getUTCMonth() !== today.getUTCMonth()) {
+    return new Date(Date.UTC(year, today.getUTCMonth() + 1, 0));
   }
   return cutoff;
 }

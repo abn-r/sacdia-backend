@@ -25,6 +25,7 @@ import { PostRegistrationRowService } from '../common/services/post-registration
 import { ClubRole } from '../common/authorization/roles';
 import type { OnboardingMode } from '../common/authorization/onboarding-mode';
 import { OnboardingModeService } from './onboarding/onboarding-mode.service';
+import { businessToday } from '../common/clock/business-today';
 
 export type PostRegistrationActorContext = {
   actorUserId: string;
@@ -54,6 +55,14 @@ type ResolveMemberAssignmentResult = {
   assignment: ResolvedMemberAssignment;
   shouldNotifyReviewers: boolean;
 };
+
+const ASSIGNMENT_SELECT = {
+  assignment_id: true,
+  user_id: true,
+  club_section_id: true,
+  active: true,
+  status: true,
+} satisfies Prisma.club_role_assignmentsSelect;
 
 @Injectable()
 export class PostRegistrationService {
@@ -300,11 +309,19 @@ export class PostRegistrationService {
         const clubInstanceField: ClubInstanceField = 'club_section_id';
 
         const selectedClub = await this.resolveSelectedClub(tx, dto);
-        await this.classAssignmentResolver.assertAgeWithinClubTypeRange(tx, {
+        const existingRole = await this.findActiveRoleInSection(tx, {
           userId,
-          clubTypeId: selectedClub.club_type_id,
-          currentYear,
+          clubSectionId: dto.club_section_id,
         });
+        // The age limit is for people joining as members. Leaders are adults
+        // in an AV/CQ section: their active role already places them there.
+        if (!existingRole) {
+          await this.classAssignmentResolver.assertAgeWithinClubTypeRange(tx, {
+            userId,
+            clubTypeId: selectedClub.club_type_id,
+            currentYear,
+          });
+        }
         const resolvedClassId =
           await this.classAssignmentResolver.resolveClassIdForUserClubType(tx, {
             userId,
@@ -323,36 +340,58 @@ export class PostRegistrationService {
           select: { user_id: true },
         });
 
-        const membershipRequest = await this.resolveMemberAssignment(tx, {
-          userId,
-          roleId: memberRoleId,
-          clubInstanceField,
-          clubInstanceId: dto.club_section_id,
-          ecclesiasticalYearId: currentYear.year_id,
-          assignmentStartDate: currentYear.start_date,
-        });
+        const membershipRequest: ResolveMemberAssignmentResult = existingRole
+          ? { assignment: existingRole, shouldNotifyReviewers: false }
+          : await this.resolveMemberAssignment(tx, {
+              userId,
+              roleId: memberRoleId,
+              clubInstanceField,
+              clubInstanceId: dto.club_section_id,
+              ecclesiasticalYearId: currentYear.year_id,
+              assignmentStartDate: currentYear.start_date,
+            });
 
-        await tx.enrollments.updateMany({
-          where: {
-            user_id: userId,
-            ecclesiastical_year_id: currentYear.year_id,
-            active: true,
-            cross_type_enrollment: false,
-            // Imported certificates are permanent records and must stay
-            // active (enrollments_historical_certificate_shape).
-            record_kind: { not: 'HISTORICAL_CERTIFICATE' },
-            NOT: { class_id: resolvedClassId },
-          },
-          data: {
-            active: false,
-          },
-        });
+        // A leader studying Guía Mayor keeps that class: only one regular class
+        // can be active per year, and the club's class would switch it off.
+        const guideMajorInProgress = existingRole
+          ? await tx.enrollments.findFirst({
+              where: {
+                user_id: userId,
+                ecclesiastical_year_id: currentYear.year_id,
+                active: true,
+                cross_type_enrollment: false,
+                record_kind: 'OPERATIONAL',
+                classes: { asset_code: 'GM-01' },
+              },
+              select: { class_id: true },
+            })
+          : null;
+        const enrolledClassId =
+          guideMajorInProgress?.class_id ?? resolvedClassId;
 
-        await this.resolveOperationalEnrollment(tx, {
-          userId,
-          classId: resolvedClassId,
-          ecclesiasticalYearId: currentYear.year_id,
-        });
+        if (!guideMajorInProgress) {
+          await tx.enrollments.updateMany({
+            where: {
+              user_id: userId,
+              ecclesiastical_year_id: currentYear.year_id,
+              active: true,
+              cross_type_enrollment: false,
+              // Imported certificates are permanent records and must stay
+              // active (enrollments_historical_certificate_shape).
+              record_kind: { not: 'HISTORICAL_CERTIFICATE' },
+              NOT: { class_id: resolvedClassId },
+            },
+            data: {
+              active: false,
+            },
+          });
+
+          await this.resolveOperationalEnrollment(tx, {
+            userId,
+            classId: resolvedClassId,
+            ecclesiasticalYearId: currentYear.year_id,
+          });
+        }
 
         await tx.users_pr.update({
           where: { user_id: userId },
@@ -372,7 +411,7 @@ export class PostRegistrationService {
           message: 'Post-registro completado exitosamente',
           data: {
             clubSectionId: dto.club_section_id,
-            classId: resolvedClassId,
+            classId: enrolledClassId,
             ecclesiasticalYear: currentYear.year_id,
           },
         };
@@ -541,10 +580,11 @@ export class PostRegistrationService {
     tx: Prisma.TransactionClient,
     at: Date,
   ): Promise<ClassResolutionYear> {
+    const today = businessToday(at);
     const currentYear = await tx.ecclesiastical_years.findFirst({
       where: {
-        start_date: { lte: at },
-        end_date: { gte: at },
+        start_date: { lte: today },
+        end_date: { gte: today },
       },
       select: {
         year_id: true,
@@ -635,6 +675,30 @@ export class PostRegistrationService {
     return resolved;
   }
 
+  /**
+   * A user who already holds an ACTIVE role in the selected section (e.g. a
+   * director created by a seed or by an admin, who never went through
+   * post-registration) has already joined that club: the existing role
+   * satisfies the club selection. No member request is created and nobody is
+   * notified. Choosing another section of the same club type still conflicts
+   * in `resolveMemberAssignment`.
+   */
+  private findActiveRoleInSection(
+    tx: Prisma.TransactionClient,
+    params: { userId: string; clubSectionId: number },
+  ) {
+    return tx.club_role_assignments.findFirst({
+      where: {
+        user_id: params.userId,
+        active: true,
+        status: 'active',
+        club_section_id: params.clubSectionId,
+      },
+      select: ASSIGNMENT_SELECT,
+      orderBy: { start_date: 'desc' },
+    });
+  }
+
   private async resolveMemberAssignment(
     tx: Prisma.TransactionClient,
     params: {
@@ -654,39 +718,6 @@ export class PostRegistrationService {
 
     if (!targetSection) {
       throw new AppBadRequestException(ErrorCode.POST_REG_CLUB_NOT_FOUND);
-    }
-
-    const assignmentSelect = {
-      assignment_id: true,
-      user_id: true,
-      club_section_id: true,
-      active: true,
-      status: true,
-    } satisfies Prisma.club_role_assignmentsSelect;
-
-    // A user who already holds an ACTIVE role in the selected section (e.g. a
-    // director created by a seed or by an admin, who never went through
-    // post-registration) has already joined that club: the existing role
-    // satisfies the club selection. No member request is created and nobody
-    // is notified. Choosing another section of the same club type still
-    // conflicts below.
-    const existingRoleInSelectedSection =
-      await tx.club_role_assignments.findFirst({
-        where: {
-          user_id: params.userId,
-          active: true,
-          status: 'active',
-          [params.clubInstanceField]: params.clubInstanceId,
-        },
-        select: assignmentSelect,
-        orderBy: { start_date: 'desc' },
-      });
-
-    if (existingRoleInSelectedSection) {
-      return {
-        assignment: existingRoleInSelectedSection,
-        shouldNotifyReviewers: false,
-      };
     }
 
     const currentAssignmentIdentity = {
@@ -737,7 +768,7 @@ export class PostRegistrationService {
 
     const existingAssignment = await tx.club_role_assignments.findFirst({
       where,
-      select: assignmentSelect,
+      select: ASSIGNMENT_SELECT,
     });
 
     if (existingAssignment) {
@@ -755,7 +786,7 @@ export class PostRegistrationService {
             expires_at: expiresAt,
             end_date: null,
           },
-          select: assignmentSelect,
+          select: ASSIGNMENT_SELECT,
         });
 
         return {
@@ -782,7 +813,7 @@ export class PostRegistrationService {
           status: 'pending',
           expires_at: expiresAt,
         },
-        select: assignmentSelect,
+        select: ASSIGNMENT_SELECT,
       });
 
       return {
@@ -796,7 +827,7 @@ export class PostRegistrationService {
 
       const recoveredAssignment = await tx.club_role_assignments.findFirst({
         where,
-        select: assignmentSelect,
+        select: ASSIGNMENT_SELECT,
       });
 
       if (!recoveredAssignment) {
@@ -820,7 +851,7 @@ export class PostRegistrationService {
               expires_at: expiresAt,
               end_date: null,
             },
-            select: assignmentSelect,
+            select: ASSIGNMENT_SELECT,
           });
 
         return {

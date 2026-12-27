@@ -210,7 +210,7 @@ describe('isAssignmentActivationAllowed / assertAssignmentActivationAllowed', ()
     );
     await expect(
       assertAssignmentActivationAllowed(unknown as never, USER_ID),
-    ).rejects.toMatchObject({ code: ErrorCode.MR_CONSENT_NOT_VERIFIED });
+    ).rejects.toMatchObject({ code: ErrorCode.USER_BIRTHDAY_REQUIRED });
 
     const nowAdult = makeTx(teen(30), false);
     await expect(
@@ -276,5 +276,15 @@ describe('isAssignmentActivationAllowed / assertAssignmentActivationAllowed', ()
     } finally {
       jest.useRealTimers();
     }
+  });
+});
+
+describe('assertAssignmentActivationAllowed without a date of birth', () => {
+  it('stays refused, but says the birth date is missing', async () => {
+    const tx = makeTx(teen(30, { birthday: null }), false);
+
+    await expect(
+      assertAssignmentActivationAllowed(tx as never, USER_ID),
+    ).rejects.toMatchObject({ code: ErrorCode.USER_BIRTHDAY_REQUIRED });
   });
 });

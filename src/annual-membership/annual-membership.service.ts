@@ -106,6 +106,7 @@ const CLASS_POLICY_BLOCKED_CODES = new Set<string>([
   ErrorCode.ANNUAL_AGE_ABOVE_CLUB_TYPE,
   // A dependent without verified guardian consent cannot become active.
   ErrorCode.MR_CONSENT_NOT_VERIFIED,
+  ErrorCode.USER_BIRTHDAY_REQUIRED,
 ]);
 
 type CurrentYear = {

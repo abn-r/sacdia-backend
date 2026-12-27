@@ -9,6 +9,7 @@ import {
   isServiceRoleName,
   type ServiceRoleName,
 } from './club-role-rules';
+import { businessToday } from '../common/clock/business-today';
 
 type Db = Prisma.TransactionClient | PrismaService;
 
@@ -31,12 +32,6 @@ export function activeAssignmentWhere(
     status: 'active',
     OR: [{ end_date: null }, { end_date: { gte: today } }],
   };
-}
-
-function utcToday(now: Date = new Date()): Date {
-  return new Date(
-    Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()),
-  );
 }
 
 /** The club's enabled Guias Mayores section, or null. */
@@ -153,7 +148,7 @@ export async function findSectionServiceHolders(
     where: {
       club_section_id: params.sectionId,
       ecclesiastical_year_id: params.yearId,
-      ...activeAssignmentWhere(utcToday(params.now)),
+      ...activeAssignmentWhere(businessToday(params.now)),
       roles: {
         role_name: { in: [...SERVICE_ROLE_NAMES] },
         role_category: 'CLUB',
@@ -223,7 +218,7 @@ export async function assertServiceRoleAssignable(
       ...(params.excludeAssignmentId
         ? { assignment_id: { not: params.excludeAssignmentId } }
         : {}),
-      ...activeAssignmentWhere(utcToday(params.now)),
+      ...activeAssignmentWhere(businessToday(params.now)),
       roles: {
         role_name: { in: [...SERVICE_ROLE_NAMES] },
         role_category: 'CLUB',

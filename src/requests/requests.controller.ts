@@ -5,6 +5,7 @@ import {
   Param,
   Query,
   Body,
+  ParseBoolPipe,
   ParseIntPipe,
   UseGuards,
 } from '@nestjs/common';
@@ -92,6 +93,13 @@ export class RequestsController {
     type: Number,
     description: 'Filtrar por sección (origen o destino)',
   })
+  @ApiQuery({
+    name: 'mine',
+    required: false,
+    type: Boolean,
+    description:
+      'true: solo las solicitudes propias del actor, aunque su alcance cubra otras',
+  })
   @ApiResponse({
     status: 200,
     description: 'Lista de solicitudes de transferencia',
@@ -101,11 +109,14 @@ export class RequestsController {
     @Query('status') status?: string,
     @Query('sectionId', new ParseIntPipe({ optional: true }))
     sectionId?: number,
+    @Query('mine', new ParseBoolPipe({ optional: true }))
+    mine?: boolean,
   ) {
     return this.requestsService.getTransferRequests({
       userId: user.user_id,
       status,
       sectionId,
+      mine,
     });
   }
 

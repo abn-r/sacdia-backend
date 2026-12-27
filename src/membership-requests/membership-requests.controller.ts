@@ -26,7 +26,12 @@ import {
 import { Throttle } from '@nestjs/throttler';
 import 'multer';
 import { MembershipRequestsService } from './membership-requests.service';
-import { ApproveRequestDto, RejectRequestDto, VerifyConsentDto } from './dto';
+import {
+  ApproveRequestDto,
+  RejectRequestDto,
+  VerifyConsentDto,
+  ReturnConsentDto,
+} from './dto';
 import { ConsentVerificationService } from './consent-verification.service';
 import { DEFAULT_UPLOAD_OPTIONS } from '../common/constants/upload-limits.constants';
 import { AppForbiddenException } from '../common/errors/app.exception';
@@ -410,6 +415,54 @@ export class MembershipRequestsController {
         verifyOnly: isVerifyOnlyReviewer(request),
         viaCoordinator: request.coordinatorSectionGrant === true,
       },
+    );
+    return { status: 'success', data };
+  }
+
+  @Post(':assignmentId/return-consent')
+  @HttpCode(200)
+  @RequirePermissions(CONSENT_REVIEW_PERMISSIONS)
+  @AuthorizationResource({
+    type: 'club_assignment',
+    idParam: 'assignmentId',
+    coordinatorSections: true,
+  })
+  @ApiOperation({
+    summary: 'Devolver la ficha de consentimiento con un motivo',
+    description:
+      'Mismos permisos y reglas de alcance que verify-consent. La ficha vigente deja de serlo (evidence_uploaded=false), el tutor puede subir otra y recibe un aviso con el motivo. Queda en auditoría. No cambia la solicitud ni la membresía.',
+  })
+  @ApiParam({ name: 'clubSectionId', type: Number })
+  @ApiParam({ name: 'assignmentId', type: String })
+  @ApiResponse({ status: 200, description: '{ guardianship_id, returned_at }' })
+  @ApiResponse({ status: 400, description: 'reason ausente o menor de 5' })
+  @ApiResponse({
+    status: 403,
+    description:
+      'Sin club_members:approve ni consent:verify, GUARDIANSHIP_GUARDIAN_SELF_VERIFY o GUARDIANSHIP_CUSTODIAN_SELF_VERIFY',
+  })
+  @ApiResponse({
+    status: 404,
+    description: 'MR_NOT_FOUND o GUARDIANSHIP_NOT_FOUND',
+  })
+  @ApiResponse({
+    status: 409,
+    description:
+      'GUARDIANSHIP_EVIDENCE_REQUIRED, GUARDIANSHIP_CONSENT_ALREADY_VERIFIED o MR_ALREADY_PROCESSED',
+  })
+  async returnConsent(
+    @Param('clubSectionId', ParseIntPipe) clubSectionId: number,
+    @Param('assignmentId', ParseUuidParamPipe) assignmentId: string,
+    @Body() dto: ReturnConsentDto,
+    @CurrentUser() currentUser: CurrentUserPayload,
+    @Req() request: AuthorizedRequest,
+  ) {
+    const data = await this.consentVerification.returnForm(
+      clubSectionId,
+      assignmentId,
+      currentUser.sub,
+      dto.reason,
+      { verifyOnly: isVerifyOnlyReviewer(request) },
     );
     return { status: 'success', data };
   }

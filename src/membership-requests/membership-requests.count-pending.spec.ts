@@ -224,7 +224,8 @@ describe('MembershipRequestsService pending counts', () => {
     const result = await service.verifyWorkAcrossSections([10]);
 
     expect(result).toEqual({ count: 1, oldest: new Date('2026-05-01') });
-    expect(prisma.club_role_assignments.findMany).toHaveBeenCalledTimes(1);
+    // pending requests + active members with only the consent to verify
+    expect(prisma.club_role_assignments.findMany).toHaveBeenCalledTimes(2);
     expect(consentGate.loadVerifyWorkSince).toHaveBeenCalledTimes(1);
   });
 });

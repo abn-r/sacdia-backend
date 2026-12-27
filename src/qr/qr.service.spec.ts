@@ -714,6 +714,53 @@ describe('QrService', () => {
     });
   });
 
+  it('does not register attendance by QR before the day of the activity', async () => {
+    mockJwtService.verify.mockReturnValue({
+      sub: 'member-1',
+      aud: 'sacdia:qr-member',
+      ver: 1,
+    });
+    mockAuthorizationContextService.hasAnyGlobalRole.mockResolvedValue(true);
+    mockPrismaService.enrollments.findFirst.mockResolvedValue(null);
+    mockPrismaService.emergency_contacts.findFirst.mockResolvedValue(null);
+    mockPrismaService.users.findUnique.mockResolvedValue({
+      user_id: 'member-1',
+      name: 'Ana',
+      paternal_last_name: null,
+      maternal_last_name: null,
+      user_image: null,
+      blood: null,
+      club_role_assignments: [],
+    });
+    const activity = {
+      activity_id: 9,
+      platform: 0,
+      attendees: [],
+      activity_type_id: 1,
+      is_joint: false,
+      club_section_id: 5,
+      club_sections: { club_section_id: 5, main_club_id: 3 },
+      activity_instances: [],
+    };
+    mockPrismaService.activities.findUnique.mockResolvedValue({
+      ...activity,
+      activity_date: new Date(Date.now() + 4 * 24 * 60 * 60 * 1000),
+    });
+
+    await expect(
+      service.scanMemberToken('jwt-qr-token', 'validator-1', 9),
+    ).rejects.toMatchObject({ code: 'ACTIVITY_ATTENDANCE_NOT_OPEN' });
+    expect(mockPrismaService.activities.update).not.toHaveBeenCalled();
+
+    mockPrismaService.activities.findUnique.mockResolvedValue({
+      ...activity,
+      activity_date: new Date(Date.now() - 2 * 24 * 60 * 60 * 1000),
+    });
+    await expect(
+      service.scanMemberToken('jwt-qr-token', 'validator-1', 9),
+    ).resolves.toMatchObject({ attendance: { registered: true } });
+  });
+
   it('does not expose a raw avatar path when signing fails during validation', async () => {
     mockJwtService.verify.mockReturnValue({
       sub: 'member-1',

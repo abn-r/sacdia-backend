@@ -44,6 +44,8 @@ import {
 import { JwtAuthGuard, PermissionsGuard } from '../common/guards';
 import { ActingScope } from '../auth/acting-for/acting-scope.decorator';
 import type { AuthPrincipal } from '../auth/acting-for/auth-principal';
+import { canReadUserDetail } from '../common/authorization/permission-requirements';
+import type { ResolvedAuthorizationProfile } from '../common/services/authorization-context.service';
 
 @ApiTags('users')
 @Controller('users')
@@ -56,15 +58,26 @@ export class UsersController {
   @ActingScope('self:read')
   @RequirePermissions('users:read_detail')
   @AuthorizationResource({ type: 'user', ownerParam: 'userId' })
-  @ApiOperation({ summary: 'Obtener información de un usuario' })
+  @ApiOperation({
+    summary: 'Obtener información de un usuario',
+    description:
+      'Quien lee a un miembro de su sección sin users:read_detail (instructor) recibe la ficha básica: sin email, birthday, baptism, baptism_date ni blood.',
+  })
   @ApiResponse({ status: 200, description: 'Usuario encontrado' })
   @ApiResponse({ status: 404, description: 'Usuario no encontrado' })
   async findOne(
     @Param('userId', ParseUuidParamPipe) userId: string,
-    @Req() req?: { user?: AuthPrincipal },
+    @Req()
+    req?: {
+      user?: AuthPrincipal;
+      // Set by PermissionsGuard for non-owners only.
+      authorizationProfile?: ResolvedAuthorizationProfile;
+    },
   ) {
+    const profile = req?.authorizationProfile;
     return this.usersService.findOne(userId, {
       withoutHealth: req?.user?.kind === 'linked_device',
+      basicOnly: profile !== undefined && !canReadUserDetail(profile),
     });
   }
 

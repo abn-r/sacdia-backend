@@ -621,8 +621,9 @@ describe('CatalogsService', () => {
           allergy_id: true,
           name: true,
           description: true,
+          is_other: true,
         },
-        orderBy: { name: 'asc' },
+        orderBy: [{ is_other: 'asc' }, { name: 'asc' }],
       });
     });
   });

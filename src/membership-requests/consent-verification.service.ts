@@ -219,14 +219,111 @@ export class ConsentVerificationService {
     return result;
   }
 
-  private async verifyInTransaction(
+  /**
+   * Returns a wrong signed form (a photo of something else, unsigned paper):
+   * the current form is superseded, so the consent reads as "not uploaded" and
+   * the guardian uploads another one. Same reach, verify-only rule and
+   * four-eyes as verifying; the reason is audited and sent to the guardians.
+   */
+  async returnForm(
+    clubSectionId: number,
+    assignmentId: string,
+    reviewerId: string,
+    reason: string,
+    options: Pick<VerifyConsentOptions, 'verifyOnly'> = {},
+  ): Promise<{ guardianship_id: string; returned_at: string }> {
+    const outcome = await this.prisma.$transaction(async (tx) => {
+      const { dependentId, assignment, row } = await this.loadReviewTarget(
+        tx,
+        clubSectionId,
+        assignmentId,
+        options.verifyOnly === true,
+      );
+      if (assignment.status !== 'pending' && assignment.status !== 'active') {
+        throw new AppConflictException(ErrorCode.MR_ALREADY_PROCESSED);
+      }
+      if (row.consent_status === 'verified') {
+        throw new AppConflictException(
+          ErrorCode.GUARDIANSHIP_CONSENT_ALREADY_VERIFIED,
+        );
+      }
+      const evidence = row.consent_evidences[0];
+      if (!evidence) {
+        throw new AppConflictException(
+          ErrorCode.GUARDIANSHIP_EVIDENCE_REQUIRED,
+        );
+      }
+      await this.assertFourEyes(
+        tx,
+        row,
+        dependentId,
+        evidence.uploaded_by_user_id,
+        reviewerId,
+      );
+
+      const now = new Date();
+      const superseded = await tx.guardianship_consent_evidences.updateMany({
+        where: {
+          evidence_id: evidence.evidence_id,
+          superseded_at: null,
+          purged_at: null,
+        },
+        data: { superseded_at: now },
+      });
+      if (superseded.count === 0) {
+        throw new AppConflictException(ErrorCode.MR_ALREADY_PROCESSED);
+      }
+
+      markExplicitAuditRecorded();
+      await tx.audit_logs.create({
+        data: {
+          entity_type: 'guardianship',
+          entity_id: row.guardianship_id,
+          action: 'consent_returned',
+          actor_user_id: reviewerId,
+          actor_kind: 'user',
+          target_user_id: dependentId,
+          summary: 'Ficha de consentimiento devuelta',
+          changes: {
+            reason,
+            evidence_id: evidence.evidence_id,
+            club_section_id: clubSectionId,
+            assignment_id: assignmentId,
+          },
+          result: 'succeeded',
+          source: 'service',
+          correlation_id: getAuditCorrelationId() ?? null,
+          effective_at: now,
+        },
+      });
+      return {
+        dependentId,
+        guardianshipId: row.guardianship_id,
+        at: now,
+      };
+    });
+
+    void this.guardianNotifications.onConsentReturned({
+      dependentUserId: outcome.dependentId,
+      reason,
+      reviewerUserId: reviewerId,
+    });
+    return {
+      guardianship_id: outcome.guardianshipId,
+      returned_at: outcome.at.toISOString(),
+    };
+  }
+
+  /**
+   * The request (or active membership) under review, its dependent locked and
+   * the consent row, with the 404 rules shared by verify and return.
+   */
+  private async loadReviewTarget(
     tx: Prisma.TransactionClient,
     clubSectionId: number,
     assignmentId: string,
-    verifierId: string,
     verifyOnlyReviewer: boolean,
-    verificationMethod: string,
-  ): Promise<VerifyTransactionResult> {
+  ) {
     // The request decides WHICH dependent to lock; its state is re-read below.
     const probe = await findSectionAssignment(tx, clubSectionId, assignmentId);
     if (!probe || !probe.active) {
@@ -280,7 +377,7 @@ export class ConsentVerificationService {
     });
     if (
       verifyOnlyReviewer &&
-      (assignment.status !== 'pending' ||
+      ((assignment.status !== 'pending' && assignment.status !== 'active') ||
         !consentHasVerifyWork({
           hasPrimary: row !== null,
           consentStatus: row?.consent_status ?? '',
@@ -297,6 +394,24 @@ export class ConsentVerificationService {
       // is nothing to verify. No row is written.
       throw new AppNotFoundException(ErrorCode.GUARDIANSHIP_NOT_FOUND);
     }
+
+    return { dependentId, assignment, row };
+  }
+
+  private async verifyInTransaction(
+    tx: Prisma.TransactionClient,
+    clubSectionId: number,
+    assignmentId: string,
+    verifierId: string,
+    verifyOnlyReviewer: boolean,
+    verificationMethod: string,
+  ): Promise<VerifyTransactionResult> {
+    const { dependentId, assignment, row } = await this.loadReviewTarget(
+      tx,
+      clubSectionId,
+      assignmentId,
+      verifyOnlyReviewer,
+    );
 
     // An ACTIVE assignment is accepted too: a minor who joined before the
     // consent gate covered their age keeps the membership and only needs the

@@ -999,7 +999,10 @@ describe('scope totals and districts', () => {
         { roleName: 'zone-coordinator', permissions: ['clubs:read'] },
       ],
     });
-    const prisma = { district_investiture_pastors: { findMany: jest.fn() } };
+    const prisma = {
+      district_investiture_pastors: { findMany: jest.fn() },
+      $queryRaw: jest.fn(async () => [{ club_id: 77 }]),
+    };
     const authorizationContext = {
       resolveUserAuthorization: jest.fn(async () => profile),
     };
@@ -1030,8 +1033,8 @@ describe('scope totals and districts', () => {
     expect(params.scopeWhere).toEqual({
       club_sections: { some: { club_section_id: { in: [21] } } },
     });
-    expect(JSON.stringify(params.where)).toContain('norte');
-    expect(JSON.stringify(params.scopeWhere)).not.toContain('norte');
+    expect(JSON.stringify(params.where)).toContain('"club_id":{"in":[77]}');
+    expect(JSON.stringify(params.scopeWhere)).not.toContain('77');
   });
 });
 

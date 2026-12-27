@@ -52,6 +52,7 @@ export const EXCLUSIVE_WITH: Record<string, readonly string[]> = {
 export type CandidateBlockedReason =
   | typeof ErrorCode.CLUB_ROLE_GM_MEMBERSHIP_REQUIRED
   | typeof ErrorCode.MR_CONSENT_NOT_VERIFIED
+  | typeof ErrorCode.USER_BIRTHDAY_REQUIRED
   | typeof ErrorCode.CLUB_ROLE_ALREADY_HELD
   | typeof ErrorCode.CLUB_ROLE_SELF_ASSIGNMENT;
 
@@ -64,6 +65,8 @@ export type ServiceRoleAllowanceInput = {
   holdsRoleInTargetSection: boolean;
   /** A minor without verified guardian consent. */
   consentBlocked: boolean;
+  /** No date of birth on file, so the block is not about guardian consent. */
+  birthdayMissing?: boolean;
   /** Active holders per role in the target section this year. */
   occupiedByRole: ReadonlyMap<string, number>;
   /** Effective max per role (`null` = unlimited). */
@@ -108,7 +111,9 @@ export function evaluateServiceRoleAllowance(
   } else if (input.holdsRoleInTargetSection) {
     blockedReason = ErrorCode.CLUB_ROLE_ALREADY_HELD;
   } else if (input.consentBlocked) {
-    blockedReason = ErrorCode.MR_CONSENT_NOT_VERIFIED;
+    blockedReason = input.birthdayMissing
+      ? ErrorCode.USER_BIRTHDAY_REQUIRED
+      : ErrorCode.MR_CONSENT_NOT_VERIFIED;
   }
   if (blockedReason !== null) return { allowedRoles: [], blockedReason };
 

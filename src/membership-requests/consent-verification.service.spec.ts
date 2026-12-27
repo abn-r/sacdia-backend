@@ -935,7 +935,7 @@ describe('ConsentVerificationService.verify for verify-only reviewers (their fil
     await notFound(s);
   });
 
-  it.each(['active', 'rejected', 'expired', 'cancelled'])(
+  it.each(['rejected', 'expired', 'cancelled'])(
     'a %s request (not in the pending list) is 404 MR_NOT_FOUND, not 409 / a verify-only verification',
     async (status) => {
       const s = setup();
@@ -943,6 +943,16 @@ describe('ConsentVerificationService.verify for verify-only reviewers (their fil
       await notFound(s);
     },
   );
+
+  it('an active member with verify work is in the list: verifies, approves nothing', async () => {
+    const s = setup();
+    s.setAssignment({ ...pendingAssignment, status: 'active' });
+
+    const result = await asReviewer(s);
+
+    expect(result.assignment).toBeNull();
+    expect(result.guardianship.consent_status).toBe('verified');
+  });
 
   it('a request of another section stays 404 MR_NOT_FOUND', async () => {
     const s = setup();
@@ -1395,5 +1405,82 @@ describe('ConsentVerificationService.verify for director-created minors (phase 3
 
     expect(error.code).toBe(ErrorCode.GUARDIANSHIP_GUARDIAN_SELF_VERIFY);
     nothingWritten(s);
+  });
+});
+
+describe('ConsentVerificationService.returnForm', () => {
+  const REASON = 'La foto no es la ficha firmada';
+  beforeEach(() => {
+    jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+  });
+  afterEach(() => jest.restoreAllMocks());
+
+  const withEvidenceStore = () => {
+    const s = setup();
+    s.tx.guardianship_consent_evidences = {
+      updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+    };
+    s.notifications.onConsentReturned = jest.fn();
+    return s;
+  };
+
+  it('supersedes the current form, audits the reason and tells the guardians', async () => {
+    const s = withEvidenceStore();
+
+    await s.service.returnForm(SECTION, ASSIGNMENT, DIRECTOR, REASON);
+
+    expect(s.tx.guardianship_consent_evidences.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ evidence_id: 'ev-1' }),
+      }),
+    );
+    expect(s.tx.audit_logs.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        action: 'consent_returned',
+        changes: expect.objectContaining({ reason: REASON }),
+      }),
+    });
+    expect(s.tx.guardianships.updateMany).not.toHaveBeenCalled();
+    expect(s.notifications.onConsentReturned).toHaveBeenCalledWith({
+      dependentUserId: DEPENDENT,
+      reason: REASON,
+      reviewerUserId: DIRECTOR,
+    });
+  });
+
+  it.each([
+    [
+      'a verified consent',
+      { consent_status: 'verified' },
+      ErrorCode.GUARDIANSHIP_CONSENT_ALREADY_VERIFIED,
+    ],
+    [
+      'no current form',
+      { consent_evidences: [] },
+      ErrorCode.GUARDIANSHIP_EVIDENCE_REQUIRED,
+    ],
+  ])('refuses %s', async (_label, over, code) => {
+    const s = withEvidenceStore();
+    s.setRow(primaryRow(over));
+
+    const error = await rejection(
+      s.service.returnForm(SECTION, ASSIGNMENT, DIRECTOR, REASON),
+    );
+
+    expect(error.code).toBe(code);
+    expect(s.notifications.onConsentReturned).not.toHaveBeenCalled();
+  });
+
+  it('keeps the verify-only scope: a processed request is 404', async () => {
+    const s = withEvidenceStore();
+    s.setAssignment({ ...pendingAssignment, status: 'rejected' });
+
+    const error = await rejection(
+      s.service.returnForm(SECTION, ASSIGNMENT, DIRECTOR, REASON, {
+        verifyOnly: true,
+      }),
+    );
+
+    expect(error.code).toBe(ErrorCode.MR_NOT_FOUND);
   });
 });
