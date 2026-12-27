@@ -46,6 +46,7 @@ import {
   UpdateRelationshipTypeDto,
 } from './dto';
 import { TranslationService } from '../common/services/translation.service';
+import { CoordinatorScopeCache } from '../common/services/coordinator-scope-cache.service';
 import { lockInvestitureAuthorizationYear } from '../investiture-requests/investiture-request-lock';
 
 /** activity_types.code is VARCHAR(50). */
@@ -77,6 +78,7 @@ export class AdminReferenceService {
     private readonly catalogCache: CatalogCacheService,
     private readonly translationService: TranslationService,
     private readonly ecclesiasticalYears: EcclesiasticalYearService,
+    private readonly coordinatorScopeCache: CoordinatorScopeCache,
   ) {}
 
   private normalizeName(value: string): string {
@@ -1068,6 +1070,8 @@ export class AdminReferenceService {
       return updated;
     });
 
+    await this.coordinatorScopeCache.invalidateAll();
+
     this.logMutation('update', 'club_types', clubTypeId, actorId);
     await this.catalogCache.invalidate(CATALOG_CACHE_KEYS.CLUB_TYPES);
     await this.catalogCache.bumpEpoch(HONORS_CACHE_NAMESPACE);
@@ -1088,6 +1092,8 @@ export class AdminReferenceService {
         modified_at: new Date(),
       },
     });
+
+    await this.coordinatorScopeCache.invalidateAll();
 
     this.logMutation('delete', 'club_types', clubTypeId, actorId);
     await this.catalogCache.invalidate(CATALOG_CACHE_KEYS.CLUB_TYPES);

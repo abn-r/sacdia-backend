@@ -1,6 +1,9 @@
 import { Prisma, coordinator_assignment_type } from '@prisma/client';
 import { CoordinationService } from './coordination.service';
 import { ErrorCode } from '../common/errors/error-codes';
+import { CoordinatorScopeCache } from '../common/services/coordinator-scope-cache.service';
+import { createFakeCache } from '../common/services/coordinator-scope-cache.testing';
+import { runWithRequestMemo } from '../common/context/request-memo';
 
 describe('CoordinationService', () => {
   const prisma = {
@@ -18,6 +21,11 @@ describe('CoordinationService', () => {
 
   const hierarchy = {
     resolveCurrent: jest.fn(),
+  };
+
+  const scopeCache = {
+    getOrLoad: jest.fn(),
+    invalidateAll: jest.fn(),
   };
 
   const actorWith = (...roles: string[]) => ({
@@ -40,6 +48,7 @@ describe('CoordinationService', () => {
       prisma as any,
       authorizationContext as any,
       hierarchy as any,
+      scopeCache as any,
     );
   });
 
@@ -385,6 +394,7 @@ describe('CoordinationService coverage, zones and assignment lifecycle', () => {
       findFirst: jest.fn(),
       create: jest.fn(),
       createMany: jest.fn(),
+      update: jest.fn(),
       updateMany: jest.fn(),
     },
     coordinator_assignments: {
@@ -407,6 +417,7 @@ describe('CoordinationService coverage, zones and assignment lifecycle', () => {
     canAccessHierarchyScope: jest.Mock;
   };
   let hierarchy: { resolveCurrent: jest.Mock };
+  let scopeCache: { getOrLoad: jest.Mock; invalidateAll: jest.Mock };
   let service: CoordinationService;
 
   const actor = (
@@ -504,10 +515,17 @@ describe('CoordinationService coverage, zones and assignment lifecycle', () => {
     hierarchy = {
       resolveCurrent: jest.fn().mockResolvedValue({ local_field_id: 10 }),
     };
+    scopeCache = {
+      getOrLoad: jest.fn(
+        (_userId: string, _day: string, load: () => Promise<unknown>) => load(),
+      ),
+      invalidateAll: jest.fn(),
+    };
     service = new CoordinationService(
       prisma as never,
       authorizationContext as never,
       hierarchy as never,
+      scopeCache as never,
     );
     authorizationContext.resolveUserAuthorization.mockResolvedValue(
       actor(['director-lf'], { local_field: { id: 10 } }),
@@ -1508,6 +1526,227 @@ describe('CoordinationService coverage, zones and assignment lifecycle', () => {
           code: ErrorCode.GUARD_PERMISSION_DENIED,
         });
       }
+    });
+  });
+
+  describe('coordinator scope cache invalidation', () => {
+    const assignment = {
+      assignment_id: 'a-1',
+      local_field_id: 10,
+      user_id: U(1),
+      assignment_type: coordinator_assignment_type.GENERAL,
+      zone_id: null,
+      club_type_id: null,
+      club_section_id: null,
+      active: true,
+      start_date: day(-30),
+      end_date: null,
+    };
+    let events: string[];
+
+    beforeEach(() => {
+      events = [];
+      prisma.$transaction.mockImplementation(
+        async (fn: (tx: unknown) => Promise<unknown>) => {
+          const result = await fn(prisma);
+          events.push('commit');
+          return result;
+        },
+      );
+      scopeCache.invalidateAll.mockImplementation(async () => {
+        events.push('invalidate');
+      });
+      prisma.local_fields.findUnique.mockResolvedValue({ local_field_id: 10 });
+      prisma.users.findUnique.mockResolvedValue({
+        user_id: U(2),
+        local_field_id: 10,
+        users_roles: [{ role_id: 'r' }],
+      });
+      prisma.coordination_zones.findUnique.mockResolvedValue({
+        zone_id: 5,
+        local_field_id: 10,
+        active: true,
+      });
+      prisma.coordination_zones.create.mockResolvedValue({ zone_id: 5 });
+      prisma.coordination_zones.update.mockResolvedValue({ zone_id: 5 });
+      prisma.districts.findUnique.mockResolvedValue({
+        districlub_type_id: 1,
+        local_field_id: 10,
+      });
+      prisma.districts.findMany.mockResolvedValue([
+        { districlub_type_id: 1, local_field_id: 10 },
+      ]);
+      prisma.coordination_zone_districts.findMany.mockResolvedValue([]);
+      prisma.club_sections.findMany.mockResolvedValue([{ club_section_id: 1 }]);
+      prisma.coordinator_assignments.findUnique.mockResolvedValue(assignment);
+      prisma.coordinator_assignments.create.mockResolvedValue(
+        row({ assignment_id: 'a-2' }),
+      );
+      prisma.coordinator_assignments.update.mockResolvedValue(row(assignment));
+    });
+
+    const writes: Array<[string, () => jest.Mock, () => Promise<unknown>]> = [
+      [
+        'createZone',
+        () => prisma.coordination_zones.create,
+        () => service.createZone('actor', 10, { name: 'N' }),
+      ],
+      [
+        'updateZone',
+        () => prisma.coordination_zones.update,
+        () => service.updateZone('actor', 5, { active: false }),
+      ],
+      [
+        'putZoneDistricts',
+        () => prisma.coordination_zone_districts.createMany,
+        () => service.putZoneDistricts('actor', 5, { district_ids: [1] }),
+      ],
+      [
+        'assignDistrictToZone',
+        () => prisma.coordination_zone_districts.create,
+        () => service.assignDistrictToZone('actor', 5, 1),
+      ],
+      [
+        'removeDistrictFromZone',
+        () => prisma.coordination_zone_districts.update,
+        () => {
+          prisma.coordination_zone_districts.findFirst.mockResolvedValue({
+            zone_district_id: 'zd-1',
+          });
+          return service.removeDistrictFromZone('actor', 5, 1);
+        },
+      ],
+      [
+        'createAssignment',
+        () => prisma.coordinator_assignments.create,
+        () =>
+          service.createAssignment('actor', 10, {
+            user_id: U(2),
+            assignment_type: coordinator_assignment_type.GENERAL,
+          }),
+      ],
+      [
+        'updateAssignment',
+        () => prisma.coordinator_assignments.update,
+        () => service.updateAssignment('actor', 'a-1', { user_id: U(2) }),
+      ],
+      [
+        'endAssignment',
+        () => prisma.coordinator_assignments.update,
+        () => service.endAssignment('actor', 'a-1', {}),
+      ],
+      [
+        'replaceAssignment',
+        () => prisma.coordinator_assignments.create,
+        () => service.replaceAssignment('actor', 'a-1', { user_id: U(2) }),
+      ],
+    ];
+
+    it.each(writes)(
+      '%s invalidates once after the write',
+      async (_name, write, call) => {
+        await call();
+
+        expect(write()).toHaveBeenCalled();
+        expect(scopeCache.invalidateAll).toHaveBeenCalledTimes(1);
+        expect(events.at(-1)).toBe('invalidate');
+      },
+    );
+
+    it.each(writes)(
+      '%s does not invalidate when the write fails',
+      async (_name, write, call) => {
+        write().mockRejectedValue(new Error('write failed'));
+
+        await expect(call()).rejects.toThrow('write failed');
+        expect(scopeCache.invalidateAll).not.toHaveBeenCalled();
+      },
+    );
+  });
+
+  describe('coordinator scope after a change of assignment', () => {
+    let rows: Array<Record<string, unknown>>;
+
+    beforeEach(() => {
+      rows = [
+        {
+          assignment_id: 'a-1',
+          local_field_id: 10,
+          user_id: U(1),
+          assignment_type: coordinator_assignment_type.GENERAL,
+          zone_id: null,
+          club_type_id: null,
+          club_section_id: null,
+          active: true,
+          start_date: day(-30),
+          end_date: null,
+        },
+      ];
+      prisma.coordinator_assignments.findMany.mockImplementation(
+        ({ where }: { where: { user_id: string } }) =>
+          Promise.resolve(
+            rows.filter((r) => r.user_id === where.user_id && r.active),
+          ),
+      );
+      prisma.coordinator_assignments.findUnique.mockImplementation(() =>
+        Promise.resolve({ ...rows[0] }),
+      );
+      prisma.coordinator_assignments.update.mockImplementation(
+        ({ data }: { data: Record<string, unknown> }) => {
+          Object.assign(rows[0], data);
+          return Promise.resolve(row(rows[0]));
+        },
+      );
+      prisma.coordinator_assignments.create.mockImplementation(
+        ({ data }: { data: Record<string, unknown> }) => {
+          rows.push({ ...data, assignment_id: 'a-2' });
+          return Promise.resolve(row({ ...data, assignment_id: 'a-2' }));
+        },
+      );
+      prisma.users.findUnique.mockResolvedValue({
+        user_id: U(2),
+        local_field_id: 10,
+        users_roles: [{ role_id: 'r' }],
+      });
+      prisma.club_sections.findMany.mockResolvedValue([section(1, 1, 100, 1)]);
+      service = new CoordinationService(
+        prisma as never,
+        authorizationContext as never,
+        hierarchy as never,
+        new CoordinatorScopeCache(createFakeCache() as never),
+      );
+    });
+
+    const idsOf = (userId: string) =>
+      service.getEffectiveCoordinatorSectionIds(userId);
+
+    it('an ended assignment is gone on the next read', async () => {
+      await runWithRequestMemo(async () => {
+        await expect(idsOf(U(1))).resolves.toEqual([1]);
+
+        await service.endAssignment('actor', 'a-1', {});
+
+        await expect(idsOf(U(1))).resolves.toEqual([]);
+      });
+      await expect(idsOf(U(1))).resolves.toEqual([]);
+    });
+
+    it('a replacement moves the scope to the new person', async () => {
+      await expect(idsOf(U(1))).resolves.toEqual([1]);
+      await expect(idsOf(U(2))).resolves.toEqual([]);
+
+      await service.replaceAssignment('actor', 'a-1', { user_id: U(2) });
+
+      await expect(idsOf(U(1))).resolves.toEqual([]);
+      await expect(idsOf(U(2))).resolves.toEqual([1]);
+    });
+
+    it('hands out a copy of the section ids', async () => {
+      await runWithRequestMemo(async () => {
+        (await idsOf(U(1))).push(99);
+
+        await expect(idsOf(U(1))).resolves.toEqual([1]);
+      });
     });
   });
 });

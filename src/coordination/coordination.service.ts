@@ -27,6 +27,7 @@ import {
   resolveCoordinatorAssignmentSectionIds,
   startOfUtcDay,
 } from '../common/authorization/coordinator-section-scope';
+import { CoordinatorScopeCache } from '../common/services/coordinator-scope-cache.service';
 import type { ResolvedAuthorizationProfile } from '../common/services/authorization-context.service';
 import { AuthorizationContextService } from '../common/services/authorization-context.service';
 import { InstitutionalHierarchyService } from '../common/services/institutional-hierarchy.service';
@@ -255,6 +256,7 @@ export class CoordinationService {
     private readonly prisma: PrismaService,
     private readonly authorizationContext: AuthorizationContextService,
     private readonly hierarchy: InstitutionalHierarchyService,
+    private readonly scopeCache: CoordinatorScopeCache,
   ) {}
 
   async listZones(actorUserId: string, localFieldId: number) {
@@ -297,7 +299,7 @@ export class CoordinationService {
     }
 
     try {
-      return await this.prisma.$transaction(async (tx) => {
+      const created = await this.prisma.$transaction(async (tx) => {
         await this.assertZoneNameFree(tx, localFieldId, name);
         const zone = await tx.coordination_zones.create({
           data: {
@@ -326,6 +328,8 @@ export class CoordinationService {
 
         return zone;
       });
+      await this.scopeCache.invalidateAll();
+      return created;
     } catch (error) {
       this.rethrowPrismaConflict(error);
       throw error;
@@ -341,7 +345,7 @@ export class CoordinationService {
     await this.ensureActorCanEditLocalField(actorUserId, zone.local_field_id);
 
     try {
-      return await this.prisma.$transaction(async (tx) => {
+      const result = await this.prisma.$transaction(async (tx) => {
         if (dto.name !== undefined) {
           await this.assertZoneNameFree(
             tx,
@@ -372,6 +376,8 @@ export class CoordinationService {
 
         return updated;
       });
+      await this.scopeCache.invalidateAll();
+      return result;
     } catch (error) {
       this.rethrowPrismaConflict(error);
       throw error;
@@ -458,6 +464,8 @@ export class CoordinationService {
       throw error;
     }
 
+    await this.scopeCache.invalidateAll();
+
     return { zone_id: zoneId, district_ids: wanted };
   }
 
@@ -503,20 +511,21 @@ export class CoordinationService {
       where: { zone_id: zoneId, districlub_type_id: districtId },
     });
 
-    if (existing) {
-      return this.prisma.coordination_zone_districts.update({
-        where: { zone_district_id: existing.zone_district_id },
-        data: { active: true },
-      });
-    }
+    const link = existing
+      ? await this.prisma.coordination_zone_districts.update({
+          where: { zone_district_id: existing.zone_district_id },
+          data: { active: true },
+        })
+      : await this.prisma.coordination_zone_districts.create({
+          data: {
+            zone_id: zoneId,
+            districlub_type_id: districtId,
+            active: true,
+          },
+        });
+    await this.scopeCache.invalidateAll();
 
-    return this.prisma.coordination_zone_districts.create({
-      data: {
-        zone_id: zoneId,
-        districlub_type_id: districtId,
-        active: true,
-      },
-    });
+    return link;
   }
 
   async removeDistrictFromZone(
@@ -535,10 +544,13 @@ export class CoordinationService {
       throw new AppNotFoundException(ErrorCode.RECORD_NOT_FOUND);
     }
 
-    return this.prisma.coordination_zone_districts.update({
+    const link = await this.prisma.coordination_zone_districts.update({
       where: { zone_district_id: membership.zone_district_id },
       data: { active: false },
     });
+    await this.scopeCache.invalidateAll();
+
+    return link;
   }
 
   async listAssignments(
@@ -595,7 +607,7 @@ export class CoordinationService {
     const active = dto.active ?? true;
 
     try {
-      return await this.prisma.$transaction(async (tx) => {
+      const created = await this.prisma.$transaction(async (tx) => {
         if (active) {
           await this.claimAssignmentSlot(tx, localFieldId, dto);
         }
@@ -614,6 +626,8 @@ export class CoordinationService {
           },
         });
       });
+      await this.scopeCache.invalidateAll();
+      return created;
     } catch (error) {
       this.rethrowPrismaConflict(error);
       throw error;
@@ -676,7 +690,7 @@ export class CoordinationService {
     const nextActive = dto.active ?? current.active;
 
     try {
-      return await this.prisma.$transaction(async (tx) => {
+      const updated = await this.prisma.$transaction(async (tx) => {
         if (nextActive) {
           await this.claimAssignmentSlot(
             tx,
@@ -709,6 +723,8 @@ export class CoordinationService {
           },
         });
       });
+      await this.scopeCache.invalidateAll();
+      return updated;
     } catch (error) {
       this.rethrowPrismaConflict(error);
       throw error;
@@ -738,6 +754,7 @@ export class CoordinationService {
       data: patch,
       include: ASSIGNMENT_INCLUDE,
     });
+    await this.scopeCache.invalidateAll();
 
     return this.toAssignmentViewWithCount(updated, today);
   }
@@ -797,6 +814,7 @@ export class CoordinationService {
         });
         return { ended: endedRow, created: createdRow };
       });
+      await this.scopeCache.invalidateAll();
 
       return {
         ended: await this.toAssignmentViewWithCount(ended, today),
@@ -1062,11 +1080,21 @@ export class CoordinationService {
     };
   }
 
+  /** Cached: the result is shared within a request, do not mutate it. */
   async resolveCoordinatorScope(userId: string) {
+    const today = this.today();
+    return this.scopeCache.getOrLoad(
+      userId,
+      today.toISOString().slice(0, 10),
+      () => this.loadCoordinatorScope(userId, today),
+    );
+  }
+
+  private async loadCoordinatorScope(userId: string, today: Date) {
     const assignments = await this.prisma.coordinator_assignments.findMany({
       where: {
         user_id: userId,
-        ...this.activeAssignmentWindowWhere(),
+        ...activeCoordinatorAssignmentWhere(today),
       },
       orderBy: [{ assignment_type: 'asc' }, { created_at: 'asc' }],
     });
@@ -1103,7 +1131,7 @@ export class CoordinationService {
 
   async getEffectiveCoordinatorSectionIds(userId: string): Promise<number[]> {
     const scope = await this.resolveCoordinatorScope(userId);
-    return scope.club_section_ids;
+    return [...scope.club_section_ids];
   }
 
   async getSectionIdsForLocalField(localFieldId: number): Promise<number[]> {

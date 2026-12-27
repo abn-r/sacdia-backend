@@ -8,11 +8,19 @@ import {
 } from '../common/observability/deduped-error-logger';
 import type { ThrottlerRedisFallback } from './redis-degraded.config';
 
-type ThrottlerStorageRecord = {
+export type ThrottlerStorageRecord = {
   totalHits: number;
   timeToExpire: number;
   isBlocked: boolean;
   timeToBlockExpire: number;
+};
+
+export type ThrottlerHit = {
+  key: string;
+  ttl: number;
+  limit: number;
+  blockDuration: number;
+  throttlerName: string;
 };
 
 const REDIS_PROTOCOL_VERSION = 2 as const;
@@ -152,39 +160,44 @@ export class RedisThrottlerStorage implements OnApplicationShutdown {
     blockDuration: number,
     throttlerName: string,
   ): Promise<ThrottlerStorageRecord> {
+    const [record] = await this.incrementMany([
+      { key, ttl, limit, blockDuration, throttlerName },
+    ]);
+    return record;
+  }
+
+  /**
+   * Counts several tiers in one EVAL, in order. It stops after the first
+   * blocked entry (the caller rejects the request there, so later tiers must
+   * not be counted): the result can be shorter than the input.
+   */
+  async incrementMany(
+    entries: ThrottlerHit[],
+  ): Promise<ThrottlerStorageRecord[]> {
+    if (entries.length === 0) return [];
+
     if (this.fallback !== 'closed' && this.now() < this.degradedUntil) {
-      return this.degradedIncrement(
-        key,
-        ttl,
-        limit,
-        blockDuration,
-        throttlerName,
-      );
+      return this.degradedIncrementMany(entries);
     }
 
-    const hitsKey = this.buildHitsKey(key, throttlerName);
-    const blockKey = this.buildBlockKey(key, throttlerName);
-    let result: [number, number, number, number];
+    let result: number[];
     try {
       await this.ensureConnected(this.connectWaitMs);
       result = (await this.client.eval(INCREMENT_SCRIPT, {
-        keys: [hitsKey, blockKey],
-        arguments: [
+        keys: entries.flatMap(({ key, throttlerName }) => [
+          this.buildHitsKey(key, throttlerName),
+          this.buildBlockKey(key, throttlerName),
+        ]),
+        arguments: entries.flatMap(({ ttl, limit, blockDuration }) => [
           String(Math.max(ttl, 1)),
           String(limit),
           String(Math.max(blockDuration, 1)),
-        ],
-      })) as [number, number, number, number];
+        ]),
+      })) as number[];
     } catch (error) {
       if (this.fallback === 'closed') throw error;
       this.enterDegraded(error);
-      return this.degradedIncrement(
-        key,
-        ttl,
-        limit,
-        blockDuration,
-        throttlerName,
-      );
+      return this.degradedIncrementMany(entries);
     }
 
     if (this.degraded) {
@@ -194,14 +207,18 @@ export class RedisThrottlerStorage implements OnApplicationShutdown {
       );
     }
 
-    const [totalHits, timeToExpireMs, isBlocked, timeToBlockExpireMs] = result;
-
-    return {
-      totalHits,
-      timeToExpire: this.millisecondsToSeconds(timeToExpireMs),
-      isBlocked: isBlocked === 1,
-      timeToBlockExpire: this.millisecondsToSeconds(timeToBlockExpireMs),
-    };
+    const records: ThrottlerStorageRecord[] = [];
+    for (let i = 0; i < result.length; i += 4) {
+      const [totalHits, timeToExpireMs, isBlocked, timeToBlockExpireMs] =
+        result.slice(i, i + 4);
+      records.push({
+        totalHits,
+        timeToExpire: this.millisecondsToSeconds(timeToExpireMs),
+        isBlocked: isBlocked === 1,
+        timeToBlockExpire: this.millisecondsToSeconds(timeToBlockExpireMs),
+      });
+    }
+    return records;
   }
 
   async onApplicationShutdown(): Promise<void> {
@@ -224,13 +241,25 @@ export class RedisThrottlerStorage implements OnApplicationShutdown {
     );
   }
 
-  private degradedIncrement(
-    key: string,
-    ttl: number,
-    limit: number,
-    blockDuration: number,
-    throttlerName: string,
-  ): Promise<ThrottlerStorageRecord> | ThrottlerStorageRecord {
+  private async degradedIncrementMany(
+    entries: ThrottlerHit[],
+  ): Promise<ThrottlerStorageRecord[]> {
+    const records: ThrottlerStorageRecord[] = [];
+    for (const entry of entries) {
+      const record = await this.degradedIncrement(entry);
+      records.push(record);
+      if (record.isBlocked) break;
+    }
+    return records;
+  }
+
+  private degradedIncrement({
+    key,
+    ttl,
+    limit,
+    blockDuration,
+    throttlerName,
+  }: ThrottlerHit): Promise<ThrottlerStorageRecord> | ThrottlerStorageRecord {
     if (this.memoryStorage) {
       return this.memoryStorage.increment(
         key,
@@ -294,39 +323,55 @@ export class RedisThrottlerStorage implements OnApplicationShutdown {
   }
 }
 
+// KEYS: (hits, block) per entry. ARGV: (ttl, limit, block duration) per entry.
+// Returns 4 numbers per processed entry.
 const INCREMENT_SCRIPT = `
-local hits_key = KEYS[1]
-local block_key = KEYS[2]
-local ttl = tonumber(ARGV[1])
-local limit = tonumber(ARGV[2])
-local block_duration = tonumber(ARGV[3])
+local function hit(hits_key, block_key, ttl, limit, block_duration)
+  local block_ttl = redis.call('PTTL', block_key)
+  if block_ttl > 0 then
+    local current_hits = tonumber(redis.call('GET', hits_key) or limit + 1)
+    local hit_ttl = redis.call('PTTL', hits_key)
+    if hit_ttl < 0 then
+      hit_ttl = block_ttl
+    end
+    return { current_hits, hit_ttl, 1, block_ttl }
+  end
 
-local block_ttl = redis.call('PTTL', block_key)
-if block_ttl > 0 then
-  local current_hits = tonumber(redis.call('GET', hits_key) or limit + 1)
+  local total_hits = redis.call('INCR', hits_key)
+  if total_hits == 1 then
+    redis.call('PEXPIRE', hits_key, ttl)
+  end
+
   local hit_ttl = redis.call('PTTL', hits_key)
   if hit_ttl < 0 then
-    hit_ttl = block_ttl
+    hit_ttl = ttl
+    redis.call('PEXPIRE', hits_key, ttl)
   end
-  return { current_hits, hit_ttl, 1, block_ttl }
+
+  if total_hits > limit then
+    redis.call('SET', block_key, '1', 'PX', block_duration)
+    redis.call('PEXPIRE', hits_key, block_duration)
+    return { total_hits, block_duration, 1, block_duration }
+  end
+
+  return { total_hits, hit_ttl, 0, 0 }
 end
 
-local total_hits = redis.call('INCR', hits_key)
-if total_hits == 1 then
-  redis.call('PEXPIRE', hits_key, ttl)
+local results = {}
+for i = 1, #KEYS / 2 do
+  local record = hit(
+    KEYS[2 * i - 1],
+    KEYS[2 * i],
+    tonumber(ARGV[3 * i - 2]),
+    tonumber(ARGV[3 * i - 1]),
+    tonumber(ARGV[3 * i])
+  )
+  for _, value in ipairs(record) do
+    table.insert(results, value)
+  end
+  if record[3] == 1 then
+    break
+  end
 end
-
-local hit_ttl = redis.call('PTTL', hits_key)
-if hit_ttl < 0 then
-  hit_ttl = ttl
-  redis.call('PEXPIRE', hits_key, ttl)
-end
-
-if total_hits > limit then
-  redis.call('SET', block_key, '1', 'PX', block_duration)
-  redis.call('PEXPIRE', hits_key, block_duration)
-  return { total_hits, block_duration, 1, block_duration }
-end
-
-return { total_hits, hit_ttl, 0, 0 }
+return results
 `;

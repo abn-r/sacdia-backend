@@ -1,5 +1,7 @@
+import type { ExecutionContext } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
+import { ThrottlerException } from '@nestjs/throttler';
 import {
   accessJwtClaims,
   deviceJwtClaims,
@@ -250,5 +252,244 @@ describe('UserAwareThrottlerGuard', () => {
     await expect(guard.getTrackerForTest(request)).resolves.toBe(
       'ip:203.0.113.101',
     );
+  });
+});
+
+describe('UserAwareThrottlerGuard batched counting', () => {
+  const tiers = [
+    { name: 'short', ttl: 1000, limit: 3 },
+    { name: 'medium', ttl: 10000, limit: 20 },
+    { name: 'long', ttl: 60000, limit: 100 },
+  ];
+  const secret = 'test-secret-min-32-chars-for-hs256';
+
+  class Controller {
+    handler(this: void) {}
+  }
+
+  type Hit = {
+    key: string;
+    ttl: number;
+    limit: number;
+    blockDuration: number;
+    throttlerName: string;
+  };
+
+  /** Counts in a Map and stops at the first blocked tier, like the Lua script. */
+  const batchStorage = () => {
+    const counts = new Map<string, number>();
+    const count = ({ key, limit }: Hit) => {
+      const totalHits = (counts.get(key) ?? 0) + 1;
+      counts.set(key, totalHits);
+      const isBlocked = totalHits > limit;
+      return {
+        totalHits,
+        timeToExpire: 1,
+        isBlocked,
+        timeToBlockExpire: isBlocked ? 60 : 0,
+      };
+    };
+    return {
+      counts,
+      increment: jest.fn(),
+      incrementMany: jest.fn(async (hits: Hit[]) => {
+        const records: ReturnType<typeof count>[] = [];
+        for (const hit of hits) {
+          const record = count(hit);
+          records.push(record);
+          if (record.isBlocked) break;
+        }
+        return records;
+      }),
+    };
+  };
+
+  const requestContext = (
+    headers: Record<string, unknown> = {},
+    ip = '203.0.113.1',
+  ) => {
+    const req = { ip, headers, socket: { remoteAddress: ip } };
+    const res = { header: jest.fn() };
+    const context = {
+      getHandler: () => Controller.prototype.handler,
+      getClass: () => Controller,
+      switchToHttp: () => ({ getRequest: () => req, getResponse: () => res }),
+    } as unknown as ExecutionContext;
+    return { context, res };
+  };
+
+  const buildGuard = async (
+    storage: unknown,
+    options: {
+      metadata?: Record<string, unknown>;
+      throttlers?: Array<Record<string, unknown>>;
+    } = {},
+  ) => {
+    const jwtService = new JwtService({ secret });
+    const guard = new UserAwareThrottlerGuard(
+      { throttlers: options.throttlers ?? tiers } as any,
+      storage as any,
+      {
+        getAllAndOverride: (key: string) => options.metadata?.[key],
+      } as any,
+      { get: () => secret } as unknown as ConfigService,
+      jwtService,
+    );
+    await guard.onModuleInit();
+    return { guard, jwtService };
+  };
+
+  const headerNames = (res: { header: jest.Mock }) =>
+    res.header.mock.calls.map(([name]) => name);
+
+  it('counts three tiers in one storage call and verifies the token once', async () => {
+    const storage = batchStorage();
+    const { guard, jwtService } = await buildGuard(storage);
+    const token = jwtService.sign(
+      { sub: 'user-1', ...accessJwtClaims() },
+      { algorithm: 'HS256', expiresIn: '1h' },
+    );
+    const verify = jest.spyOn(jwtService, 'verifyAsync');
+    const { context, res } = requestContext({
+      authorization: `Bearer ${token}`,
+    });
+
+    await expect(guard.canActivate(context)).resolves.toBe(true);
+
+    expect(storage.incrementMany).toHaveBeenCalledTimes(1);
+    expect(storage.increment).not.toHaveBeenCalled();
+    expect(storage.incrementMany.mock.calls[0][0]).toMatchObject([
+      { throttlerName: 'short', limit: 3, ttl: 1000, blockDuration: 1000 },
+      { throttlerName: 'medium', limit: 20 },
+      { throttlerName: 'long', limit: 100 },
+    ]);
+    expect(verify).toHaveBeenCalledTimes(1);
+    expect(res.header.mock.calls).toEqual(
+      tiers.flatMap(({ name, limit }) => [
+        [`X-RateLimit-Limit-${name}`, limit],
+        [`X-RateLimit-Remaining-${name}`, limit - 1],
+        [`X-RateLimit-Reset-${name}`, 1],
+      ]),
+    );
+  });
+
+  it('produces the same keys, headers and error as the per-tier guard', async () => {
+    const run = async (storage: unknown) => {
+      const { guard } = await buildGuard(storage, {
+        metadata: { 'THROTTLER:LIMITmedium': 1 },
+      });
+      await guard.canActivate(requestContext().context);
+      const { context, res } = requestContext();
+      const error = await guard.canActivate(context).catch((e: unknown) => e);
+      return { error, headers: res.header.mock.calls };
+    };
+    const batched = batchStorage();
+    const single = batchStorage();
+    const perTier = {
+      increment: async (
+        key: string,
+        ttl: number,
+        limit: number,
+        blockDuration: number,
+        throttlerName: string,
+      ) =>
+        (
+          await single.incrementMany([
+            { key, ttl, limit, blockDuration, throttlerName },
+          ])
+        )[0],
+    };
+
+    const actual = await run(batched);
+    const expected = await run(perTier);
+
+    expect(actual.error).toBeInstanceOf(ThrottlerException);
+    expect(actual).toEqual(expected);
+    expect([...batched.counts]).toEqual([...single.counts]);
+    expect(actual.headers).toContainEqual(['Retry-After-medium', 60]);
+    expect(actual.headers.map(([name]) => name)).not.toContain(
+      'X-RateLimit-Limit-long',
+    );
+    // The long tier only counted the request that got through.
+    expect([...batched.counts.values()]).toEqual([2, 2, 1]);
+  });
+
+  it('applies per-route limits and tier skips', async () => {
+    const storage = batchStorage();
+    const { guard } = await buildGuard(storage, {
+      metadata: {
+        'THROTTLER:SKIPshort': true,
+        'THROTTLER:LIMITmedium': 5,
+        'THROTTLER:TTLmedium': 3_600_000,
+      },
+    });
+
+    await guard.canActivate(requestContext().context);
+
+    expect(storage.incrementMany.mock.calls[0][0]).toMatchObject([
+      { throttlerName: 'medium', limit: 5, ttl: 3_600_000 },
+      { throttlerName: 'long', limit: 100 },
+    ]);
+  });
+
+  it('skips storage when every tier is skipped or the user agent is ignored', async () => {
+    const skipped = batchStorage();
+    const ignored = batchStorage();
+    const all = await buildGuard(skipped, {
+      throttlers: tiers.map((tier) => ({ ...tier, skipIf: () => true })),
+    });
+    const bots = await buildGuard(ignored, {
+      throttlers: tiers.map((tier) => ({
+        ...tier,
+        ignoreUserAgents: [/probe/],
+      })),
+    });
+    const { context, res } = requestContext({ 'user-agent': 'probe' });
+
+    await expect(all.guard.canActivate(context)).resolves.toBe(true);
+    await expect(bots.guard.canActivate(context)).resolves.toBe(true);
+
+    expect(skipped.incrementMany).not.toHaveBeenCalled();
+    expect(ignored.incrementMany).not.toHaveBeenCalled();
+    expect(headerNames(res)).toEqual([]);
+  });
+
+  it('keeps concurrent requests in separate batches', async () => {
+    const storage = batchStorage();
+    const { guard } = await buildGuard(storage);
+
+    await Promise.all(
+      ['203.0.113.1', '203.0.113.2'].map((ip) =>
+        guard.canActivate(requestContext({}, ip).context),
+      ),
+    );
+
+    const batches = storage.incrementMany.mock.calls.map(([hits]) => hits);
+    expect(batches.map((hits) => hits.length)).toEqual([3, 3]);
+    expect(new Set(batches.flat().map((hit) => hit.key)).size).toBe(6);
+  });
+
+  it('propagates a storage failure', async () => {
+    const storage = batchStorage();
+    storage.incrementMany.mockRejectedValue(new Error('redis down'));
+    const { guard } = await buildGuard(storage);
+
+    await expect(guard.canActivate(requestContext().context)).rejects.toThrow(
+      'redis down',
+    );
+  });
+
+  it('counts tier by tier when the storage has no incrementMany', async () => {
+    const increment = jest.fn().mockResolvedValue({
+      totalHits: 1,
+      timeToExpire: 1,
+      isBlocked: false,
+      timeToBlockExpire: 0,
+    });
+    const { guard } = await buildGuard({ increment });
+
+    await guard.canActivate(requestContext().context);
+
+    expect(increment).toHaveBeenCalledTimes(3);
   });
 });

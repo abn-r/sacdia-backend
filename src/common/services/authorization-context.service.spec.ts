@@ -5,6 +5,7 @@ import {
   AUTH_CONTEXT_CACHE_KEY,
   AuthorizationContextService,
 } from './authorization-context.service';
+import { runWithRequestMemo } from '../context/request-memo';
 import { ErrorCode } from '../errors/error-codes';
 import {
   AppConflictException,
@@ -142,6 +143,61 @@ describe('AuthorizationContextService', () => {
     expect(cacheManager.del).toHaveBeenCalledWith('auth:context:v3:user-123');
     expect(cacheManager.del).toHaveBeenCalledWith('auth:context:v2:user-123');
     expect(cacheManager.del).toHaveBeenCalledWith('auth:context:user-123');
+  });
+
+  describe('request memo', () => {
+    const findUnique = mockPrismaService.users.findUnique;
+    const resolve = () => service.resolveUserAuthorization('user-123');
+
+    beforeEach(() => {
+      findUnique.mockReset();
+      findUnique.mockResolvedValue({
+        user_id: 'user-123',
+        users_roles: [],
+        club_role_assignments: [],
+      });
+    });
+
+    it('loads once per request, also for concurrent callers', async () => {
+      await runWithRequestMemo(async () => {
+        const [first, second] = await Promise.all([resolve(), resolve()]);
+        await expect(resolve()).resolves.toBe(first);
+        expect(second).toBe(first);
+      });
+
+      expect(findUnique).toHaveBeenCalledTimes(1);
+      expect(cacheManager.get).toHaveBeenCalledTimes(1);
+    });
+
+    it('loads again after an invalidation in the same request', async () => {
+      await runWithRequestMemo(async () => {
+        const before = await resolve();
+        await service.invalidateUserAuthorizationCache('user-123');
+        await expect(resolve()).resolves.not.toBe(before);
+      });
+
+      expect(findUnique).toHaveBeenCalledTimes(2);
+    });
+
+    it('drops a value memoized while the keys were being deleted', async () => {
+      cacheManager.del.mockImplementationOnce(async () => {
+        await resolve();
+      });
+
+      await runWithRequestMemo(async () => {
+        await service.invalidateUserAuthorizationCache('user-123');
+        await resolve();
+      });
+
+      expect(findUnique).toHaveBeenCalledTimes(2);
+    });
+
+    it('does not memoize outside a request', async () => {
+      await resolve();
+      await resolve();
+
+      expect(findUnique).toHaveBeenCalledTimes(2);
+    });
   });
 
   describe('authorization invalidation push (fire-and-forget)', () => {

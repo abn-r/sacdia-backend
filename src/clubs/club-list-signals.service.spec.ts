@@ -867,6 +867,7 @@ describe('ClubsService listScope', () => {
       authorizationContext,
       ...new Array(8).fill(undefined),
       reviewerScope,
+      undefined, // scopeCache
       { list },
     );
     await service.findAllWithSignals({}, undefined, ACTOR, 'all');
@@ -1019,6 +1020,7 @@ describe('scope totals and districts', () => {
       authorizationContext,
       ...new Array(8).fill(undefined),
       reviewerScope,
+      undefined, // scopeCache
       { list },
     );
 
@@ -1068,6 +1070,7 @@ describe('ClubsService.findAllWithSignals scope', () => {
       authorizationContext,
       ...(new Array(8).fill(undefined) as never[]),
       reviewerScope,
+      undefined, // scopeCache
       { list },
     );
 

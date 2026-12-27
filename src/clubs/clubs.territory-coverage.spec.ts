@@ -104,7 +104,7 @@ describe('ClubsService.findAll territory coverage (union-division-app-surface B8
       prisma,
       undefined as never, // fileStorage
       { resolveUserAuthorization: jest.fn(async () => profile) } as never,
-      ...(new Array(9).fill(undefined) as never[]),
+      ...(new Array(10).fill(undefined) as never[]),
     );
   });
 

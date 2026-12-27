@@ -548,3 +548,101 @@ describe('RedisThrottlerStorage THROTTLER_REDIS_FALLBACK', () => {
     });
   });
 });
+
+describe('RedisThrottlerStorage incrementMany', () => {
+  const client = {
+    isOpen: true,
+    isReady: true,
+    connect: jest.fn(),
+    disconnect: jest.fn(),
+    ping: jest.fn(),
+    eval: jest.fn(),
+    quit: jest.fn(),
+    on: jest.fn(),
+  };
+  const down = new Error('ERR max requests limit exceeded');
+  const hit = (throttlerName: string, limit: number) => ({
+    key: `ip:${throttlerName}`,
+    ttl: 1000,
+    limit,
+    blockDuration: 60000,
+    throttlerName,
+  });
+  const tiers = [hit('short', 3), hit('medium', 1), hit('long', 100)];
+  const create = (fallback: 'closed' | 'memory' | 'open') =>
+    new RedisThrottlerStorage('redis://localhost:6379', { fallback });
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockCreateClient.mockReturnValue(client);
+    jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  it('sends every tier in one EVAL, two keys and three arguments each', async () => {
+    client.eval.mockResolvedValue([1, 900, 0, 0, 2, 60000, 1, 60000]);
+
+    await expect(create('closed').incrementMany(tiers)).resolves.toEqual([
+      { totalHits: 1, timeToExpire: 1, isBlocked: false, timeToBlockExpire: 0 },
+      {
+        totalHits: 2,
+        timeToExpire: 60,
+        isBlocked: true,
+        timeToBlockExpire: 60,
+      },
+    ]);
+    expect(client.eval).toHaveBeenCalledTimes(1);
+    const { keys, arguments: args } = client.eval.mock.calls[0][1];
+    expect(keys).toEqual([
+      'throttler:short:ip:short:hits',
+      'throttler:short:ip:short:blocked',
+      'throttler:medium:ip:medium:hits',
+      'throttler:medium:ip:medium:blocked',
+      'throttler:long:ip:long:hits',
+      'throttler:long:ip:long:blocked',
+    ]);
+    expect(args).toEqual([
+      ...['1000', '3', '60000'],
+      ...['1000', '1', '60000'],
+      ...['1000', '100', '60000'],
+    ]);
+  });
+
+  it('does not touch Redis for an empty batch', async () => {
+    await expect(create('closed').incrementMany([])).resolves.toEqual([]);
+    expect(client.eval).not.toHaveBeenCalled();
+  });
+
+  it("rethrows with fallback 'closed'", async () => {
+    client.eval.mockRejectedValue(down);
+
+    await expect(create('closed').incrementMany(tiers)).rejects.toBe(down);
+  });
+
+  it("counts in memory with fallback 'memory', stopping at the first blocked tier", async () => {
+    client.eval.mockRejectedValue(down);
+    const storage = create('memory');
+
+    await storage.incrementMany(tiers);
+    const second = await storage.incrementMany(tiers);
+    const long = await storage.increment('ip:long', 1000, 100, 60000, 'long');
+
+    expect(second.map((r) => r.isBlocked)).toEqual([false, true]);
+    // One from the first batch and this one: the blocked batch never got there.
+    expect(long.totalHits).toBe(2);
+    expect(client.eval).toHaveBeenCalledTimes(1);
+    await storage.onApplicationShutdown();
+  });
+
+  it("lets every tier through with fallback 'open'", async () => {
+    client.eval.mockRejectedValue(down);
+
+    const records = await create('open').incrementMany(tiers);
+
+    expect(records).toHaveLength(3);
+    expect(records.every((r) => !r.isBlocked && r.totalHits === 0)).toBe(true);
+  });
+});

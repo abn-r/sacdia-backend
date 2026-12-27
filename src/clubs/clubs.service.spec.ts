@@ -25,8 +25,10 @@ import { TemporalContextFactory } from '../common/clock/temporal-context.factory
 import { RoleRequirementService } from '../role-requirements/role-requirement.service';
 import { ReviewerScopeService } from '../common/authorization/reviewer-scope.service';
 import { DEFAULT_AGE_TIMEZONE, ageToday } from '../common/age/age.util';
+import { CoordinatorScopeCache } from '../common/services/coordinator-scope-cache.service';
 
 const ACTOR_USER_ID = '99999999-9999-4999-8999-999999999999';
+const mockScopeCache = { invalidateAll: jest.fn() };
 
 /** Full club_role_assignments row shape the audit snapshot needs. */
 const auditRow = <T extends Record<string, unknown>>(overrides: T) => ({
@@ -216,6 +218,7 @@ describe('ClubsService', () => {
         { provide: TemporalContextFactory, useValue: mockTemporalContexts },
         { provide: RoleRequirementService, useValue: mockRoleRequirements },
         { provide: ReviewerScopeService, useValue: {} },
+        { provide: CoordinatorScopeCache, useValue: mockScopeCache },
       ],
     }).compile();
 
@@ -4228,5 +4231,108 @@ describe('ClubsService', () => {
         }
       });
     });
+  });
+
+  describe('coordinator scope cache invalidation', () => {
+    beforeEach(() => {
+      mockScopeCache.invalidateAll.mockReset();
+      mockPrismaService.clubs.findUnique.mockResolvedValue({
+        club_id: 10,
+        name: 'Club Norte',
+        active: false,
+      });
+      mockPrismaService.clubs.create.mockResolvedValue({
+        club_id: 1,
+        name: 'Nuevo Club',
+      });
+      mockPrismaService.clubs.update.mockResolvedValue({ club_id: 10 });
+      mockPrismaService.club_types.findMany.mockResolvedValue([
+        { club_type_id: 1, name: 'Aventureros' },
+      ]);
+      mockPrismaService.club_types.findUnique.mockResolvedValue({
+        club_type_id: 1,
+        name: 'Aventureros',
+        active: true,
+      });
+      mockPrismaService.districts.findUnique.mockResolvedValue({
+        local_field_id: 1,
+      });
+      mockPrismaService.churches.findUnique.mockResolvedValue({
+        districlub_type_id: 1,
+      });
+      mockPrismaService.club_sections.createMany.mockResolvedValue({
+        count: 1,
+      });
+      mockPrismaService.club_sections.findFirst.mockResolvedValue(null);
+      mockPrismaService.club_sections.findUnique.mockResolvedValue(null);
+      mockPrismaService.club_sections.create.mockResolvedValue({
+        club_section_id: 7,
+        club_types: { name: 'Aventureros' },
+      });
+      mockPrismaService.club_sections.update.mockResolvedValue({
+        club_section_id: 7,
+        club_types: { name: 'Aventureros' },
+      });
+    });
+
+    const writes: Array<[string, () => jest.Mock, () => Promise<unknown>]> = [
+      [
+        'create',
+        () => mockPrismaService.clubs.create,
+        () =>
+          service.create({
+            name: 'Nuevo Club',
+            local_field_id: 1,
+            districlub_type_id: 1,
+            church_id: 1,
+            enabled_club_type_ids: [1],
+          }),
+      ],
+      [
+        'update',
+        () => mockPrismaService.clubs.update,
+        () => service.update(10, { name: 'Otro' }),
+      ],
+      [
+        'remove',
+        () => mockPrismaService.clubs.update,
+        () => service.remove(10),
+      ],
+      [
+        'reactivate',
+        () => mockPrismaService.clubs.update,
+        () => service.reactivate(10),
+      ],
+      [
+        'createSection',
+        () => mockPrismaService.club_sections.create,
+        () => service.createSection(10, { club_type_id: 1 }),
+      ],
+      [
+        'updateSection',
+        () => mockPrismaService.club_sections.update,
+        () => service.updateSection(7, { meeting_day: [] }),
+      ],
+    ];
+
+    it.each(writes)(
+      '%s invalidates once after the write',
+      async (_name, write, call) => {
+        await call();
+
+        expect(write()).toHaveBeenCalled();
+        expect(mockScopeCache.invalidateAll).toHaveBeenCalledTimes(1);
+      },
+    );
+
+    it.each(writes)(
+      '%s does not invalidate when the write fails',
+      async (_name, write, call) => {
+        write().mockRejectedValueOnce(new Error('write failed'));
+
+        await expect(call()).rejects.toThrow('write failed');
+        expect(mockScopeCache.invalidateAll).not.toHaveBeenCalled();
+      },
+    );
   });
 });

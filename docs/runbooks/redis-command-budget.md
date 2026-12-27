@@ -11,13 +11,40 @@ costs in behaviour.
 | BullMQ worker, idle | per `drainDelay`: 1 `BZPOPMIN` + 1 `moveToActive` script; per `stalledInterval`: 1 stalled-check script | 6 workers run in this process (see below) |
 | BullMQ worker, active job | 1 lock-renewal script per `lockDuration / 2` per running job | only while a job runs |
 | BullMQ `Queue` (producers) | 0 idle; a few commands per `add` | no `QueueEvents`, no repeatable jobs / schedulers in this codebase |
-| Throttler (`RedisThrottlerStorage`) | 3 `EVAL` per request (one per tier: short/medium/long) | `GET /health` is exempt (0 commands) |
-| Auth path (cache-manager / keyv) | ~2 GET for token blacklist + 1 GET (+ SET on miss) for the authorization context per authenticated request | |
+| Throttler (`RedisThrottlerStorage`) | 1 `EVAL` per request for the three tiers (short/medium/long) | `GET /health` is exempt (0 commands). Counting stops at the first blocked tier |
+| Auth path (cache-manager / keyv) | 1 `MGET` for the revocation keys (token, user, session) + 2 `GET` for the supervised-account epoch and state + 1 `GET` (+ `SET` on miss) for the authorization context, per authenticated request | Looked up once per request, even when a local `@UseGuards(JwtAuthGuard)` runs the strategy again |
+| Coordinator scope (`CoordinatorScopeCache`) | 1 `MGET` (+ `SET` on miss) on the routes that need it | One `SET` per write to assignments, zones, districts, local fields, clubs, sections or club types |
 | Cron locks (`DistributedLockService`) | get + set + del per run (~3-5 commands) | `*/15` crons: activities reminder, investiture reminder; hourly membership expiry |
 
 Workers (queue name -> processor): `notifications`, `achievements`, `emails`
 (limiter: 90 jobs/day), `background-jobs`, `master-honors`,
 `certificate-import-ocr` (concurrency 1).
+
+Measured with `MONITOR` on 2026-12-27 (local Redis, warm cache): an ordinary
+authenticated route takes 4-5 commands (it was 11-14) and
+`GET /review-queues/counts` takes 7 for a coordinator (it was 20). Commands
+that a Lua script runs inside Redis are not in these figures; check in the
+Upstash console how they are billed.
+
+## Per-request memo
+
+`src/common/context/request-memo.ts` keeps, for one HTTP request only, the
+authorization context and the coordinator scope. Outside a request (crons,
+workers) every call loads. Memoized objects are shared: do not mutate them.
+Code that invalidates one of these caches must also call `forgetInRequest`;
+`invalidateUserAuthorizationCache` and `CoordinatorScopeCache.invalidateAll`
+already do.
+
+## Coordinator scope cache
+
+Keys: `coordinator-scope:v1:epoch` (30 d) and
+`coordinator-scope:v1:user:{userId}` (5 min). An entry is served only if it was
+stored under the current epoch and on the same day, because assignments start
+and end by date. Any new code that writes one of the tables listed above must
+call `CoordinatorScopeCache.invalidateAll()` after the commit. If Redis rejects
+that write, the old scope can be served for up to 5 minutes; the error is
+logged. Changes made straight in the database (SQL, seeds) also take up to 5
+minutes.
 
 ## Idle estimate (6 workers, no traffic)
 
@@ -47,7 +74,7 @@ not the absolute numbers, and confirm with the Upstash usage graph.
 
 The free tier cannot be guaranteed from code alone: with 6 workers the floor
 is ~13 commands/min at `drainDelay` 60 s, and every authenticated request adds
-~6 commands (3 throttler + auth cache). Real traffic needs either fewer
+4-5 commands (throttler + auth cache). Real traffic needs either fewer
 workers (see below) or a paid / self-hosted Redis.
 
 ## Knobs

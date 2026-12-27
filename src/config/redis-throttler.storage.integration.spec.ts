@@ -3,6 +3,7 @@ import { resolveRedisIntegrationUrl } from './redis-integration-test.config';
 import {
   createRedisThrottlerClient,
   RedisThrottlerStorage,
+  type ThrottlerStorageRecord,
 } from './redis-throttler.storage';
 
 const redisUrl = resolveRedisIntegrationUrl(process.env);
@@ -146,6 +147,68 @@ describe('RedisThrottlerStorage real Redis contract', () => {
       expect(first).toMatchObject({ totalHits: 1, isBlocked: false });
       expect(blocked).toMatchObject({ totalHits: 2, isBlocked: true });
       expect(blocked.timeToBlockExpire).toBeGreaterThan(0);
+    },
+  );
+
+  redisIt(
+    'counts a batch like one increment per tier, stopping at the first block',
+    async () => {
+      if (!redisUrl) throw new Error('Redis integration URL required');
+      storage = new RedisThrottlerStorage(redisUrl);
+      await storage.assertReady();
+      admin = createRedisThrottlerClient(redisUrl);
+      await admin.connect();
+
+      const tiers = (prefix: string) =>
+        [10, 1, 100].map((limit) => ({
+          key: `${key}:${prefix}:${limit}`,
+          ttl: 10_000,
+          limit,
+          blockDuration: 20_000,
+          throttlerName: 'integration',
+        }));
+      const oneByOne = async () => {
+        const records: ThrottlerStorageRecord[] = [];
+        for (const hit of tiers('single')) {
+          const record = await storage!.increment(
+            hit.key,
+            hit.ttl,
+            hit.limit,
+            hit.blockDuration,
+            hit.throttlerName,
+          );
+          records.push(record);
+          if (record.isBlocked) break;
+        }
+        return records;
+      };
+
+      // Request 2 trips the middle tier; request 3 finds it already blocked.
+      for (let request = 1; request <= 3; request += 1) {
+        const single = await oneByOne();
+        const batch = await storage.incrementMany(tiers('batch'));
+
+        expect(batch).toEqual(single);
+        expect(batch).toHaveLength(request === 1 ? 3 : 2);
+      }
+
+      const stored = async (prefix: string) =>
+        Promise.all(
+          tiers(prefix).map((hit) =>
+            admin!.get(`throttler:integration:${hit.key}:hits`),
+          ),
+        );
+      await expect(stored('batch')).resolves.toEqual(await stored('single'));
+      await expect(stored('batch')).resolves.toEqual(['3', '2', '1']);
+
+      await admin.del(
+        ['single', 'batch'].flatMap((prefix) =>
+          tiers(prefix).flatMap((hit) => [
+            `throttler:integration:${hit.key}:hits`,
+            `throttler:integration:${hit.key}:blocked`,
+          ]),
+        ),
+      );
     },
   );
 

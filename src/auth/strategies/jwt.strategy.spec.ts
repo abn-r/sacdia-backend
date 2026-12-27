@@ -41,9 +41,7 @@ describe('JwtStrategy', () => {
     }) as unknown as ConfigService;
 
   const mockTokenBlacklistService = {
-    checkToken: jest.fn(),
-    checkUserTokens: jest.fn(),
-    checkSession: jest.fn(),
+    checkRevocation: jest.fn(),
   };
 
   const mockPrisma = {
@@ -93,9 +91,9 @@ describe('JwtStrategy', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
-    mockTokenBlacklistService.checkToken.mockResolvedValue('ok');
-    mockTokenBlacklistService.checkUserTokens.mockResolvedValue('ok');
-    mockTokenBlacklistService.checkSession.mockResolvedValue('ok');
+    mockTokenBlacklistService.checkRevocation.mockResolvedValue({
+      status: 'ok',
+    });
     mockActingResolver.resolve.mockReset();
     mockSupervisedResolver.resolveForRequest.mockReset();
     mockSupervisedResolver.resolveForRequest.mockResolvedValue({
@@ -141,7 +139,7 @@ describe('JwtStrategy', () => {
       email: 'user@example.com',
       mfa_pending: false,
     });
-    expect(mockTokenBlacklistService.checkToken).toHaveBeenCalled();
+    expect(mockTokenBlacklistService.checkRevocation).toHaveBeenCalled();
     expect(mockPrisma.session.findFirst).not.toHaveBeenCalled();
   });
 
@@ -154,7 +152,7 @@ describe('JwtStrategy', () => {
         accessPayload({ aud: 'sacdia:qr-member' }),
       ),
     ).rejects.toMatchObject({ code: ErrorCode.GUARD_JWT_UNAUTHORIZED });
-    expect(mockTokenBlacklistService.checkToken).not.toHaveBeenCalled();
+    expect(mockTokenBlacklistService.checkRevocation).not.toHaveBeenCalled();
   });
 
   it('rejects a QR member audience when aud is an array', async () => {
@@ -178,7 +176,7 @@ describe('JwtStrategy', () => {
         iat: 1700000000,
       }),
     ).rejects.toMatchObject({ code: ErrorCode.GUARD_JWT_UNAUTHORIZED });
-    expect(mockTokenBlacklistService.checkToken).not.toHaveBeenCalled();
+    expect(mockTokenBlacklistService.checkRevocation).not.toHaveBeenCalled();
   });
 
   it('rejects a token with the wrong issuer', async () => {
@@ -193,7 +191,10 @@ describe('JwtStrategy', () => {
   });
 
   it('should throw UnauthorizedException when token is individually blacklisted', async () => {
-    mockTokenBlacklistService.checkToken.mockResolvedValue('revoked');
+    mockTokenBlacklistService.checkRevocation.mockResolvedValue({
+      status: 'revoked',
+      by: 'token',
+    });
     const strategy = buildStrategy();
 
     await expect(
@@ -202,14 +203,17 @@ describe('JwtStrategy', () => {
   });
 
   it('rejects a token whose sid was blacklisted (session revoked)', async () => {
-    mockTokenBlacklistService.checkSession.mockResolvedValue('revoked');
+    mockTokenBlacklistService.checkRevocation.mockResolvedValue({
+      status: 'revoked',
+      by: 'session',
+    });
     const strategy = buildStrategy();
 
     await expect(
       strategy.validate(buildReq('t'), accessPayload({ sid: 'sid-revoked' })),
     ).rejects.toMatchObject({ code: ErrorCode.GUARD_JWT_UNAUTHORIZED });
-    expect(mockTokenBlacklistService.checkSession).toHaveBeenCalledWith(
-      'sid-revoked',
+    expect(mockTokenBlacklistService.checkRevocation).toHaveBeenCalledWith(
+      expect.objectContaining({ sessionId: 'sid-revoked' }),
     );
   });
 
@@ -219,20 +223,28 @@ describe('JwtStrategy', () => {
     await expect(
       strategy.validate(buildReq('t'), accessPayload({ sid: 'sid-live' })),
     ).resolves.toMatchObject({ sid: 'sid-live' });
-    expect(mockTokenBlacklistService.checkSession).toHaveBeenCalledWith(
-      'sid-live',
-    );
+    expect(mockTokenBlacklistService.checkRevocation).toHaveBeenCalledWith({
+      token: 't',
+      userId: 'user-123',
+      issuedAt: 1700000000,
+      sessionId: 'sid-live',
+    });
   });
 
-  it('skips the sid lookup for tokens without sid', async () => {
+  it('asks for no session lookup on tokens without sid', async () => {
     const strategy = buildStrategy();
 
     await strategy.validate(buildReq('t'), accessPayload());
-    expect(mockTokenBlacklistService.checkSession).not.toHaveBeenCalled();
+    expect(mockTokenBlacklistService.checkRevocation).toHaveBeenCalledWith(
+      expect.objectContaining({ sessionId: undefined }),
+    );
   });
 
   it('should throw UnauthorizedException when user was globally blacklisted', async () => {
-    mockTokenBlacklistService.checkUserTokens.mockResolvedValue('revoked');
+    mockTokenBlacklistService.checkRevocation.mockResolvedValue({
+      status: 'revoked',
+      by: 'user',
+    });
     const strategy = buildStrategy();
 
     await expect(
@@ -240,14 +252,79 @@ describe('JwtStrategy', () => {
     ).rejects.toMatchObject({ code: ErrorCode.GUARD_JWT_UNAUTHORIZED });
   });
 
+  describe('revocation check memo (global guard + local guard)', () => {
+    const SID = '0b1c7d1e-1111-4444-8888-aaaaaaaaaaaa';
+    const check = () => mockTokenBlacklistService.checkRevocation;
+
+    it('checks once when validate() runs twice on the same request', async () => {
+      const strategy = buildStrategy();
+      const req = buildReq('t');
+
+      await strategy.validate(req, accessPayload({ sid: SID }));
+      await strategy.validate(req, accessPayload({ sid: SID }));
+
+      expect(check()).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+      ['token', {}, 'other'],
+      ['sub', { sub: 'user-456' }, 't'],
+      ['iat', { iat: 1700000001 }, 't'],
+      ['sid', { sid: 'other-sid' }, 't'],
+    ])('checks again when the %s differs', async (_field, change, token) => {
+      const strategy = buildStrategy();
+      const req = buildReq('t');
+
+      await strategy.validate(req, accessPayload({ sid: SID }));
+      req.headers.authorization = `Bearer ${token}`;
+      await strategy.validate(req, accessPayload({ sid: SID, ...change }));
+
+      expect(check()).toHaveBeenCalledTimes(2);
+    });
+
+    it('does not memoize a revoked token', async () => {
+      check().mockResolvedValueOnce({ status: 'revoked', by: 'token' });
+      const strategy = buildStrategy();
+      const req = buildReq('t');
+
+      await expect(strategy.validate(req, accessPayload())).rejects.toThrow();
+      await strategy.validate(req, accessPayload());
+
+      expect(check()).toHaveBeenCalledTimes(2);
+    });
+
+    it('does not memoize a rejection from the degraded mode', async () => {
+      check().mockResolvedValue({ status: 'unavailable' });
+      const strategy = buildStrategy('reject');
+      const req = buildReq('t');
+
+      await expect(strategy.validate(req, accessPayload())).rejects.toThrow();
+      await expect(strategy.validate(req, accessPayload())).rejects.toThrow();
+
+      expect(check()).toHaveBeenCalledTimes(2);
+    });
+
+    it('memoizes a token the degraded mode let through', async () => {
+      check().mockResolvedValue({ status: 'unavailable' });
+      mockPrisma.session.findFirst.mockResolvedValue({ id: SID });
+      const strategy = buildStrategy('db-session');
+      const req = buildReq('t');
+
+      await strategy.validate(req, accessPayload({ sid: SID }));
+      await strategy.validate(req, accessPayload({ sid: SID }));
+
+      expect(check()).toHaveBeenCalledTimes(1);
+      expect(mockPrisma.session.findFirst).toHaveBeenCalledTimes(1);
+    });
+  });
+
   describe('revocation cache unavailable', () => {
     const SID = '0b1c7d1e-1111-4444-8888-aaaaaaaaaaaa';
 
     beforeEach(() => {
-      mockTokenBlacklistService.checkToken.mockResolvedValue('unavailable');
-      mockTokenBlacklistService.checkUserTokens.mockResolvedValue(
-        'unavailable',
-      );
+      mockTokenBlacklistService.checkRevocation.mockResolvedValue({
+        status: 'unavailable',
+      });
     });
 
     describe('db-session (default)', () => {
@@ -274,25 +351,15 @@ describe('JwtStrategy', () => {
         },
       );
 
-      it('does not query the user-wide key again once the cache is known down', async () => {
+      it('consults the cache once and falls back to one session lookup', async () => {
         mockPrisma.session.findFirst.mockResolvedValue({ id: SID });
         const strategy = buildStrategy('db-session');
 
         await strategy.validate(buildReq('t'), accessPayload({ sid: SID }));
 
-        expect(
-          mockTokenBlacklistService.checkUserTokens,
-        ).not.toHaveBeenCalled();
-      });
-
-      it('handles an unavailable user-wide check after an ok token check', async () => {
-        mockTokenBlacklistService.checkToken.mockResolvedValue('ok');
-        mockPrisma.session.findFirst.mockResolvedValue({ id: SID });
-        const strategy = buildStrategy('db-session');
-
-        await expect(
-          strategy.validate(buildReq('t'), accessPayload({ sid: SID })),
-        ).resolves.toMatchObject({ sid: SID });
+        expect(mockTokenBlacklistService.checkRevocation).toHaveBeenCalledTimes(
+          1,
+        );
         expect(mockPrisma.session.findFirst).toHaveBeenCalledTimes(1);
       });
 
@@ -377,9 +444,11 @@ describe('JwtStrategy', () => {
       });
     });
 
-    it('a revoked verdict still wins over an unavailable one', async () => {
-      mockTokenBlacklistService.checkToken.mockResolvedValue('ok');
-      mockTokenBlacklistService.checkUserTokens.mockResolvedValue('revoked');
+    it('a revoked verdict is rejected even in allow mode', async () => {
+      mockTokenBlacklistService.checkRevocation.mockResolvedValue({
+        status: 'revoked',
+        by: 'user',
+      });
       const strategy = buildStrategy('allow');
 
       await expect(
@@ -642,7 +711,10 @@ describe('JwtStrategy', () => {
     });
 
     it('still runs the revocation checks against the guardian token first', async () => {
-      mockTokenBlacklistService.checkToken.mockResolvedValue('revoked');
+      mockTokenBlacklistService.checkRevocation.mockResolvedValue({
+        status: 'revoked',
+        by: 'token',
+      });
 
       await expect(
         buildStrategy().validate(actingReq(), guardianPayload()),
@@ -657,7 +729,7 @@ describe('JwtStrategy', () => {
           guardianPayload({ aud: ['sacdia:access', 'sacdia:device'] }),
         ),
       ).rejects.toMatchObject({ code: ErrorCode.GUARD_JWT_UNAUTHORIZED });
-      expect(mockTokenBlacklistService.checkToken).not.toHaveBeenCalled();
+      expect(mockTokenBlacklistService.checkRevocation).not.toHaveBeenCalled();
       expect(mockActingResolver.resolve).not.toHaveBeenCalled();
     });
   });
@@ -805,7 +877,10 @@ describe('JwtStrategy', () => {
       // supervised state: the old teen token got the generic
       // GUARD_JWT_UNAUTHORIZED instead of the specified reason.
       beforeEach(() => {
-        mockTokenBlacklistService.checkUserTokens.mockResolvedValue('revoked');
+        mockTokenBlacklistService.checkRevocation.mockResolvedValue({
+          status: 'revoked',
+          by: 'user',
+        });
       });
 
       it('a disabled teen whose tokens were blacklisted gets 401 AUTH_SUPERVISED_ACCESS_REVOKED', async () => {
@@ -948,7 +1023,10 @@ describe('JwtStrategy', () => {
     });
 
     it('does not look the supervised state up for a revoked token (revocation checks run first)', async () => {
-      mockTokenBlacklistService.checkToken.mockResolvedValue('revoked');
+      mockTokenBlacklistService.checkRevocation.mockResolvedValue({
+        status: 'revoked',
+        by: 'token',
+      });
 
       await expect(
         buildStrategy().validate(buildReq('t'), teenPayload()),
@@ -1211,7 +1289,10 @@ describe('JwtStrategy', () => {
     });
 
     it('still runs the token and user revocation checks first', async () => {
-      mockTokenBlacklistService.checkToken.mockResolvedValue('revoked');
+      mockTokenBlacklistService.checkRevocation.mockResolvedValue({
+        status: 'revoked',
+        by: 'token',
+      });
 
       await expect(
         buildStrategy().validate(buildReq('old-device-jwt'), devicePayload()),
@@ -1229,7 +1310,7 @@ describe('JwtStrategy', () => {
         status: 401,
       });
       expect(mockFlags.isEnabled).toHaveBeenCalledWith('linked_device');
-      expect(mockTokenBlacklistService.checkToken).not.toHaveBeenCalled();
+      expect(mockTokenBlacklistService.checkRevocation).not.toHaveBeenCalled();
       expect(mockDeviceGate.assertActive).not.toHaveBeenCalled();
     });
 
@@ -1349,7 +1430,9 @@ describe('JwtStrategy', () => {
     });
 
     it('the revocation cache being down applies the degraded mode to a device too (503 in reject mode)', async () => {
-      mockTokenBlacklistService.checkToken.mockResolvedValue('unavailable');
+      mockTokenBlacklistService.checkRevocation.mockResolvedValue({
+        status: 'unavailable',
+      });
 
       await expect(
         buildStrategy('reject').validate(buildReq('d'), devicePayload()),

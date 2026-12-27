@@ -294,3 +294,6 @@ export const SUPERVISED_STATE_MEMO = Symbol('sacdia.supervised_state_memo');
 
 /** Request property that memoizes the device gate decision across guard re-runs. */
 export const LINKED_DEVICE_MEMO = Symbol('sacdia.linked_device_memo');
+
+/** Request property that memoizes a passed revocation check across guard re-runs. */
+export const REVOCATION_CHECK_MEMO = Symbol('sacdia.revocation_check_memo');

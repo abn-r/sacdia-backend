@@ -12,6 +12,9 @@ import {
   AppBadRequestException,
   AppConflictException,
 } from '../common/errors/app.exception';
+import { CoordinatorScopeCache } from '../common/services/coordinator-scope-cache.service';
+
+const scopeCacheMock = { invalidateAll: jest.fn() };
 
 // ─── Fixtures ────────────────────────────────────────────────────────────────
 
@@ -222,6 +225,7 @@ describe('AdminReferenceService', () => {
         { provide: CatalogCacheService, useValue: cacheMock },
         { provide: TranslationService, useValue: translationMock },
         { provide: EcclesiasticalYearService, useValue: yearsMock },
+        { provide: CoordinatorScopeCache, useValue: scopeCacheMock },
       ],
     }).compile();
 
@@ -1506,6 +1510,7 @@ describe('AdminReferenceService', () => {
         cacheMock as never,
         translationMock as never,
         yearsMock as never,
+        scopeCacheMock as never,
       );
 
       const { items } = await summaryService.getCatalogsSummary();
@@ -1553,5 +1558,41 @@ describe('AdminReferenceService', () => {
         inactive: 0,
       });
     });
+  });
+
+  describe('coordinator scope cache invalidation', () => {
+    beforeEach(() => {
+      prismaMock.club_types.findUnique.mockResolvedValue(baseClubType);
+      prismaMock.club_types.findFirst.mockResolvedValue(null);
+      prismaMock.club_types.update.mockResolvedValue(baseClubType);
+      prismaMock.club_sections.count.mockResolvedValue(0);
+    });
+
+    const writes: Array<[string, () => Promise<unknown>]> = [
+      [
+        'updateClubType',
+        () => service.updateClubType(1, { name: 'Aventureros' }, ACTOR_ID),
+      ],
+      ['deleteClubType', () => service.deleteClubType(1, ACTOR_ID)],
+    ];
+
+    it.each(writes)('%s invalidates once after the write', async (_n, call) => {
+      await call();
+
+      expect(prismaMock.club_types.update).toHaveBeenCalled();
+      expect(scopeCacheMock.invalidateAll).toHaveBeenCalledTimes(1);
+    });
+
+    it.each(writes)(
+      '%s does not invalidate when the write fails',
+      async (_n, call) => {
+        prismaMock.club_types.update.mockRejectedValueOnce(
+          new Error('write failed'),
+        );
+
+        await expect(call()).rejects.toThrow('write failed');
+        expect(scopeCacheMock.invalidateAll).not.toHaveBeenCalled();
+      },
+    );
   });
 });
