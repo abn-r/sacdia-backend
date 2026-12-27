@@ -59,6 +59,26 @@ function mapProofStatus(status: ProofStatus): {
   return { status: 'PAYMENT_DUE', action_required: 'UPLOAD_PROOF' };
 }
 
+/**
+ * A materials order stays `aprobada` until its receipt is accepted: the last
+ * receipt says whether it is owed, under review or has to be sent again.
+ */
+function mapMaterialStatus(
+  estado: string,
+  lastReceiptStatus: string | undefined,
+): {
+  status: PaymentObligationStatus;
+  action_required: PaymentObligationAction;
+} {
+  if (estado === 'en_revision') {
+    return { status: 'ORDER_REVIEW', action_required: 'WAIT_APPROVAL' };
+  }
+  if (lastReceiptStatus === 'rechazado') {
+    return mapProofStatus('PROOF_REJECTED');
+  }
+  return mapProofStatus(lastReceiptStatus ? 'PROOF_SUBMITTED' : 'ISSUED');
+}
+
 function scopeWhere(scope: TerritorialScope): {
   club_section_id?: number;
   local_field_id?: number;
@@ -188,6 +208,11 @@ export class PaymentObligationsService {
                 total_centavos: true,
                 estado: true,
                 created_at: true,
+                comprobantes: {
+                  select: { status: true },
+                  orderBy: { created_at: 'desc' },
+                  take: 1,
+                },
               },
             }),
         this.prisma.camporee_supply_payment_docs.findMany({
@@ -293,15 +318,7 @@ export class PaymentObligationsService {
         folio: row.folio_referencia ?? '—',
         total_centavos: row.total_centavos,
         currency: 'MXN' as const,
-        ...(row.estado === 'en_revision'
-          ? {
-              status: 'ORDER_REVIEW' as const,
-              action_required: 'WAIT_APPROVAL' as const,
-            }
-          : {
-              status: 'PAYMENT_DUE' as const,
-              action_required: 'UPLOAD_PROOF' as const,
-            }),
+        ...mapMaterialStatus(row.estado, row.comprobantes[0]?.status),
         camporee: null,
         created_at: row.created_at.toISOString(),
       })),

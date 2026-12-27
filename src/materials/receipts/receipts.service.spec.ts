@@ -125,6 +125,7 @@ describe('ReceiptsService.upload (O13)', () => {
     folio_referencia: 'SOL1',
     estado: 'aprobada',
     created_by: 'owner',
+    club_section_id: 5,
   };
 
   it('writes step_since when the order had no pending receipt', async () => {
@@ -162,6 +163,41 @@ describe('ReceiptsService.upload (O13)', () => {
         where: { folio_referencia: 'SOL1', created_by: 'owner' },
       }),
     );
+  });
+
+  it('lets the treasury pay any order of its section, by folio too', async () => {
+    const { service, prisma, tx } = makeService();
+    prisma.materialOrder.findMany.mockResolvedValue([{ id: ORDER_ID }]);
+    prisma.materialOrder.findUnique.mockResolvedValue(approvedOrder);
+    tx.materialComprobante.create.mockResolvedValue(comprobante());
+
+    await service.upload('SOL1', file, uploadDto, {
+      id: 'treasurer',
+      payableSectionId: 5,
+    });
+
+    expect(prisma.materialOrder.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          folio_referencia: 'SOL1',
+          OR: [{ created_by: 'treasurer' }, { club_section_id: 5 }],
+        },
+      }),
+    );
+    expect(tx.materialComprobante.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({ uploaded_by: 'treasurer' }),
+    });
+  });
+
+  it('refuses the treasury of another section', async () => {
+    const { service, prisma } = makeService();
+    prisma.materialOrder.findUnique.mockResolvedValue(approvedOrder);
+    await expect(
+      service.upload(ORDER_ID, file, uploadDto, {
+        id: 'treasurer',
+        payableSectionId: 6,
+      }),
+    ).rejects.toMatchObject({ response: { code: 'order_access_denied' } });
   });
 
   it("refuses an upload to someone else's order", async () => {

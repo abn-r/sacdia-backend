@@ -28,6 +28,7 @@ describe('ActivitiesService', () => {
     },
     club_sections: {
       findUnique: jest.fn(),
+      findFirst: jest.fn(),
       findMany: jest.fn(),
     },
     users: {
@@ -596,7 +597,7 @@ describe('ActivitiesService', () => {
           10,
           expect.objectContaining({
             title: 'Nueva actividad para tu club',
-            body: 'QA Excursión al parque - 06 de diciembre de 2026',
+            body: 'QA Excursión al parque - 6 de diciembre de 2026',
           }),
           'system',
           'activities:created',
@@ -860,6 +861,30 @@ describe('ActivitiesService', () => {
           eventType: 'activity.attended',
         }),
       );
+    });
+
+    it('rejects new marks before the day but lets an earlier one be removed', async () => {
+      mockPrismaService.activities.findUnique.mockResolvedValue({
+        activity_id: 1,
+        name: 'Caminata',
+        platform: 0,
+        club_section_id: 5,
+        activity_date: new Date(Date.now() + 4 * 24 * 60 * 60 * 1000),
+        attendees: ['user-1', 'user-2'],
+      });
+      mockPrismaService.club_sections.findFirst.mockResolvedValue({
+        clubs: { local_fields: { timezone: null } },
+      });
+      mockPrismaService.activities.update.mockResolvedValue({});
+
+      await expect(
+        service.recordAttendance(1, { user_ids: ['user-1', 'user-3'] }),
+      ).rejects.toMatchObject({ code: ErrorCode.ACTIVITY_ATTENDANCE_NOT_OPEN });
+      expect(mockPrismaService.activities.update).not.toHaveBeenCalled();
+      expect(mockAchievementsService.emitEvent).not.toHaveBeenCalled();
+
+      await service.recordAttendance(1, { user_ids: ['user-1'] });
+      expect(mockPrismaService.activities.update).toHaveBeenCalledTimes(1);
     });
 
     it('rejects virtual confirmation of someone outside the section', async () => {

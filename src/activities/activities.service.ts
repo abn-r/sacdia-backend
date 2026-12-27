@@ -2,6 +2,7 @@ import { Inject, Injectable, Logger } from '@nestjs/common';
 import 'multer';
 import {
   AppBadRequestException,
+  AppConflictException,
   AppForbiddenException,
   AppInternalServerErrorException,
   AppNotFoundException,
@@ -69,6 +70,7 @@ import {
   type ClassIndex,
   type SectionAttendance,
 } from './activity-section-attendance';
+import { isBeforeActivityDay } from './activity-attendance-day';
 
 /** Columns of an activity that `section_attendance` reads. */
 type SectionAttendanceActivity = {
@@ -1023,7 +1025,7 @@ export class ActivitiesService {
     // midnight: format it in UTC so a negative-offset server zone does not
     // show the day before.
     const dateLabel = activity.activity_date
-      ? ` - ${activity.activity_date.toLocaleDateString('es-MX', { day: '2-digit', month: 'long', year: 'numeric', timeZone: 'UTC' })}`
+      ? ` - ${activity.activity_date.toLocaleDateString('es-MX', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' })}`
       : '';
     const title = isJoint
       ? 'Actividad conjunta confirmada'
@@ -1376,11 +1378,39 @@ export class ActivitiesService {
   // ASISTENCIA
   // ========================================
 
+  private async assertAttendanceDayReached(
+    activity: Parameters<ActivitiesService['sectionIdsFromActivity']>[0] & {
+      activity_date: Date | null;
+    },
+  ): Promise<void> {
+    if (!activity.activity_date) return;
+    const section = await this.prisma.club_sections.findFirst({
+      where: { club_section_id: { in: this.sectionIdsFromActivity(activity) } },
+      select: {
+        clubs: { select: { local_fields: { select: { timezone: true } } } },
+      },
+    });
+    if (
+      isBeforeActivityDay(
+        activity.activity_date,
+        section?.clubs?.local_fields?.timezone,
+        new Date(),
+      )
+    ) {
+      throw new AppConflictException(ErrorCode.ACTIVITY_ATTENDANCE_NOT_OPEN);
+    }
+  }
+
   async recordAttendance(activityId: number, dto: RecordAttendanceDto) {
     const activity = await this.findOne(activityId);
 
     const attendees = dto.user_ids;
     const previous = stringIdList(activity.attendees);
+
+    // Only new marks wait for the day: an earlier list can still be corrected.
+    if (attendees.some((userId) => !previous.includes(userId))) {
+      await this.assertAttendanceDayReached(activity);
+    }
 
     if (activity.platform === 1 && attendees.length > 0) {
       await this.assertUsersAreSectionMembers(

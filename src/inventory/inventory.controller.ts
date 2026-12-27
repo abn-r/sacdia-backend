@@ -40,6 +40,7 @@ import {
   ALLOWED_MIME_TYPES,
   FileValidationPipe,
 } from '../common/pipes/file-validation.pipe';
+import { Audit } from '../common/decorators/audit.decorator';
 
 @ApiTags('inventory')
 @ApiBearerAuth()
@@ -234,6 +235,7 @@ export class InventoryController {
   }
 
   @Post('clubs/:clubId/inventory')
+  @Audit({ clubParamIsSection: true })
   @RequirePermissions('inventory:create')
   @AuthorizationResource({
     type: 'inventory_instance',

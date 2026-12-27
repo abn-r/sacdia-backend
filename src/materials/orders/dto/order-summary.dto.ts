@@ -23,6 +23,12 @@ export class OrderSummaryDto {
   @ApiProperty()
   declare created_at: Date;
 
+  @ApiProperty({
+    description:
+      'Who made the order. The app offers paying and cancelling only to them',
+  })
+  declare created_by: string;
+
   @ApiProperty({ type: DirectorSummaryDto })
   declare director: DirectorSummaryDto;
 

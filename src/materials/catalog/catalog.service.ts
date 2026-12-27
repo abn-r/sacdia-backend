@@ -1,7 +1,10 @@
 import { Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
-import { escapeLikeWildcards } from '../../common/utils/escape-like';
+import {
+  accentInsensitiveMatchSql,
+  searchTokens,
+} from '../../common/search/accent-insensitive';
 import type { ListCatalogQueryDto } from './dto/list-catalog.query.dto';
 import type {
   MaterialProductDto,
@@ -51,11 +54,16 @@ export class CatalogService {
       where.club_type_id = query.programa;
     }
 
-    if (query.q) {
-      where.title = {
-        contains: escapeLikeWildcards(query.q),
-        mode: Prisma.QueryMode.insensitive,
-      };
+    // Accent-insensitive title search; Prisma cannot fold accents.
+    const tokens = searchTokens(query.q);
+    if (tokens.length > 0) {
+      const matches = await this.prisma.$queryRaw<{ id: string }[]>(
+        Prisma.sql`SELECT p.id FROM material_products p WHERE ${accentInsensitiveMatchSql(
+          ['p.title'],
+          tokens,
+        )}`,
+      );
+      where.id = { in: matches.map((match) => match.id) };
     }
 
     const [rows, total] = await Promise.all([

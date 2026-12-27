@@ -34,6 +34,7 @@ const person = (
     paternal_last_name: 'Test',
     maternal_last_name: null,
     user_image: image,
+    gender: userId === 'u-reas' ? 'F' : null,
   },
 });
 
@@ -187,6 +188,14 @@ describe('InsuranceCoverageService.getOverview', () => {
       },
     };
     service = new InsuranceCoverageService(prisma);
+  });
+
+  it('carries the gender of each person for the gendered role name', async () => {
+    const overview = await service.getOverview(11);
+
+    expect(
+      overview.people.find((row) => row.user_id === 'u-reas')?.gender,
+    ).toBe('F');
   });
 
   it('returns year, cycle, counts and every member AND staff with their status, uninsured first', async () => {

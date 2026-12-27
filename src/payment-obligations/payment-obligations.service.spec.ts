@@ -97,6 +97,7 @@ function materialOrder(overrides: Record<string, unknown> = {}) {
     total_centavos: 12000,
     estado: 'aprobada',
     created_at: new Date('2026-08-24T18:00:00.000Z'),
+    comprobantes: [],
     ...overrides,
   };
 }
@@ -332,6 +333,24 @@ describe('PaymentObligationsService', () => {
         camporee: null,
       });
     });
+
+    it.each([
+      ['pendiente', 'UNDER_REVIEW', 'WAIT_REVIEW'],
+      ['aprobado', 'UNDER_REVIEW', 'WAIT_REVIEW'],
+      ['rechazado', 'PROOF_REJECTED', 'RESUBMIT_PROOF'],
+    ])(
+      'maps material aprobada with its last receipt %s to %s / %s',
+      async (receipt, status, action_required) => {
+        prisma.materialOrder.findMany.mockResolvedValue([
+          materialOrder({
+            estado: 'aprobada',
+            comprobantes: [{ status: receipt }],
+          }),
+        ]);
+        const result = await service.listPending({}, clubActor());
+        expect(result[0]).toMatchObject({ status, action_required });
+      },
+    );
 
     it('maps material aprobada to PAYMENT_DUE / UPLOAD_PROOF', async () => {
       prisma.materialOrder.findMany.mockResolvedValue([

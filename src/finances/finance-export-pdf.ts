@@ -825,11 +825,18 @@ function drawResponsibles(
     return top + 12.75;
   };
   const ROW_H = 26;
+  const LINE_H = 12;
+  const lines = (r: FinancePdfResponsible) => (r.treasurer ?? '').split('\n');
+  const rowHeight = (r: FinancePdfResponsible) =>
+    ROW_H + (lines(r).length - 1) * LINE_H;
   let y = startY + 22;
   // Keep the block together: when the whole table does not fit in what is
   // left of the page (but fits on a fresh one), start it on the next page.
-  const blockHeight =
-    12 + 8 + 13 + Math.max(model.responsibles.length, 1) * ROW_H;
+  const rowsHeight = model.responsibles.reduce(
+    (sum, r) => sum + rowHeight(r),
+    0,
+  );
+  const blockHeight = 12 + 8 + 13 + Math.max(rowsHeight, ROW_H);
   const fitsOnFreshPage = TOP + blockHeight <= CONTENT_BOTTOM;
   if (
     y + blockHeight > CONTENT_BOTTOM &&
@@ -840,7 +847,8 @@ function drawResponsibles(
   y = head(sectionTitle(doc, 'Responsables', y));
 
   for (const r of model.responsibles) {
-    if (y + ROW_H > CONTENT_BOTTOM) {
+    const height = rowHeight(r);
+    if (y + height > CONTENT_BOTTOM) {
       y = head(sectionTitle(doc, 'Responsables', newPage(doc)));
     }
     const values = [r.sectionName, r.director, r.treasurer];
@@ -854,18 +862,18 @@ function drawResponsibles(
           BODY,
           value ? COLORS.ink : COLORS.muted,
         );
-      doc.text(
-        fitLine(doc, value ?? '—', cols[i].width - CELL_X * 2),
-        x + CELL_X,
-        y + 8,
-        {
-          lineBreak: false,
-        },
-      );
+      (value ?? '—').split('\n').forEach((line, n) => {
+        doc.text(
+          fitLine(doc, line, cols[i].width - CELL_X * 2),
+          x + CELL_X,
+          y + 8 + n * LINE_H,
+          { lineBreak: false },
+        );
+      });
       x += cols[i].width;
     });
-    hairline(doc, y + ROW_H, COLORS.ruleSoft, 0.5);
-    y += ROW_H;
+    hairline(doc, y + height, COLORS.ruleSoft, 0.5);
+    y += height;
   }
   return y;
 }

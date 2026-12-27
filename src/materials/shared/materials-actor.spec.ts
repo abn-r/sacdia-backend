@@ -6,6 +6,8 @@ import {
   assertPanelActor,
   buildMaterialsActor,
   canOperateOn,
+  materialsPayableSectionOf,
+  materialsSectionOf,
   resolveMaterialsActor,
 } from './materials-actor';
 
@@ -53,6 +55,87 @@ function request(options: Parameters<typeof snapshot>[0]) {
     },
   } as never;
 }
+
+describe('materialsSectionOf', () => {
+  const snapshot = (
+    over: { permissions?: string[]; operational?: boolean } = {},
+    activeId: string | null = 'a1',
+  ) =>
+    ({
+      active_assignment: { assignment_id: activeId },
+      grants: {
+        club_assignments: [
+          {
+            assignment_id: 'a1',
+            operational: true,
+            permissions: ['materiales:read'],
+            section: { club_section_id: 5 },
+            ...over,
+          },
+          {
+            assignment_id: 'a2',
+            operational: true,
+            permissions: ['materiales:read'],
+            section: { club_section_id: 6 },
+          },
+        ],
+      },
+    }) as never;
+
+  it('is the section of the active assignment', () => {
+    expect(materialsSectionOf(snapshot())).toBe(5);
+    expect(materialsSectionOf(snapshot({}, 'a2'))).toBe(6);
+  });
+
+  it.each([
+    ['the role does not grant materiales:read', snapshot({ permissions: [] })],
+    ['the assignment is not operational', snapshot({ operational: false })],
+    ['there is no active assignment', snapshot({}, null)],
+    ['there is no authorization', undefined],
+  ])('is null when %s', (_, authorization) => {
+    expect(materialsSectionOf(authorization)).toBeNull();
+  });
+});
+
+describe('materialsPayableSectionOf', () => {
+  const snapshot = (over: Record<string, unknown> = {}) =>
+    ({
+      active_assignment: { assignment_id: 'a1' },
+      grants: {
+        club_assignments: [
+          {
+            assignment_id: 'a1',
+            role_name: 'treasurer',
+            operational: true,
+            permissions: ['materiales:read', 'materiales:upload-receipt'],
+            section: { club_section_id: 5 },
+            ...over,
+          },
+        ],
+      },
+    }) as never;
+
+  it.each(['treasurer', 'secretary-treasurer'])(
+    'is the active section for %s',
+    (role_name) => {
+      expect(materialsPayableSectionOf(snapshot({ role_name }))).toBe(5);
+    },
+  );
+
+  it.each(['director', 'deputy-director', 'secretary', 'member'])(
+    'is null for %s, who only pays their own',
+    (role_name) => {
+      expect(materialsPayableSectionOf(snapshot({ role_name }))).toBeNull();
+    },
+  );
+
+  it.each([
+    ['the permission was removed from the role', { permissions: [] }],
+    ['the assignment is not operational', { operational: false }],
+  ])('is null when %s', (_, over) => {
+    expect(materialsPayableSectionOf(snapshot(over))).toBeNull();
+  });
+});
 
 describe('resolveMaterialsActor', () => {
   const prisma = {
@@ -178,7 +261,11 @@ describe('resolveMaterialsActor', () => {
 });
 
 describe('assertCanRead / assertCanOperate', () => {
-  const order = { local_field_id: 9, created_by: 'owner' };
+  const order = {
+    local_field_id: 9,
+    created_by: 'owner',
+    club_section_id: 5,
+  };
   const operator = buildMaterialsActor('u1', {
     level: 'local_field',
     localFieldId: 9,
@@ -195,6 +282,13 @@ describe('assertCanRead / assertCanOperate', () => {
     expect(() =>
       assertCanRead(buildMaterialsActor('other', { level: 'open' }), order),
     ).toThrow(NotFoundException);
+  });
+
+  it('the board of the section reads it; the board of another one does not', () => {
+    const board = (sectionId: number) =>
+      buildMaterialsActor('other', { level: 'open' }, [], sectionId);
+    expect(() => assertCanRead(board(5), order)).not.toThrow();
+    expect(() => assertCanRead(board(6), order)).toThrow(NotFoundException);
   });
 
   it('panel reads inside the reach and answers 404 outside', () => {

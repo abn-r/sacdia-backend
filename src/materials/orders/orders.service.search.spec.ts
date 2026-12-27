@@ -1,8 +1,9 @@
 import { OrdersService } from './orders.service';
 import { buildMaterialsActor } from '../shared/materials-actor';
 
-describe('OrdersService.list search escaping', () => {
+describe('OrdersService.list search', () => {
   const prisma = {
+    $queryRaw: jest.fn(),
     materialOrder: {
       findMany: jest.fn().mockResolvedValue([]),
       count: jest.fn().mockResolvedValue(0),
@@ -17,28 +18,24 @@ describe('OrdersService.list search escaping', () => {
 
   beforeEach(() => jest.clearAllMocks());
 
-  it('escapes LIKE wildcards in q for folio, creator names and club name', async () => {
+  it('matches creator and club names ignoring accents, folio literally', async () => {
+    prisma.$queryRaw
+      .mockResolvedValueOnce([{ id: 'u-9' }])
+      .mockResolvedValueOnce([{ id: 4 }]);
+
     await service.list(
-      { q: 'SOL%_1' },
+      { q: 'Orión%' },
       buildMaterialsActor('u1', { level: 'all' }),
     );
 
+    const [sql] = prisma.$queryRaw.mock.calls[0];
+    expect(sql.values).toContain('%Orion\\%%');
     const { where } = prisma.materialOrder.findMany.mock.calls[0][0];
-    const escaped = 'SOL\\%\\_1';
     expect(where.AND).toContainEqual({
       OR: [
-        { folio_referencia: { contains: escaped, mode: 'insensitive' } },
-        { creator: { name: { contains: escaped, mode: 'insensitive' } } },
-        {
-          creator: {
-            paternal_last_name: { contains: escaped, mode: 'insensitive' },
-          },
-        },
-        {
-          club_section: {
-            clubs: { name: { contains: escaped, mode: 'insensitive' } },
-          },
-        },
+        { folio_referencia: { contains: 'Orión\\%', mode: 'insensitive' } },
+        { created_by: { in: ['u-9'] } },
+        { club_section: { main_club_id: { in: [4] } } },
       ],
     });
   });
