@@ -5636,7 +5636,7 @@
             "name": "search",
             "required": false,
             "in": "query",
-            "description": "Texto a buscar (sin distinguir mayúsculas) en el nombre del club, su iglesia, distrito o campo local. Se usan los primeros 100 caracteres.",
+            "description": "Texto a buscar (sin distinguir mayúsculas ni acentos; cada palabra debe aparecer) en el nombre del club, su iglesia, distrito o campo local. Se usan los primeros 100 caracteres.",
             "schema": {
               "type": "string"
             }
@@ -33859,6 +33859,15 @@
             "description": "Filtrar por sección (origen o destino)",
             "schema": {
               "type": "number"
+            }
+          },
+          {
+            "name": "mine",
+            "required": false,
+            "in": "query",
+            "description": "true: solo las solicitudes propias del actor, aunque su alcance cubra otras",
+            "schema": {
+              "type": "boolean"
             }
           }
         ],
