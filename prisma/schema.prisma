@@ -995,7 +995,6 @@ model club_role_assignments {
   roles                       roles                         @relation(fields: [role_id], references: [role_id], onDelete: Cascade, onUpdate: NoAction)
   users                       users                         @relation(fields: [user_id], references: [user_id], onDelete: Cascade, onUpdate: NoAction)
 
-  @@unique([user_id, role_id, club_section_id, ecclesiastical_year_id, start_date], map: "club_role_assignment_unique")
   @@index([role_id], map: "idx_club_role_assignments_role")
   @@index([user_id], map: "idx_club_role_assignments_user")
   @@index([ecclesiastical_year_id], map: "idx_club_role_assignments_year")
@@ -1015,6 +1014,11 @@ model club_role_assignments {
   //     AND role_id = <CLUB member uuid> AND club_section_id IS NOT NULL
   // One annual membership row (enrolled or not-enrolled) per user/section/year.
   // See: prisma/migrations/20260909120000_annual_membership_cycle/migration.sql
+  // CREATE UNIQUE INDEX club_role_assignment_unique
+  //   ON club_role_assignments (user_id, role_id, club_section_id, ecclesiastical_year_id, start_date)
+  //   WHERE active = true
+  // Ended rows are history, so the same person can get the role back the same day.
+  // See: prisma/migrations/20261226180000_role_assignment_unique_only_active/migration.sql
 }
 
 enum director_succession_status_enum {
@@ -3549,6 +3553,9 @@ model allergies {
   created_at      DateTime                 @default(now()) @db.Timestamptz(6)
   modified_at     DateTime                 @default(now()) @updatedAt @db.Timestamptz(6)
   active          Boolean                  @default(true)
+  // Entry whose text the person writes. One per table: partial unique index
+  // in migration 20261226140000.
+  is_other        Boolean                  @default(false)
   users_allergies users_allergies[]
   translations    allergies_translations[]
 }
@@ -3700,6 +3707,7 @@ model users_allergies {
   created_at        DateTime       @default(now()) @db.Timestamptz(6)
   modified_at       DateTime       @default(now()) @db.Timestamptz(6)
   active            Boolean        @default(true)
+  other_text        String?        @db.VarChar(120)
   allergies         allergies?     @relation(fields: [allergy_id], references: [allergy_id], map: "user_allergies_allergy_id_fkey")
   users             users          @relation(fields: [user_id], references: [user_id], onDelete: NoAction, onUpdate: NoAction, map: "user_allergies_user_id_fkey")
 
@@ -3728,6 +3736,7 @@ model users_medicines {
   created_at       DateTime  @default(now()) @db.Timestamptz(6)
   modified_at      DateTime  @default(now()) @db.Timestamptz(6)
   active           Boolean   @default(true)
+  other_text       String?   @db.VarChar(120)
   medicines        medicines @relation(fields: [medicine_id], references: [medicine_id], onDelete: NoAction, onUpdate: NoAction, map: "user_medicines_medicine_id_fkey")
   users            users     @relation(fields: [user_id], references: [user_id], onDelete: NoAction, onUpdate: NoAction, map: "user_medicines_user_id_fkey")
 
@@ -3841,6 +3850,9 @@ model medicines {
   name            String                   @db.VarChar
   description     String?                  @db.VarChar
   active          Boolean                  @default(true)
+  // Entry whose text the person writes. One per table: partial unique index
+  // in migration 20261226140000.
+  is_other        Boolean                  @default(false)
   created_at      DateTime                 @default(now()) @db.Timestamptz(6)
   modified_at     DateTime                 @default(now()) @updatedAt @db.Timestamptz(6)
   users_medicines users_medicines[]

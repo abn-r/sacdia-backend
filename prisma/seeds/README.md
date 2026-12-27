@@ -34,3 +34,5 @@ Scripts TypeScript (`pnpm exec tsx <archivo>`):
 | `verify-inventory.ts` | Verificación del inventario sembrado. |
 
 Los seeds de requisitos de especialidades leen `docs/working/honors-especialidades/` del workspace `sacdia` (`index.csv` y `md/`). No muevas esa carpeta sin actualizar las rutas de los seeds.
+
+Esa fuente tomó renglones de respuesta vacíos («1. 2. 3.») como requisitos. Por eso los dos seeds terminan con `honor-requirements-pdf-rebuild.ts`, que vuelve a ejecutar el SQL de `migrations/20261226150000_honor_requirements_from_pdfs` (textos copiados de los PDF originales) y el de `migrations/20261226160000_honor_requirements_repeated_sub_items` (incisos mal numerados o repetidos). En una base nueva las migraciones corren antes de que existan las especialidades y no hacen nada; el seed es quien los deja bien.
