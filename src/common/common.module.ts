@@ -38,6 +38,7 @@ import { CatalogsModule } from '../catalogs/catalogs.module';
 import { CountryAgePolicyService } from './age/country-age-policy.service';
 import { RegistrationAgeBlockService } from './age/registration-age-block.service';
 import { PostRegistrationRowService } from './services/post-registration-row.service';
+import { CoordinatorScopeCache } from './services/coordinator-scope-cache.service';
 
 @Global()
 @Module({
@@ -110,6 +111,7 @@ import { PostRegistrationRowService } from './services/post-registration-row.ser
     CountryAgePolicyService,
     RegistrationAgeBlockService,
     PostRegistrationRowService,
+    CoordinatorScopeCache,
     // ==========================================
     // EXCEPTION FILTERS — registered via DI so I18nService can be injected.
     // Order: AllExceptionsFilter registered FIRST (lower priority),
@@ -152,6 +154,7 @@ import { PostRegistrationRowService } from './services/post-registration-row.ser
     CountryAgePolicyService,
     RegistrationAgeBlockService,
     PostRegistrationRowService,
+    CoordinatorScopeCache,
   ],
 })
 export class CommonModule {}

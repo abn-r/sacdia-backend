@@ -8,6 +8,9 @@ import {
 import { TranslationService } from '../common/services/translation.service';
 import { AppBadRequestException } from '../common/errors/app.exception';
 import { ErrorCode } from '../common/errors/error-codes';
+import { CoordinatorScopeCache } from '../common/services/coordinator-scope-cache.service';
+
+const scopeCacheMock = { invalidateAll: jest.fn() };
 
 // ─── Mock factories ────────────────────────────────────────────────────────
 
@@ -184,6 +187,7 @@ describe('AdminGeographyService', () => {
         { provide: PrismaService, useValue: prismaMock },
         { provide: CatalogCacheService, useValue: cacheMock },
         { provide: TranslationService, useValue: translationMock },
+        { provide: CoordinatorScopeCache, useValue: scopeCacheMock },
       ],
     }).compile();
 
@@ -1031,5 +1035,72 @@ describe('AdminGeographyService', () => {
 
       expect(rows[0].active_clubs_count).toBe(2);
     });
+  });
+
+  describe('coordinator scope cache invalidation', () => {
+    beforeEach(() => {
+      prismaMock.$queryRaw.mockResolvedValue([baseLocalField]);
+      prismaMock.local_fields.findUnique.mockResolvedValue(baseLocalField);
+      prismaMock.local_fields.findFirst.mockResolvedValue(null);
+      prismaMock.local_fields.update.mockResolvedValue(baseLocalField);
+      prismaMock.districts.findUnique.mockResolvedValue(baseDistrict);
+      prismaMock.districts.findFirst.mockResolvedValue(null);
+      prismaMock.districts.create.mockResolvedValue(baseDistrict);
+      prismaMock.districts.update.mockResolvedValue(baseDistrict);
+      prismaMock.districts.count.mockResolvedValue(0);
+      prismaMock.churches.count.mockResolvedValue(0);
+    });
+
+    const writes: Array<[string, () => jest.Mock, () => Promise<unknown>]> = [
+      [
+        'createDistrict',
+        () => prismaMock.districts.create,
+        () =>
+          service.createDistrict(
+            { name: 'Norte', local_field_id: 1 },
+            ACTOR_ID,
+          ),
+      ],
+      [
+        'updateDistrict',
+        () => prismaMock.districts.update,
+        () => service.updateDistrict(1, { name: 'Sur' }, ACTOR_ID),
+      ],
+      [
+        'deleteDistrict',
+        () => prismaMock.districts.update,
+        () => service.deleteDistrict(1, ACTOR_ID),
+      ],
+      [
+        'updateLocalField',
+        () => prismaMock.local_fields.update,
+        () => service.updateLocalField(1, { name: 'Campo' }, ACTOR_ID),
+      ],
+      [
+        'deleteLocalField',
+        () => prismaMock.local_fields.update,
+        () => service.deleteLocalField(1, ACTOR_ID),
+      ],
+    ];
+
+    it.each(writes)(
+      '%s invalidates once after the write',
+      async (_name, write, call) => {
+        await call();
+
+        expect(write()).toHaveBeenCalled();
+        expect(scopeCacheMock.invalidateAll).toHaveBeenCalledTimes(1);
+      },
+    );
+
+    it.each(writes)(
+      '%s does not invalidate when the write fails',
+      async (_name, write, call) => {
+        write().mockRejectedValueOnce(new Error('write failed'));
+
+        await expect(call()).rejects.toThrow('write failed');
+        expect(scopeCacheMock.invalidateAll).not.toHaveBeenCalled();
+      },
+    );
   });
 });

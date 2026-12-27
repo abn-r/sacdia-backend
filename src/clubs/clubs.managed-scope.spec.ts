@@ -98,6 +98,7 @@ describe('ClubsService.findAll managed scope', () => {
       // notifications … roleRequirements: unused by findAll
       ...(new Array(8).fill(undefined) as never[]),
       reviewerScope,
+      undefined as never, // scopeCache
     );
   });
 

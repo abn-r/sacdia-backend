@@ -77,6 +77,7 @@ import {
   clubSectionScopeWhere,
 } from '../common/authorization/actor-section-scope';
 import { ClubListSignalsService } from './club-list-signals.service';
+import { CoordinatorScopeCache } from '../common/services/coordinator-scope-cache.service';
 import {
   CLUB_LIST_INCLUDE,
   type ClubListSignalFilter,
@@ -125,6 +126,7 @@ export class ClubsService {
     private readonly temporalContexts: TemporalContextFactory,
     private readonly roleRequirements: RoleRequirementService,
     private readonly reviewerScope: ReviewerScopeService,
+    private readonly scopeCache: CoordinatorScopeCache,
     // Optional so the specs of the plain list need not provide it.
     @Optional() private readonly listSignals?: ClubListSignalsService,
   ) {}
@@ -448,6 +450,7 @@ export class ClubsService {
 
       return created;
     });
+    await this.scopeCache.invalidateAll();
 
     void this.auditLogs
       .recordEvent({
@@ -505,6 +508,7 @@ export class ClubsService {
         modified_at: new Date(),
       },
     });
+    await this.scopeCache.invalidateAll();
 
     const changes: Record<string, { from: unknown; to: unknown }> = {};
     for (const key of Object.keys(dto) as (keyof UpdateClubDto)[]) {
@@ -540,6 +544,7 @@ export class ClubsService {
       where: { club_id: clubId },
       data: { active: false, modified_at: new Date() },
     });
+    await this.scopeCache.invalidateAll();
 
     void this.auditLogs
       .recordEvent({
@@ -564,6 +569,7 @@ export class ClubsService {
       where: { club_id: clubId },
       data: { active: true, modified_at: new Date() },
     });
+    await this.scopeCache.invalidateAll();
 
     if (current.active !== true) {
       void this.auditLogs
@@ -649,6 +655,7 @@ export class ClubsService {
       },
       include: { club_types: { select: { name: true } } },
     });
+    await this.scopeCache.invalidateAll();
 
     void this.auditLogs
       .recordEvent({
@@ -712,6 +719,7 @@ export class ClubsService {
       },
       include: { club_types: { select: { name: true } } },
     });
+    await this.scopeCache.invalidateAll();
 
     if (current) {
       this.recordSectionUpdateEvents(current, dto, actorUserId);

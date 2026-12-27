@@ -15,6 +15,7 @@ import { ClubRoleEligibilityService } from '../club-role-eligibility/club-role-e
 import { NotificationsService } from '../notifications/notifications.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { ClubsService } from './clubs.service';
+import { CoordinatorScopeCache } from '../common/services/coordinator-scope-cache.service';
 
 // D1/D4 are covered in club-role-candidates.queries.spec.ts; this spec only
 // checks the audit trail, so its fake transaction has no section tables.
@@ -117,6 +118,10 @@ describe('ClubsService role mutations: durable audit with the real actor', () =>
     const module = await Test.createTestingModule({
       providers: [
         ClubsService,
+        {
+          provide: CoordinatorScopeCache,
+          useValue: { invalidateAll: jest.fn() },
+        },
         { provide: PrismaService, useValue: prisma },
         { provide: FILE_STORAGE_SERVICE, useValue: {} },
         {

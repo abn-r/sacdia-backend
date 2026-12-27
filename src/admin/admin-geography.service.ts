@@ -18,6 +18,7 @@ import {
   CATALOG_CACHE_KEYS,
 } from '../catalogs/catalog-cache.service';
 import { TranslationService } from '../common/services/translation.service';
+import { CoordinatorScopeCache } from '../common/services/coordinator-scope-cache.service';
 import {
   CreateChurchDto,
   CreateCountryDto,
@@ -77,6 +78,7 @@ export class AdminGeographyService {
     private readonly prisma: PrismaService,
     private readonly catalogCache: CatalogCacheService,
     private readonly translationService: TranslationService,
+    private readonly coordinatorScopeCache: CoordinatorScopeCache,
   ) {}
 
   private normalizeName(value: string): string {
@@ -735,6 +737,8 @@ export class AdminGeographyService {
       return { updated, previousUnionId: existing.union_id };
     });
 
+    await this.coordinatorScopeCache.invalidateAll();
+
     this.logMutation(
       'update',
       'local_fields',
@@ -765,6 +769,8 @@ export class AdminGeographyService {
         modified_at: new Date(),
       },
     });
+
+    await this.coordinatorScopeCache.invalidateAll();
 
     this.logMutation('delete', 'local_fields', localFieldId, actorId);
 
@@ -848,6 +854,8 @@ export class AdminGeographyService {
       return created;
     });
 
+    await this.coordinatorScopeCache.invalidateAll();
+
     this.logMutation('create', 'districts', result.districlub_type_id, actorId);
 
     await this.catalogCache.invalidateMany([
@@ -929,6 +937,8 @@ export class AdminGeographyService {
       return updated;
     });
 
+    await this.coordinatorScopeCache.invalidateAll();
+
     this.logMutation('update', 'districts', districtId, actorId);
 
     const keysToInvalidate = [CATALOG_CACHE_KEYS.DISTRICTS()];
@@ -952,6 +962,8 @@ export class AdminGeographyService {
         modified_at: new Date(),
       },
     });
+
+    await this.coordinatorScopeCache.invalidateAll();
 
     this.logMutation('delete', 'districts', districtId, actorId);
 
