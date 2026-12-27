@@ -1,5 +1,5 @@
 import { Reflector } from '@nestjs/core';
-import { Injectable } from '@nestjs/common';
+import { ExecutionContext, Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 import {
@@ -11,12 +11,28 @@ import {
   InjectThrottlerOptions,
   InjectThrottlerStorage,
   ThrottlerGuard,
+  type ThrottlerGetTrackerFunction,
   type ThrottlerModuleOptions,
+  type ThrottlerRequest,
   type ThrottlerStorage,
 } from '@nestjs/throttler';
+import type { RedisThrottlerStorage } from './redis-throttler.storage';
 
+type BatchStorage = Partial<Pick<RedisThrottlerStorage, 'incrementMany'>>;
+
+/**
+ * When the storage supports it, all tiers of a request are counted in one
+ * round trip: `super.canActivate` still decides which tiers apply and with
+ * which limits, and the counting happens once, after its loop.
+ */
 @Injectable()
 export class UserAwareThrottlerGuard extends ThrottlerGuard {
+  // Keyed by context: the guard is a singleton serving concurrent requests.
+  private readonly batches = new WeakMap<
+    ExecutionContext,
+    ThrottlerRequest[]
+  >();
+
   constructor(
     @InjectThrottlerOptions()
     options: ThrottlerModuleOptions,
@@ -27,6 +43,127 @@ export class UserAwareThrottlerGuard extends ThrottlerGuard {
     private readonly jwtService: JwtService,
   ) {
     super(options, storageService, reflector);
+  }
+
+  override async canActivate(context: ExecutionContext): Promise<boolean> {
+    if (!(this.storageService as BatchStorage).incrementMany) {
+      return super.canActivate(context);
+    }
+
+    const batch: ThrottlerRequest[] = [];
+    this.batches.set(context, batch);
+    try {
+      const allowed = await super.canActivate(context);
+      if (allowed) await this.countBatch(context, batch);
+      return allowed;
+    } finally {
+      this.batches.delete(context);
+    }
+  }
+
+  protected override async handleRequest(
+    requestProps: ThrottlerRequest,
+  ): Promise<boolean> {
+    const batch = this.batches.get(requestProps.context);
+    if (!batch) return super.handleRequest(requestProps);
+
+    batch.push(requestProps);
+    return true;
+  }
+
+  /** Same steps as `ThrottlerGuard.handleRequest`, over all tiers at once. */
+  private async countBatch(
+    context: ExecutionContext,
+    batch: ThrottlerRequest[],
+  ): Promise<void> {
+    const { req, res } = this.getRequestResponse(context);
+    const trackers = new Map<ThrottlerGetTrackerFunction, string>();
+    const hits: Array<
+      ThrottlerRequest & { tracker: string; key: string; name: string }
+    > = [];
+
+    for (const props of batch) {
+      if (this.isIgnoredUserAgent(props, req)) continue;
+
+      let tracker = trackers.get(props.getTracker);
+      if (tracker === undefined) {
+        tracker = await props.getTracker(req, context);
+        trackers.set(props.getTracker, tracker);
+      }
+      const name = props.throttler.name as string;
+      const key = props.generateKey(context, tracker, name);
+      hits.push({ ...props, tracker, key, name });
+    }
+    if (hits.length === 0) return;
+
+    const records = await (
+      this.storageService as unknown as RedisThrottlerStorage
+    ).incrementMany(
+      hits.map(({ key, ttl, limit, blockDuration, name }) => ({
+        key,
+        ttl,
+        limit,
+        blockDuration,
+        throttlerName: name,
+      })),
+    );
+
+    for (const [index, record] of records.entries()) {
+      const { throttler, limit, ttl, key, tracker, name } = hits[index];
+      const suffix = name === 'default' ? '' : `-${name}`;
+      const setHeaders =
+        throttler.setHeaders ?? this.commonOptions.setHeaders ?? true;
+
+      if (record.isBlocked) {
+        if (setHeaders) {
+          this.setResponseHeader(
+            res,
+            `Retry-After${suffix}`,
+            record.timeToBlockExpire,
+          );
+        }
+        await this.throwThrottlingException(context, {
+          limit,
+          ttl,
+          key,
+          tracker,
+          ...record,
+        });
+      }
+
+      if (setHeaders) {
+        this.setResponseHeader(
+          res,
+          `${this.headerPrefix}-Limit${suffix}`,
+          limit,
+        );
+        this.setResponseHeader(
+          res,
+          `${this.headerPrefix}-Remaining${suffix}`,
+          Math.max(0, limit - record.totalHits),
+        );
+        this.setResponseHeader(
+          res,
+          `${this.headerPrefix}-Reset${suffix}`,
+          record.timeToExpire,
+        );
+      }
+    }
+  }
+
+  private isIgnoredUserAgent(
+    { throttler }: ThrottlerRequest,
+    req: Record<string, any>,
+  ): boolean {
+    const patterns =
+      throttler.ignoreUserAgents ?? this.commonOptions.ignoreUserAgents;
+    return (
+      Array.isArray(patterns) &&
+      patterns.some((pattern) => {
+        pattern.lastIndex = 0;
+        return pattern.test(req.headers['user-agent']);
+      })
+    );
   }
 
   protected override async getTracker(

@@ -161,9 +161,8 @@ describe('AuthService', () => {
   const mockTokenBlacklistService = {
     blacklist: jest.fn(),
     blacklistToken: jest.fn(),
-    checkToken: jest.fn(),
     blacklistAllUserTokens: jest.fn(),
-    checkUserTokens: jest.fn(),
+    checkRevocation: jest.fn(),
   };
 
   const mockConfigService = {

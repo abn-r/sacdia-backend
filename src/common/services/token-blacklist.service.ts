@@ -6,13 +6,16 @@ import { withTimeout } from '../utils/with-timeout';
 
 /**
  * Result of a revocation lookup.
- * - `revoked`: the cache says the token / user tokens were revoked.
+ * - `revoked`: the cache says the token / user tokens / session were revoked.
  * - `ok`: the cache was reachable and holds no revocation.
  * - `unavailable`: the cache could not be consulted (error, timeout or the
  *   circuit breaker is open). NOT a statement about the token: callers must
  *   apply their degraded-mode policy instead of treating it as ok or revoked.
  */
-export type RevocationStatus = 'revoked' | 'ok' | 'unavailable';
+export type RevocationCheck =
+  | { status: 'ok' }
+  | { status: 'unavailable' }
+  | { status: 'revoked'; by: 'token' | 'user' | 'session' };
 
 /** After a cache failure, skip the cache entirely for this long. */
 export const BLACKLIST_BREAKER_COOLDOWN_MS = 15_000;
@@ -61,20 +64,6 @@ export class TokenBlacklistService {
   }
 
   /**
-   * Verificar si un token está en la blacklist.
-   * @param token - Token JWT a verificar
-   * @returns `revoked`, `ok` o `unavailable` (cache caído / breaker abierto)
-   */
-  async checkToken(token: string): Promise<RevocationStatus> {
-    const key = this.getBlacklistKey(token);
-    const read = await this.guardedRead(() =>
-      this.cacheManager.get<string>(key),
-    );
-    if (!read.available) return 'unavailable';
-    return read.value === 'revoked' ? 'revoked' : 'ok';
-  }
-
-  /**
    * Revocar todos los tokens de un usuario.
    * Útil para logout de todas las sesiones.
    * @param userId - ID del usuario
@@ -89,7 +78,7 @@ export class TokenBlacklistService {
     expiresInSeconds: number = 86400,
     options: { includeCurrentSecond?: boolean } = {},
   ): Promise<void> {
-    const key = `${this.BLACKLIST_PREFIX}user:${userId}:all`;
+    const key = this.getUserKey(userId);
     const timestampSeconds =
       Math.floor(Date.now() / 1000) + (options.includeCurrentSecond ? 1 : 0);
     await this.guardedWrite(() =>
@@ -100,35 +89,6 @@ export class TokenBlacklistService {
       ),
     );
     this.logger.warn(`All tokens blacklisted for user ${userId}`);
-  }
-
-  /**
-   * Verificar si todos los tokens de un usuario están bloqueados.
-   * @param userId - ID del usuario
-   * @param tokenIssuedAt - Timestamp de emisión del token
-   * @returns `revoked` si el token fue emitido antes del bloqueo,
-   * `unavailable` si el cache no pudo consultarse
-   */
-  async checkUserTokens(
-    userId: string,
-    tokenIssuedAt: number,
-  ): Promise<RevocationStatus> {
-    const key = `${this.BLACKLIST_PREFIX}user:${userId}:all`;
-    const read = await this.guardedRead(() =>
-      this.cacheManager.get<string>(key),
-    );
-    if (!read.available) return 'unavailable';
-
-    const blacklistTime = read.value;
-    if (!blacklistTime) return 'ok';
-
-    const parsed = parseInt(blacklistTime, 10);
-    if (Number.isNaN(parsed)) return 'ok';
-
-    const normalizedSeconds = this.normalizeEpochSeconds(parsed);
-
-    // Si el token fue emitido antes del bloqueo, está revocado
-    return tokenIssuedAt < normalizedSeconds ? 'revoked' : 'ok';
   }
 
   /**
@@ -144,20 +104,67 @@ export class TokenBlacklistService {
   ): Promise<void> {
     await this.guardedWrite(() =>
       this.cacheManager.set(
-        `${this.BLACKLIST_PREFIX}sid:${sessionId}`,
+        this.getSessionKey(sessionId),
         'revoked',
         expiresInSeconds * 1000,
       ),
     );
   }
 
-  /** Whether the session behind a JWT `sid` was revoked. */
-  async checkSession(sessionId: string): Promise<RevocationStatus> {
-    const read = await this.guardedRead(() =>
-      this.cacheManager.get<string>(`${this.BLACKLIST_PREFIX}sid:${sessionId}`),
+  /**
+   * Whether a JWT was revoked: the token itself, every token of the user issued
+   * before a user-wide revoke, or the session behind its `sid`. All keys that
+   * apply are read in one round trip; the answer names the first match in that
+   * order.
+   */
+  async checkRevocation(input: {
+    token?: string | null;
+    userId?: string | null;
+    issuedAt?: number | null;
+    sessionId?: string | null;
+  }): Promise<RevocationCheck> {
+    const { token, userId, issuedAt, sessionId } = input;
+    const tokenKey = token ? this.getBlacklistKey(token) : null;
+    const userKey = userId && issuedAt ? this.getUserKey(userId) : null;
+    const sessionKey = sessionId ? this.getSessionKey(sessionId) : null;
+    const keys = [tokenKey, userKey, sessionKey].filter(
+      (key): key is string => key !== null,
     );
-    if (!read.available) return 'unavailable';
-    return read.value === 'revoked' ? 'revoked' : 'ok';
+    if (keys.length === 0) return { status: 'ok' };
+
+    const read = await this.guardedRead(() => this.readMany(keys));
+    if (!read.available) return { status: 'unavailable' };
+
+    const valueOf = (key: string | null) =>
+      key === null ? undefined : read.value[keys.indexOf(key)];
+
+    if (valueOf(tokenKey) === 'revoked') {
+      return { status: 'revoked', by: 'token' };
+    }
+    if (userKey && this.issuedBefore(issuedAt as number, valueOf(userKey))) {
+      return { status: 'revoked', by: 'user' };
+    }
+    if (valueOf(sessionKey) === 'revoked') {
+      return { status: 'revoked', by: 'session' };
+    }
+    return { status: 'ok' };
+  }
+
+  // `cache.get` / `cache.mget` swallow store errors (quota exhausted, NOPERM)
+  // and answer `undefined`, which reads as "not revoked". The Keyv store throws.
+  private readMany(keys: string[]): Promise<unknown[]> {
+    const store = this.cacheManager.stores?.[0];
+    return store ? store.getMany(keys) : this.cacheManager.mget(keys);
+  }
+
+  private issuedBefore(tokenIssuedAt: number, blacklistTime: unknown): boolean {
+    if (!blacklistTime) return false;
+
+    const parsed = parseInt(blacklistTime as string, 10);
+    if (Number.isNaN(parsed)) return false;
+
+    // Si el token fue emitido antes del bloqueo, está revocado
+    return tokenIssuedAt < this.normalizeEpochSeconds(parsed);
   }
 
   private async guardedRead<T>(
@@ -229,6 +236,14 @@ export class TokenBlacklistService {
     // Usar hash corto del token para la key
     const hash = this.hashToken(token);
     return `${this.BLACKLIST_PREFIX}${hash}`;
+  }
+
+  private getUserKey(userId: string): string {
+    return `${this.BLACKLIST_PREFIX}user:${userId}:all`;
+  }
+
+  private getSessionKey(sessionId: string): string {
+    return `${this.BLACKLIST_PREFIX}sid:${sessionId}`;
   }
 
   private hashToken(token: string): string {

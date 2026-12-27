@@ -18,6 +18,7 @@ import { AppModule } from './app.module';
 import { timeoutMiddleware } from './common/middleware/timeout.middleware';
 import { SanitizePipe } from './common/pipes/sanitize.pipe';
 import { auditContextMiddleware } from './audit-logs/audit-request-context';
+import { requestMemoMiddleware } from './common/context/request-memo';
 import { SentryInterceptor } from './common/interceptors/sentry.interceptor';
 import { GLOBAL_VALIDATION_PIPE_OPTIONS } from './config/i18n-validation-details';
 import {
@@ -219,6 +220,10 @@ async function bootstrap() {
   // share. Must wrap the whole request, hence middleware — an interceptor's
   // ALS scope would not cover the controller handler execution.
   app.use(auditContextMiddleware);
+
+  // Per-request memo: permissions and coordinator scope are looked up once per
+  // request even when several guards and services ask for them.
+  app.use(requestMemoMiddleware);
 
   // ==========================================
   // SEGURIDAD - Request Size Limits

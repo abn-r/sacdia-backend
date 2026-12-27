@@ -28,6 +28,7 @@ import {
   type EcclesiasticalYear,
 } from './ecclesiastical-year.service';
 import { ClubCycleReadinessService } from './club-cycle-readiness.service';
+import { forgetInRequest, memoizeInRequest } from '../context/request-memo';
 import { toDateValue } from '../age/age.util';
 import { CLOCK, type Clock } from '../clock/clock';
 import {
@@ -376,6 +377,7 @@ export class AuthorizationContextService {
       ...PREVIOUS_AUTH_CONTEXT_CACHE_KEYS(userId),
     ];
 
+    forgetInRequest(`auth-context:${userId}:`);
     for (const key of keys) {
       try {
         await this.cacheManager.del(key);
@@ -386,6 +388,9 @@ export class AuthorizationContextService {
         );
       }
     }
+
+    // Again: a read that ran during the DEL may have memoized the old value.
+    forgetInRequest(`auth-context:${userId}:`);
 
     this.publishAuthorizationInvalidation(userId);
   }
@@ -420,7 +425,19 @@ export class AuthorizationContextService {
     }
   }
 
+  /**
+   * Loaded once per HTTP request. Every caller in the request gets the same
+   * object: do not mutate it.
+   */
   async resolveUserAuthorization(
+    userId: string,
+  ): Promise<ResolvedAuthorizationProfile> {
+    return memoizeInRequest(`auth-context:${userId}:`, () =>
+      this.loadUserAuthorization(userId),
+    );
+  }
+
+  private async loadUserAuthorization(
     userId: string,
   ): Promise<ResolvedAuthorizationProfile> {
     const cacheKey = AUTH_CONTEXT_CACHE_KEY(userId);

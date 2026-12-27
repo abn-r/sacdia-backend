@@ -44,6 +44,7 @@ import {
   LINKED_DEVICE_MEMO,
   RELEASED_FROZEN_SCOPES,
   RELEASED_PENDING_SCOPES,
+  REVOCATION_CHECK_MEMO,
   type AuthPrincipal,
   type ReleasePhase,
   type SupervisionStatus,
@@ -64,6 +65,13 @@ interface ActingGrantMemo {
   guardianId: string;
   dependentId: string;
   grant: ActingGrant;
+}
+
+interface RevocationCheckMemo {
+  token: string | null;
+  sub: string;
+  iat: number | undefined;
+  sid: string | undefined;
 }
 
 interface LinkedDeviceMemo {
@@ -240,61 +248,71 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
   ): Promise<void> {
     const token = this.extractToken(req);
 
-    let revocationCheckUnavailable = false;
-
-    if (token) {
-      const tokenStatus = await this.tokenBlacklistService.checkToken(token);
-      if (tokenStatus === 'revoked') {
-        this.logger.warn(
-          JSON.stringify({
-            event: 'auth_jwt_revoked_token',
-            sub: payload.sub,
-          }),
-        );
-        throw new AppUnauthorizedException(ErrorCode.GUARD_JWT_UNAUTHORIZED);
-      }
-      revocationCheckUnavailable = tokenStatus === 'unavailable';
+    // A local @UseGuards(JwtAuthGuard) re-runs validate() on the same request:
+    // a check that already passed for this token is not repeated.
+    const memoHolder = req as Request & {
+      [REVOCATION_CHECK_MEMO]?: RevocationCheckMemo;
+    };
+    const memo = memoHolder[REVOCATION_CHECK_MEMO];
+    if (
+      memo &&
+      memo.token === token &&
+      memo.sub === payload.sub &&
+      memo.iat === payload.iat &&
+      memo.sid === payload.sid
+    ) {
+      return;
     }
 
-    // Skip the second lookup when the cache is already known to be down.
-    if (!revocationCheckUnavailable && payload.sub && payload.iat) {
-      const userStatus = await this.tokenBlacklistService.checkUserTokens(
-        payload.sub,
-        payload.iat,
-      );
-      if (userStatus === 'revoked') {
-        this.logger.warn(
-          JSON.stringify({
-            event: 'auth_jwt_user_blacklisted',
-            sub: payload.sub,
-          }),
-        );
-        throw await this.userBlacklistedError(req, payload.sub);
+    const check = await this.tokenBlacklistService.checkRevocation({
+      token,
+      userId: payload.sub,
+      issuedAt: payload.iat,
+      sessionId: payload.sid,
+    });
+
+    if (check.status === 'revoked') {
+      switch (check.by) {
+        case 'token':
+          this.logger.warn(
+            JSON.stringify({
+              event: 'auth_jwt_revoked_token',
+              sub: payload.sub,
+            }),
+          );
+          break;
+        case 'user':
+          this.logger.warn(
+            JSON.stringify({
+              event: 'auth_jwt_user_blacklisted',
+              sub: payload.sub,
+            }),
+          );
+          throw await this.userBlacklistedError(req, payload.sub);
+        // Sessions revoked server-side (revoke one / others / admin) blacklist
+        // their `sid`.
+        case 'session':
+          this.logger.warn(
+            JSON.stringify({
+              event: 'auth_jwt_session_blacklisted',
+              sub: payload.sub,
+            }),
+          );
+          break;
       }
-      revocationCheckUnavailable = userStatus === 'unavailable';
+      throw new AppUnauthorizedException(ErrorCode.GUARD_JWT_UNAUTHORIZED);
     }
 
-    // Sessions revoked server-side (revoke one / others / admin) blacklist
-    // their `sid`; tokens without `sid` keep the previous behaviour.
-    if (!revocationCheckUnavailable && payload.sid) {
-      const sidStatus = await this.tokenBlacklistService.checkSession(
-        payload.sid,
-      );
-      if (sidStatus === 'revoked') {
-        this.logger.warn(
-          JSON.stringify({
-            event: 'auth_jwt_session_blacklisted',
-            sub: payload.sub,
-          }),
-        );
-        throw new AppUnauthorizedException(ErrorCode.GUARD_JWT_UNAUTHORIZED);
-      }
-      revocationCheckUnavailable = sidStatus === 'unavailable';
-    }
-
-    if (revocationCheckUnavailable) {
+    if (check.status === 'unavailable') {
       await this.applyDegradedMode(payload);
     }
+
+    memoHolder[REVOCATION_CHECK_MEMO] = {
+      token,
+      sub: payload.sub,
+      iat: payload.iat,
+      sid: payload.sid,
+    };
   }
 
   /**
