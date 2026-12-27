@@ -1,4 +1,5 @@
 import { Prisma } from '@prisma/client';
+import { businessToday } from '../common/clock/business-today';
 
 /**
  * Club role assignments that still hold a role: active or pending, not ended
@@ -15,7 +16,7 @@ export const ROLE_HOLDER_ASSIGNMENT_STATUSES = ['active', 'pending'] as const;
 export function roleHolderAssignmentWhere(
   now: Date = new Date(),
 ): Prisma.club_role_assignmentsWhereInput {
-  const today = new Date(`${now.toISOString().slice(0, 10)}T00:00:00.000Z`);
+  const today = businessToday(now);
   return {
     active: true,
     status: { in: [...ROLE_HOLDER_ASSIGNMENT_STATUSES] },

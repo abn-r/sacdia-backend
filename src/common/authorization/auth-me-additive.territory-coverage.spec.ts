@@ -92,6 +92,8 @@ const BASELINE_KEYS = [
 ];
 
 const NEW_KEYS = [
+  // Added with the section treasury paying materials orders.
+  'materials.pay_section_orders',
   'analytics.operations_dashboard',
   'annual_progress.view_territory',
   'clubs.view_territory',

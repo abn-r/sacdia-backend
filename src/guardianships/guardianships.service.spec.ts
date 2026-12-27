@@ -45,7 +45,15 @@ function summaryRow(dependentId: string) {
     verified_at: null,
     relationship_type: { relationship_type_id: REL_TYPE, name: 'Madre' },
     dependent: {
-      guardianships_as_dependent: [{ consent_evidences: [] }] as Array<{
+      guardianships_as_dependent: [
+        {
+          guardianship_id: 'g-1',
+          consent_status: 'pending',
+          consent_evidences: [],
+        },
+      ] as Array<{
+        guardianship_id: string;
+        consent_status: string;
         consent_evidences: Array<{ evidence_id: string }>;
       }>,
       user_id: dependentId,
@@ -119,6 +127,7 @@ function setup(
     },
     club_role_assignments: { findMany: jest.fn().mockResolvedValue([]) },
     linked_devices: { groupBy: jest.fn().mockResolvedValue([]) },
+    audit_logs: { findMany: jest.fn().mockResolvedValue([]) },
     $transaction: jest.fn(async (callback: (t: typeof tx) => unknown) => {
       const result = await callback(tx);
       committed = true;
@@ -615,14 +624,43 @@ describe('GuardianshipsService reads', () => {
     const { service, prisma } = setup();
     const row = summaryRow('d-1');
     row.dependent.guardianships_as_dependent = [
-      { consent_evidences: [{ evidence_id: 'e-1' }] },
+      {
+        guardianship_id: 'g-1',
+        consent_status: 'pending',
+        consent_evidences: [{ evidence_id: 'e-1' }],
+      },
     ];
     row.dependent.dependent_profile = { frozen_at: new Date() } as never;
     prisma.guardianships.findMany.mockResolvedValue([row]);
 
     const [summary] = (await service.listForGuardian(GUARDIAN)).dependents;
     expect(summary.guardianship.evidence_uploaded).toBe(true);
+    expect(summary.guardianship.consent_return).toBeNull();
+    expect(prisma.audit_logs.findMany).not.toHaveBeenCalled();
     expect(summary.frozen).toBe(true);
+  });
+
+  it('says why the club returned the last signed form', async () => {
+    const { service, prisma } = setup();
+    prisma.guardianships.findMany.mockResolvedValue([summaryRow('d-1')]);
+    prisma.audit_logs.findMany.mockResolvedValue([
+      {
+        entity_id: 'g-1',
+        changes: { reason: 'La foto está borrosa' },
+        created_at: new Date('2026-12-26T18:00:00.000Z'),
+      },
+      {
+        entity_id: 'g-1',
+        changes: { reason: 'Motivo anterior' },
+        created_at: new Date('2026-12-20T18:00:00.000Z'),
+      },
+    ]);
+
+    const [summary] = (await service.listForGuardian(GUARDIAN)).dependents;
+    expect(summary.guardianship.consent_return).toEqual({
+      reason: 'La foto está borrosa',
+      returned_at: '2026-12-26T18:00:00.000Z',
+    });
   });
 
   describe('access mode, supervised login and milestone in the summary (phase 3a)', () => {

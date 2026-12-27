@@ -7,11 +7,13 @@ import { i18nValidationMessage } from 'nestjs-i18n';
 /** New passwords only. Existing 8–11 char accounts can still login and rotate. */
 export const NEW_PASSWORD_MIN_LENGTH = 12;
 export const NEW_PASSWORD_MAX_LENGTH = 128;
+// Special character: anything that is not a letter, combining mark, number or
+// whitespace. The app and the admin panel replicate this exact rule.
 export const NEW_PASSWORD_COMPLEXITY =
-  /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[@$!%*?&])[A-Za-z\d@$!%*?&]/;
+  /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[^\p{L}\p{M}\p{N}\s])/u;
 
 const DEFAULT_DESCRIPTION =
-  'Contraseña (mínimo 12 caracteres, mayúscula, minúscula, número y carácter especial @$!%*?&)';
+  'Contraseña (mínimo 12 caracteres, mayúscula, minúscula, número y carácter especial: cualquiera que no sea letra, número ni espacio)';
 
 export function IsNewPassword(
   api: { description?: string; example?: string } = {},

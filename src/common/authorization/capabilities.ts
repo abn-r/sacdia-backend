@@ -17,6 +17,7 @@ import {
   FIELD_ADMIN_ROLES,
   LOCAL_FIELD_ROLES,
   ROLES_REQUIRING_LOCAL_FIELD,
+  SECTION_TREASURY_ROLES,
   UNION_ROLES,
 } from './role-sets';
 import { SECTION_ACCESS_RULES } from './section-access-rules';
@@ -413,6 +414,9 @@ export const CAPABILITY_DEFINITIONS: Record<
     ...UNION_ROLES,
     ...DIVISION_ROLES,
   ]),
+  // Upload the payment receipt of any materials order of the active section,
+  // not only of the caller's own. Same rule as `materialsPayableSectionOf`.
+  'materials.pay_section_orders': clubRoleIn(SECTION_TREASURY_ROLES),
   'rbac.manage': globalRoleIn(SUPER_ADMIN_ONLY),
   'rbac.mutate_global_roles': globalRoleIn(SUPER_ADMIN_ONLY),
   'rbac.view_user_roles': globalRoleIn(PLATFORM_ADMINS),
@@ -475,7 +479,8 @@ export const CAPABILITY_DEFINITIONS: Record<
     globalRoleIn(SUPER_ADMIN_ONLY),
     every(globalRoleIn(UNION_ROLES), levelIn('union')),
   ),
-  'units.manage': clubRoleIn(CLUB_ADMINISTRATIVE_STAFF),
+  // Create and edit units: the treasurer only reads them.
+  'units.manage': clubRoleIn(CLUB_MANAGEMENT_STAFF),
   'users.create_in_scope': ({ assignableGlobalRoles }) =>
     assignableGlobalRoles.length > 0,
   'users.manage_in_scope': globalRoleIn(USER_MANAGEMENT_ROLES),

@@ -57,3 +57,25 @@ export function accentInsensitiveMatchSql(
   });
   return Prisma.join(perToken, ' AND ');
 }
+
+/**
+ * In-memory counterpart of `accentInsensitiveMatchSql`, for lists that are
+ * already loaded whole (small catalogs). Returns `items` unchanged when there
+ * are no tokens.
+ */
+export function filterBySearch<T>(
+  items: T[],
+  query: string | undefined,
+  fields: (item: T) => Array<string | null | undefined>,
+): T[] {
+  const tokens = searchTokens(query).map((token) => token.toLowerCase());
+  if (tokens.length === 0) return items;
+  return items.filter((item) => {
+    const values = fields(item).map((value) =>
+      foldAccents(value ?? '').toLowerCase(),
+    );
+    return tokens.every((token) =>
+      values.some((value) => value.includes(token)),
+    );
+  });
+}

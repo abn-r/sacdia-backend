@@ -1395,7 +1395,7 @@ describe('PermissionsGuard', () => {
       mockSensitiveRoute('health', 'read');
       mockAuthorizationContext.resolveUserAuthorization.mockResolvedValue(
         createResolved({
-          activeClubPermissions: ['health:read'],
+          activeClubPermissions: ['health:read', 'users:read_detail'],
           instanceId: 22,
         }),
       );
@@ -1422,7 +1422,7 @@ describe('PermissionsGuard', () => {
         mockSensitiveRoute(family, 'read');
         mockAuthorizationContext.resolveUserAuthorization.mockResolvedValue(
           createResolved({
-            activeClubPermissions: [`${family}:read`],
+            activeClubPermissions: [`${family}:read`, 'users:read_detail'],
             instanceId: 22,
           }),
         );
@@ -1455,7 +1455,7 @@ describe('PermissionsGuard', () => {
       mockSensitiveRoute('health', 'read');
       mockAuthorizationContext.resolveUserAuthorization.mockResolvedValue(
         createResolved({
-          activeClubPermissions: ['health:read'],
+          activeClubPermissions: ['health:read', 'users:read_detail'],
           instanceId: 22,
         }),
       );
@@ -1465,6 +1465,31 @@ describe('PermissionsGuard', () => {
         code: ErrorCode.GUARD_PERMISSION_DENIED,
       });
     });
+
+    it.each([
+      'health',
+      'emergency_contacts',
+      'guardianship',
+      'post_registration',
+    ])(
+      'does not let %s:read alone (plain member, instructor) open another member',
+      async (family) => {
+        mockSensitiveRoute(family, 'read');
+        mockAuthorizationContext.resolveUserAuthorization.mockResolvedValue(
+          createResolved({
+            activeClubPermissions: [`${family}:read`, 'club_roles:read'],
+            instanceId: 22,
+          }),
+        );
+        mockPrisma.club_role_assignments.findMany.mockResolvedValue([
+          effectiveAssignment({ assignment_id: 'active-assignment-1' }),
+        ]);
+
+        await expect(
+          guard.canActivate(directorContext()),
+        ).rejects.toMatchObject({ code: ErrorCode.GUARD_PERMISSION_DENIED });
+      },
+    );
 
     it('does not honor the legacy users:read_detail fallback from a club assignment', async () => {
       mockSensitiveRoute('health', 'read');
@@ -2453,7 +2478,7 @@ describe('PermissionsGuard', () => {
         createResolved({
           globalRoleName: 'user',
           globalPermissions: LEGACY_BASE_ROLE_PERMISSIONS,
-          activeClubPermissions: ['health:read'],
+          activeClubPermissions: ['health:read', 'users:read_detail'],
           instanceId: 22,
         }),
       );

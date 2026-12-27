@@ -6,6 +6,7 @@ import { ClubRole } from './roles';
 /** Names of the people who run a section, `null` when the post is vacant. */
 export type SectionResponsibles = {
   director: string | null;
+  /** Every current treasurer, one per line. */
   treasurer: string | null;
 };
 
@@ -18,8 +19,8 @@ const RESPONSIBLE_ROLES = [
 /**
  * Read-only: who is the director and the treasurer of each section of a club
  * today. Effectivity comes from `MemberTerritoryScopeService` (the club's Local
- * Field business date), never from an inline predicate. The treasurer is the
- * active `treasurer`, else the active `secretary-treasurer`.
+ * Field business date), never from an inline predicate. Treasurers are all the
+ * active `treasurer`s, else all the active `secretary-treasurer`s.
  */
 @Injectable()
 export class SectionResponsiblesService {
@@ -65,22 +66,26 @@ export class SectionResponsiblesService {
       paternal_last_name: string | null;
     }): string | null =>
       [u.name, u.paternal_last_name].filter(Boolean).join(' ').trim() || null;
-    const first = (sectionId: number, role: string): string | null => {
-      for (const row of rows) {
-        if (row.club_section_id === sectionId && row.roles.role_name === role) {
-          const name = nameOf(row.users);
-          if (name) return name;
-        }
-      }
-      return null;
-    };
+    const names = (sectionId: number, role: string): string[] => [
+      ...new Set(
+        rows
+          .filter(
+            (row) =>
+              row.club_section_id === sectionId && row.roles.role_name === role,
+          )
+          .map((row) => nameOf(row.users))
+          .filter((name): name is string => name !== null),
+      ),
+    ];
 
     for (const sectionId of sectionIds) {
+      let treasurers = names(sectionId, ClubRole.TREASURER);
+      if (treasurers.length === 0) {
+        treasurers = names(sectionId, ClubRole.SECRETARY_TREASURER);
+      }
       result.set(sectionId, {
-        director: first(sectionId, ClubRole.DIRECTOR),
-        treasurer:
-          first(sectionId, ClubRole.TREASURER) ??
-          first(sectionId, ClubRole.SECRETARY_TREASURER),
+        director: names(sectionId, ClubRole.DIRECTOR)[0] ?? null,
+        treasurer: treasurers.join('\n') || null,
       });
     }
     return result;

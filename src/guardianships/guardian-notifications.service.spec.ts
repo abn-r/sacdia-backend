@@ -383,6 +383,62 @@ describe('GuardianNotificationsService.onConsentVerified', () => {
     );
   });
 
+  it('tells a teen with an own login that the account is complete, even when the verifier is the only guardian', async () => {
+    const { service, notifications } = setup({
+      ...dependentWith([G1]),
+      supervised_login: { disabled_at: null },
+    });
+
+    await service.onConsentVerified({
+      dependentUserId: DEPENDENT,
+      verifierUserId: G1,
+    });
+
+    expect(notifications.sendToUser).toHaveBeenCalledTimes(1);
+    expect(notifications.sendToUser).toHaveBeenCalledWith(
+      expect.objectContaining({
+        userId: DEPENDENT,
+        title: 'Tu cuenta ya está completa',
+        data: {
+          type: 'teen_guardian_linked',
+          event: 'teen_consent_verified',
+        },
+      }),
+      'system',
+      'family:guardian_linked',
+    );
+  });
+
+  it('does not write to a teen whose own login is disabled', async () => {
+    const { service, notifications } = setup({
+      ...dependentWith([G1]),
+      supervised_login: { disabled_at: new Date() },
+    });
+
+    await service.onConsentVerified({
+      dependentUserId: DEPENDENT,
+      verifierUserId: 'director-1',
+    });
+
+    expect(notifications.sendToUser).toHaveBeenCalledTimes(1);
+    expect(notifications.sendToUser.mock.calls[0][0].userId).toBe(G1);
+  });
+
+  it('still tells the guardians when the notice to the teen fails', async () => {
+    const { service, notifications } = setup({
+      ...dependentWith([G1]),
+      supervised_login: { disabled_at: null },
+    });
+    notifications.sendToUser.mockRejectedValueOnce(new Error('push down'));
+
+    await service.onConsentVerified({
+      dependentUserId: DEPENDENT,
+      verifierUserId: 'director-1',
+    });
+
+    expect(notifications.sendToUser.mock.calls[1][0].userId).toBe(G1);
+  });
+
   it('is a no-op for a dependent that is gone, frozen or purged', async () => {
     const { service, notifications } = setup(null);
 
@@ -498,5 +554,69 @@ describe('GuardianNotificationsService device evidence notices reach VERIFIED gu
     );
 
     expect(notifications.sendToUser).not.toHaveBeenCalled();
+  });
+});
+
+describe('GuardianNotificationsService consent form notices', () => {
+  it('tells the section reviewers when an active minor gets a form', async () => {
+    const prisma: any = {
+      club_role_assignments: {
+        findMany: jest.fn().mockResolvedValue([
+          {
+            assignment_id: 'a-1',
+            club_section_id: 12,
+            club_sections: { clubs: { local_field_id: 3 } },
+          },
+        ]),
+      },
+      coordinator_assignments: { findMany: jest.fn().mockResolvedValue([]) },
+    };
+    const notifications: any = { sendToSectionRole: jest.fn() };
+    const service = new GuardianNotificationsService(prisma, notifications);
+
+    await service.onConsentFormAwaitingReview(DEPENDENT);
+
+    expect(notifications.sendToSectionRole).toHaveBeenCalledWith(
+      12,
+      expect.arrayContaining(['director']),
+      expect.any(String),
+      expect.any(String),
+      expect.objectContaining({
+        type: 'consent_form_uploaded',
+        assignmentId: 'a-1',
+      }),
+      'family:consent_form_uploaded',
+    );
+  });
+
+  it('sends nothing when the child has no active membership', async () => {
+    const prisma: any = {
+      club_role_assignments: { findMany: jest.fn().mockResolvedValue([]) },
+    };
+    const notifications: any = { sendToSectionRole: jest.fn() };
+    const service = new GuardianNotificationsService(prisma, notifications);
+
+    await service.onConsentFormAwaitingReview(DEPENDENT);
+
+    expect(notifications.sendToSectionRole).not.toHaveBeenCalled();
+  });
+
+  it('sends the guardians the reason of a returned form', async () => {
+    const { service, notifications } = setup(dependentWith([G1]));
+
+    await service.onConsentReturned({
+      dependentUserId: DEPENDENT,
+      reason: 'Falta la firma',
+      reviewerUserId: G2,
+    });
+
+    expect(notifications.sendToUser).toHaveBeenCalledWith(
+      expect.objectContaining({
+        userId: G1,
+        body: expect.stringContaining('Falta la firma'),
+      }),
+      'system',
+      'family:consent_returned',
+    );
   });
 });

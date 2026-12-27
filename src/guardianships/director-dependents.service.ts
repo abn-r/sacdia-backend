@@ -26,6 +26,7 @@ import { NotificationsService } from '../notifications/notifications.service';
 import { PrismaService } from '../prisma/prisma.service';
 import type { CreateDirectorDependentDto } from './dto';
 import { GlobalRole, ClubRole } from '../common/authorization/roles';
+import { businessToday } from '../common/clock/business-today';
 
 /** Who sees the new request. The creator is never told about their own action. */
 const REVIEWER_ROLES = [
@@ -211,8 +212,9 @@ export class DirectorDependentsService {
 
     // Nothing is created without a current ecclesiastical year (the same lookup
     // and code as club selection in post-registration).
+    const today = businessToday(now);
     const year = await tx.ecclesiastical_years.findFirst({
-      where: { start_date: { lte: now }, end_date: { gte: now } },
+      where: { start_date: { lte: today }, end_date: { gte: today } },
       select: { year_id: true, start_date: true },
     });
     if (!year) {

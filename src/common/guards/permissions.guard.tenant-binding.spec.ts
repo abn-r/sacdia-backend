@@ -29,6 +29,7 @@ import { CamporeeSupplyPlansController } from '../../camporee-supplies/plans.con
 import { FieldPaymentOrdersController } from '../../field-payment-orders/field-payment-orders.controller';
 import { AdminCoordinationController } from '../../coordination/coordination.controller';
 import { ConfigController } from '../../materials/config/config.controller';
+import { OrdersController } from '../../materials/orders/orders.controller';
 import { NotificationsController } from '../../notifications/notifications.controller';
 import { AnnualRankingProgressController } from '../../rankings/annual-ranking-progress/annual-ranking-progress.controller';
 import { SectionRankingsController } from '../../rankings/section-rankings/section-rankings.controller';
@@ -240,6 +241,27 @@ describe('PermissionsGuard tenant binding', () => {
         CAMPOREE_EVENTS[where.camporee_event_id] ?? null,
     );
     mockPrisma.unions.findUnique.mockResolvedValue({ country_id: 1 });
+  });
+
+  describe('POST /materials/orders (body club_section_id)', () => {
+    const run = (club_section_id: number) =>
+      guard.canActivate(
+        createContext(OrdersController, 'create', {
+          user: { sub: 'secretary-1' },
+          params: {},
+          body: { club_section_id },
+        }),
+      );
+
+    it('orders only for a section of the own club', async () => {
+      mockAuthorizationContext.resolveUserAuthorization.mockResolvedValue(
+        clubDirector(['materiales:create']),
+      );
+      await expect(run(10)).resolves.toBe(true);
+      await expect(run(20)).rejects.toMatchObject({
+        code: ErrorCode.GUARD_CLUB_SCOPE_REQUIRED,
+      });
+    });
   });
 
   describe('POST /clubs/:clubId/finances (body club_section_id)', () => {
@@ -643,14 +665,14 @@ describe('PermissionsGuard tenant binding', () => {
         CamporeeSupplyPlansController,
         'adjustLocal',
         PLAN,
-        'local-global',
+        'local-typed',
       ],
       [
         'plan adjust union',
         CamporeeSupplyPlansController,
         'adjustUnion',
         PLAN,
-        'union-global',
+        'union-typed',
       ],
       [
         'plan deliver local',

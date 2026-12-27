@@ -44,7 +44,9 @@ export class CamporeePaymentPolicy implements ResourcePolicy<'camporee_payment'>
     });
 
     if (!payment) {
-      throw new AppNotFoundException(ErrorCode.CAMPOREE_PAYMENT_NOT_FOUND);
+      throw new AppNotFoundException(ErrorCode.CAMPOREE_PAYMENT_NOT_FOUND, {
+        id: paymentId,
+      });
     }
 
     const { camporee_id: localCamporeeId, union_camporee_id: unionCamporeeId } =

@@ -1156,7 +1156,7 @@ describe('RbacService', () => {
     it('updateRole with permission_ids passes the actor to the sync event and emits no roles event when the description is untouched', async () => {
       mockPrismaService.roles.findUnique.mockResolvedValue(baseRole);
       mockPrismaService.permissions.findMany.mockResolvedValue([
-        { permission_id: PERMISSION_ID },
+        basePermission,
       ]);
       mockPrismaService.role_permissions.findMany
         .mockResolvedValueOnce([])
@@ -1176,7 +1176,9 @@ describe('RbacService', () => {
       expect(calls[0]).toMatchObject({
         entity_type: 'role_permissions',
         actor_user_id: USER_ID,
-        changes: expect.objectContaining({ added: [PERMISSION_ID] }),
+        changes: expect.objectContaining({
+          added: [basePermission.permission_name],
+        }),
       });
     });
 
@@ -1229,7 +1231,9 @@ describe('RbacService', () => {
 
       expect(auditLogs.recordEvent).toHaveBeenCalledWith(
         expect.objectContaining({
-          changes: expect.objectContaining({ added: [PERMISSION_ID] }),
+          changes: expect.objectContaining({
+            added: [basePermission.permission_name],
+          }),
         }),
       );
     });

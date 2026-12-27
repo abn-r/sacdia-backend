@@ -69,6 +69,20 @@ describe('SectionResponsiblesService', () => {
     expect(result.get(11)?.treasurer).toBe('Tomás');
   });
 
+  it('lists every current treasurer, one per line', async () => {
+    const { service } = setup(
+      [
+        { section: 10, role: 'treasurer', name: 'Ana' },
+        { section: 10, role: 'treasurer', name: 'Luis' },
+      ],
+      { local_field_id: 7 },
+    );
+
+    const result = await service.forSections(1, [10]);
+
+    expect(result.get(10)?.treasurer).toBe('Ana\nLuis');
+  });
+
   it('leaves every post vacant without a local field or sections', async () => {
     const noField = setup([], { local_field_id: null });
     await expect(noField.service.forSections(1, [10])).resolves.toEqual(
