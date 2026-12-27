@@ -13,6 +13,7 @@ describe('CamporeeScoringController', () => {
       getEventRubrics: jest.fn().mockResolvedValue({
         rubrics: [{ camporee_event_rubric_id: 1 }],
         min_points: 20,
+        scoring_opens_at: null,
       }),
       replaceEventRubrics: jest
         .fn()
@@ -59,6 +60,7 @@ describe('CamporeeScoringController', () => {
       status: 'success',
       data: [{ camporee_event_rubric_id: 1 }],
       min_points: 20,
+      scoring_opens_at: null,
     });
     expect(service.getEventRubrics).toHaveBeenCalledWith(1, req.user.sub);
   });

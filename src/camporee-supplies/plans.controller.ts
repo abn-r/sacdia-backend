@@ -164,10 +164,7 @@ export class CamporeeSupplyPlansController {
     ],
     mode: 'any',
   })
-  @AuthorizationResource({
-    type: 'global',
-    bind: [{ kind: 'camporee', source: 'param', field: 'camporeeId' }],
-  })
+  @AuthorizationResource({ type: 'camporee', idParam: 'camporeeId' })
   @ApiOperation({ summary: 'Ajustar una línea de un plan SUBMITTED (local)' })
   async adjustLocal(
     @Param('camporeeId', ParseIntPipe) camporeeId: number,
@@ -193,16 +190,7 @@ export class CamporeeSupplyPlansController {
     ],
     mode: 'any',
   })
-  @AuthorizationResource({
-    type: 'global',
-    bind: [
-      {
-        kind: 'union_camporee_participant',
-        source: 'param',
-        field: 'camporeeId',
-      },
-    ],
-  })
+  @AuthorizationResource({ type: 'union_camporee', idParam: 'camporeeId' })
   @ApiOperation({ summary: 'Ajustar una línea de un plan SUBMITTED (unión)' })
   async adjustUnion(
     @Param('camporeeId', ParseIntPipe) camporeeId: number,

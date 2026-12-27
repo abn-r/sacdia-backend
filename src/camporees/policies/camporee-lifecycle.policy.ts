@@ -1,4 +1,6 @@
-import { Inject, Injectable, Optional } from '@nestjs/common';
+import { HttpStatus, Inject, Injectable, Optional } from '@nestjs/common';
+import { AppException } from '../../common/errors/app.exception';
+import { ErrorCode } from '../../common/errors/error-codes';
 
 export type CamporeePhase =
   | 'preparation'
@@ -165,7 +167,13 @@ export class CamporeeLifecyclePolicy {
     this.assertIanaTimezone(context.timezone);
 
     if (context.startDate > context.endDate) {
-      throw new Error('start_date must be before or equal to end_date');
+      throw new AppException(
+        ErrorCode.CAMPOREE_DATE_RANGE_INVALID,
+        HttpStatus.BAD_REQUEST,
+        undefined,
+        undefined,
+        { field: 'end_date' },
+      );
     }
 
     if (
@@ -173,22 +181,30 @@ export class CamporeeLifecyclePolicy {
       context.clubRegistrationDeadline &&
       context.clubRegistrationOpensAt > context.clubRegistrationDeadline
     ) {
-      throw new Error(
-        'club_registration_opens_at must be before or equal to club_registration_deadline',
+      throw new AppException(
+        ErrorCode.CAMPOREE_REGISTRATION_WINDOW_INVALID,
+        HttpStatus.BAD_REQUEST,
+        undefined,
+        undefined,
+        { field: 'club_registration_opens_at' },
       );
     }
 
-    for (const deadline of [
-      context.clubRegistrationDeadline,
-      context.memberRegistrationDeadline,
-      context.paymentDeadline,
-    ]) {
+    for (const [field, deadline] of [
+      ['club_registration_deadline', context.clubRegistrationDeadline],
+      ['member_registration_deadline', context.memberRegistrationDeadline],
+      ['payment_deadline', context.paymentDeadline],
+    ] as const) {
       if (
         deadline &&
         this.localDate(deadline, context.timezone) > context.startDate
       ) {
-        throw new Error(
-          'Deadlines must not be after start_date in the camporee timezone',
+        throw new AppException(
+          ErrorCode.CAMPOREE_DEADLINE_AFTER_START,
+          HttpStatus.BAD_REQUEST,
+          undefined,
+          undefined,
+          { field },
         );
       }
     }

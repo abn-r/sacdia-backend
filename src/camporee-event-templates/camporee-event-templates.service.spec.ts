@@ -74,7 +74,13 @@ const makeAdminAuth = (
 
 const makeUnionAdminAuth = (unionId: number): AuthorizationSnapshot => ({
   grants: {
-    global_roles: [{ role_name: 'director-union', union_id: unionId } as any],
+    global_roles: [
+      {
+        role_name: 'director-union',
+        permissions: [],
+        scope: { union: { id: unionId } },
+      },
+    ],
     club_assignments: [],
   },
   active_assignment: { assignment_id: null },
@@ -86,7 +92,13 @@ const makeUnionAdminAuth = (unionId: number): AuthorizationSnapshot => ({
 
 const makeLfAdminAuth = (lfId: number): AuthorizationSnapshot => ({
   grants: {
-    global_roles: [{ role_name: 'director-lf', local_field_id: lfId } as any],
+    global_roles: [
+      {
+        role_name: 'director-lf',
+        permissions: [],
+        scope: { union: { id: 10 }, local_field: { id: lfId } },
+      },
+    ],
     club_assignments: [],
   },
   active_assignment: { assignment_id: null },
@@ -430,6 +442,34 @@ describe('CamporeeEventTemplatesService', () => {
         ACTOR_ID,
       );
       expect(result.active).toBe(false);
+    });
+  });
+
+  describe('territory read from the grant scope', () => {
+    const update = (scope: string, id: number, auth: AuthorizationSnapshot) => {
+      prisma.camporee_event_templates.findUnique.mockResolvedValue({
+        ...baseTemplate,
+        scope,
+        union_id: scope === 'union' ? id : null,
+        local_field_id: scope === 'local_field' ? id : null,
+      });
+      prisma.camporee_event_templates.update.mockResolvedValue(baseTemplate);
+      return service.updateTemplate(1, { title: 'Nuevo' }, auth, ACTOR_ID);
+    };
+
+    it.each([
+      ['union', 10, makeUnionAdminAuth(10)],
+      ['local_field', 7, makeLfAdminAuth(7)],
+    ])('lets the owner update its %s template', async (scope, id, auth) => {
+      await expect(update(scope, id, auth)).resolves.toBeDefined();
+    });
+
+    it.each([
+      ['union', 11, makeUnionAdminAuth(10)],
+      ['local_field', 8, makeLfAdminAuth(7)],
+      ['union', 10, makeLfAdminAuth(7)],
+    ])('rejects a foreign %s template (%i)', async (scope, id, auth) => {
+      await expect(update(scope, id, auth)).rejects.toThrow(ForbiddenException);
     });
   });
 });

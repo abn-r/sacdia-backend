@@ -164,6 +164,9 @@ describe('CamporeeScoringService', () => {
         create: jest.fn(),
         update: jest.fn(),
       },
+      club_role_assignments: {
+        findMany: jest.fn().mockResolvedValue([]),
+      },
       users: {
         findMany: jest.fn().mockResolvedValue([]),
         findFirst: jest.fn(),
@@ -384,6 +387,50 @@ describe('CamporeeScoringService', () => {
       }),
     );
     expect(result.percentage).toBe(90);
+  });
+
+  it('rejects a score before the event starts and says when it opens', async () => {
+    const startDate = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000);
+    startDate.setUTCHours(0, 0, 0, 0);
+    prisma.camporee_events.findUnique.mockResolvedValue({
+      ...event,
+      day_number: 1,
+      starts_at: '09:00',
+      status: 'publicado',
+      local_camporee: {
+        ...event.local_camporee,
+        start_date: startDate,
+        timezone: 'UTC',
+      },
+    });
+
+    await expect(
+      service.submitScore(
+        1,
+        7,
+        {
+          items: [
+            { camporee_event_rubric_id: 1, awarded_points: 40 },
+            { camporee_event_rubric_id: 2, awarded_points: 50 },
+          ],
+        },
+        actorUserId,
+      ),
+    ).rejects.toMatchObject({
+      code: ErrorCode.CAMPOREE_SCORING_EVENT_NOT_STARTED,
+    });
+    expect(
+      prisma.camporee_event_score_submissions.create,
+    ).not.toHaveBeenCalled();
+
+    prisma.camporee_event_judge_assignments.findFirst.mockResolvedValueOnce({
+      camporee_event_judge_assignment_id:
+        '44444444-4444-4444-8444-444444444444',
+    });
+    const sheet = await service.getEventRubrics(1, actorUserId);
+    expect(sheet.scoring_opens_at).toEqual(
+      new Date(startDate.getTime() + 9 * 60 * 60 * 1000),
+    );
   });
 
   it('allows assistant-lf manual score without judge assignment', async () => {
@@ -885,10 +932,17 @@ describe('CamporeeScoringService', () => {
         active: true,
         user: {
           name: 'Adulto',
+          paternal_last_name: 'Prueba',
+          maternal_last_name: 'Sur',
           email: 'adult@example.com',
           user_image: 'https://cdn.example.com/judge.webp',
         },
       },
+    ]);
+    prisma.club_role_assignments.findMany.mockResolvedValue([
+      { user_id: '88888888-8888-4888-8888-888888888888', club_section_id: 7 },
+      { user_id: '88888888-8888-4888-8888-888888888888', club_section_id: 7 },
+      { user_id: '88888888-8888-4888-8888-888888888888', club_section_id: 9 },
     ]);
 
     await expect(
@@ -898,13 +952,167 @@ describe('CamporeeScoringService', () => {
         camporee_judge_id: '77777777-7777-4777-8777-777777777777',
         user_id: '88888888-8888-4888-8888-888888888888',
         name: 'Adulto',
+        full_name: 'Adulto Prueba Sur',
         email: 'adult@example.com',
         notes: 'Disponible por la tarde.',
         user_image: 'https://cdn.example.com/judge.webp',
         status: 'active',
         active: true,
+        own_section_ids: [7, 9],
       },
     ]);
+  });
+
+  describe('a judge of their own section', () => {
+    const judgeUserId = '88888888-8888-4888-8888-888888888888';
+    const judgeId = '55555555-5555-4555-8555-555555555555';
+    const assignmentId = '44444444-4444-4444-8444-444444444444';
+    const ownSectionError = { code: 'CAMPOREE_SCORING_JUDGE_OWN_SECTION' };
+    const assignment = (judge_role: string, active: boolean) => ({
+      camporee_event_judge_assignment_id: assignmentId,
+      camporee_event_id: 1,
+      camporee_judge_id: judgeId,
+      camporee_club_id: 99,
+      club_section_id: 7,
+      judge_role,
+      active,
+      camporee_judge: { user_id: judgeUserId },
+    });
+
+    beforeEach(() => {
+      prisma.club_role_assignments.findMany.mockImplementation(
+        async ({ where }: any) =>
+          where.user_id.in
+            .filter((id: string) => [judgeUserId, actorUserId].includes(id))
+            .map((user_id: string) => ({ user_id, club_section_id: 7 })),
+      );
+      prisma.camporee_judges.findUnique.mockResolvedValue({
+        camporee_judge_id: judgeId,
+        local_camporee_id: 10,
+        union_camporee_id: null,
+        user_id: judgeUserId,
+        status: 'active',
+        active: true,
+      });
+      prisma.camporee_event_judge_assignments.create.mockImplementation(
+        async ({ data }: any) => ({
+          camporee_event_judge_assignment_id: assignmentId,
+          active: true,
+          ...data,
+        }),
+      );
+      prisma.camporee_event_judge_assignments.update = jest.fn(
+        async ({ data }: any) => ({ ...assignment('primary', true), ...data }),
+      );
+      auth.resolveUserAuthorization.mockResolvedValue(manualLfProfile);
+      auth.canAccessHierarchyScope.mockReturnValue(true);
+    });
+
+    const assign = (judge_role: 'primary' | 'assistant') =>
+      service.assignJudgeToSection(
+        1,
+        { camporee_judge_id: judgeId, club_section_id: 7, judge_role },
+        actorUserId,
+      );
+
+    it('cannot be assigned as primary, and nothing is written', async () => {
+      await expect(assign('primary')).rejects.toMatchObject(ownSectionError);
+      expect(
+        camporeeStaffService.ensureJudgeStaffMember,
+      ).not.toHaveBeenCalled();
+      expect(
+        prisma.camporee_event_judge_assignments.create,
+      ).not.toHaveBeenCalled();
+      expect(prisma.club_role_assignments.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            user_id: { in: [judgeUserId] },
+            club_section_id: { in: [7] },
+            active: true,
+            status: 'active',
+          }),
+        }),
+      );
+    });
+
+    it('can still be an assistant', async () => {
+      await expect(assign('assistant')).resolves.toMatchObject({
+        judge_role: 'assistant',
+      });
+    });
+
+    it('can be the primary judge of a section they do not belong to', async () => {
+      prisma.club_role_assignments.findMany.mockResolvedValue([]);
+      await expect(assign('primary')).resolves.toMatchObject({
+        judge_role: 'primary',
+      });
+    });
+
+    it.each([
+      [
+        'promoted from assistant',
+        ['assistant', true],
+        { judge_role: 'primary' },
+      ],
+      ['reactivated as primary', ['primary', false], { active: true }],
+    ])('cannot be %s', async (_, [role, active], dto) => {
+      prisma.camporee_event_judge_assignments.findUnique = jest
+        .fn()
+        .mockResolvedValue(assignment(role as string, active as boolean));
+      await expect(
+        service.updateJudgeAssignment(assignmentId, dto, actorUserId),
+      ).rejects.toMatchObject(ownSectionError);
+      expect(
+        prisma.camporee_event_judge_assignments.update,
+      ).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['removed', { active: false }],
+      ['moved to assistant', { judge_role: 'assistant' }],
+    ])('an earlier primary can be %s', async (_, dto) => {
+      prisma.camporee_event_judge_assignments.findUnique = jest
+        .fn()
+        .mockResolvedValue(assignment('primary', true));
+      await expect(
+        service.updateJudgeAssignment(assignmentId, dto, actorUserId),
+      ).resolves.toMatchObject(dto);
+    });
+
+    it('cannot send the official score with an earlier assignment', async () => {
+      auth.resolveUserAuthorization.mockResolvedValue(noAuthProfile);
+      prisma.camporee_event_judge_assignments.findFirst.mockResolvedValueOnce(
+        assignment('primary', true),
+      );
+      await expect(
+        service.submitScore(
+          1,
+          7,
+          {
+            items: [
+              { camporee_event_rubric_id: 1, awarded_points: 40 },
+              { camporee_event_rubric_id: 2, awarded_points: 50 },
+            ],
+          },
+          actorUserId,
+        ),
+      ).rejects.toMatchObject(ownSectionError);
+      expect(
+        prisma.camporee_event_score_submissions.create,
+      ).not.toHaveBeenCalled();
+    });
+
+    it('does not get the capture offered in their assignments', async () => {
+      prisma.camporee_event_judge_assignments.findMany.mockResolvedValue([
+        assignment('primary', true),
+        { ...assignment('primary', true), club_section_id: 8 },
+      ]);
+      const rows = await service.getMyJudgeAssignments(actorUserId);
+      expect(rows.map((row: any) => row.can_submit_score)).toEqual([
+        false,
+        true,
+      ]);
+    });
   });
 
   it('updates camporee judge notes inside the actor scope', async () => {
@@ -2211,6 +2419,45 @@ describe('CamporeeScoringService', () => {
         active_result_id: null,
       }),
     ]);
+  });
+
+  it('tells the judge which sections already have an official score', async () => {
+    const row = (eventId: number, sectionId: number) => ({
+      camporee_event_judge_assignment_id: `${eventId}-${sectionId}`,
+      camporee_event_id: eventId,
+      camporee_judge_id: '55555555-5555-4555-8555-555555555555',
+      camporee_club_id: 100,
+      club_section_id: sectionId,
+      judge_role: 'primary',
+      active: true,
+    });
+    prisma.camporee_event_judge_assignments.findMany.mockResolvedValue([
+      row(1, 7),
+      row(1, 165),
+      row(2, 7),
+    ]);
+    prisma.camporee_event_section_results.findMany.mockResolvedValueOnce([
+      { camporee_event_id: 1, club_section_id: 7 },
+    ]);
+
+    const rows = await service.getMyJudgeAssignments(actorUserId);
+
+    expect(rows.map((item: any) => item.has_official_score)).toEqual([
+      true,
+      false,
+      false,
+    ]);
+    expect(
+      prisma.camporee_event_section_results.findMany,
+    ).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        where: {
+          active: true,
+          camporee_event_id: { in: [1, 2] },
+          club_section_id: { in: [7, 165] },
+        },
+      }),
+    );
   });
 
   it('includes club and section names on my judge assignments', async () => {

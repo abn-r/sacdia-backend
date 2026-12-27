@@ -1,4 +1,8 @@
 import {
+  CamporeeDivisionClubRouteGuard,
+  CamporeeDivisionReadOnlyGuard,
+} from '../common/guards/camporee-division-read-only.guard';
+import {
   Controller,
   Get,
   Post,
@@ -167,6 +171,7 @@ export class CamporeesController {
   }
 
   @Post('union')
+  @UseGuards(CamporeeDivisionReadOnlyGuard)
   @RequirePermissions('camporees:create')
   @AuthorizationResource({ type: 'active_assignment' })
   @ApiOperation({
@@ -185,6 +190,7 @@ export class CamporeesController {
   }
 
   @Patch('union/:camporeeId')
+  @UseGuards(CamporeeDivisionReadOnlyGuard)
   @RequirePermissions('camporees:update')
   @AuthorizationResource({
     type: 'active_assignment',
@@ -209,6 +215,7 @@ export class CamporeesController {
   }
 
   @Delete('union/:camporeeId')
+  @UseGuards(CamporeeDivisionReadOnlyGuard)
   @RequirePermissions('camporees:delete')
   @AuthorizationResource({
     type: 'active_assignment',
@@ -233,6 +240,7 @@ export class CamporeesController {
   // ========================================
 
   @Post('union/:camporeeId/clubs')
+  @UseGuards(CamporeeDivisionClubRouteGuard)
   @RequirePermissions('attendance:manage')
   @AuthorizationResource({ type: 'union_camporee', idParam: 'camporeeId' })
   @ApiOperation({
@@ -288,6 +296,7 @@ export class CamporeesController {
   }
 
   @Delete('union/:camporeeId/clubs/:camporeeClubId')
+  @UseGuards(CamporeeDivisionClubRouteGuard)
   @RequirePermissions('attendance:manage')
   @AuthorizationResource({ type: 'union_camporee', idParam: 'camporeeId' })
   @ApiOperation({
@@ -314,6 +323,7 @@ export class CamporeesController {
   // ========================================
 
   @Post('union/:camporeeId/register')
+  @UseGuards(CamporeeDivisionClubRouteGuard)
   @RequirePermissions('attendance:manage')
   @AuthorizationResource({ type: 'union_camporee', idParam: 'camporeeId' })
   @ApiOperation({
@@ -379,6 +389,7 @@ export class CamporeesController {
   }
 
   @Delete('union/:camporeeId/members/:userId')
+  @UseGuards(CamporeeDivisionClubRouteGuard)
   @RequirePermissions('attendance:manage')
   @AuthorizationResource({ type: 'union_camporee', idParam: 'camporeeId' })
   @ApiOperation({
@@ -401,6 +412,7 @@ export class CamporeesController {
   // ========================================
 
   @Post('union/:camporeeId/members/:memberId/payments')
+  @UseGuards(CamporeeDivisionClubRouteGuard)
   @RequirePermissions('attendance:manage')
   @AuthorizationResource({ type: 'union_camporee', idParam: 'camporeeId' })
   @ApiOperation({
@@ -525,6 +537,7 @@ export class CamporeesController {
   }
 
   @Patch('union/:camporeeId/clubs/:camporeeClubId/approve')
+  @UseGuards(CamporeeDivisionReadOnlyGuard)
   @RequirePermissions('attendance:approve_late')
   @AuthorizationResource({ type: 'union_camporee', idParam: 'camporeeId' })
   @ApiOperation({
@@ -547,6 +560,7 @@ export class CamporeesController {
   }
 
   @Patch('union/:camporeeId/clubs/:camporeeClubId/reject')
+  @UseGuards(CamporeeDivisionReadOnlyGuard)
   @RequirePermissions('attendance:approve_late')
   @AuthorizationResource({ type: 'union_camporee', idParam: 'camporeeId' })
   @ApiOperation({
@@ -571,6 +585,7 @@ export class CamporeesController {
   }
 
   @Patch('union/:camporeeId/members/:camporeeMemberId/approve')
+  @UseGuards(CamporeeDivisionReadOnlyGuard)
   @RequirePermissions('attendance:approve_late')
   @AuthorizationResource({ type: 'union_camporee', idParam: 'camporeeId' })
   @ApiOperation({
@@ -593,6 +608,7 @@ export class CamporeesController {
   }
 
   @Patch('union/:camporeeId/members/:camporeeMemberId/reject')
+  @UseGuards(CamporeeDivisionReadOnlyGuard)
   @RequirePermissions('attendance:approve_late')
   @AuthorizationResource({ type: 'union_camporee', idParam: 'camporeeId' })
   @ApiOperation({
@@ -638,6 +654,7 @@ export class CamporeesController {
   }
 
   @Patch(':camporeeId/clubs/:camporeeClubId/approve')
+  @UseGuards(CamporeeDivisionReadOnlyGuard)
   @RequirePermissions('attendance:approve_late')
   @AuthorizationResource({ type: 'camporee', idParam: 'camporeeId' })
   @ApiOperation({ summary: 'Aprobar inscripción tardía de club' })
@@ -658,6 +675,7 @@ export class CamporeesController {
   }
 
   @Patch(':camporeeId/clubs/:camporeeClubId/reject')
+  @UseGuards(CamporeeDivisionReadOnlyGuard)
   @RequirePermissions('attendance:approve_late')
   @AuthorizationResource({ type: 'camporee', idParam: 'camporeeId' })
   @ApiOperation({ summary: 'Rechazar inscripción tardía de club' })
@@ -680,6 +698,7 @@ export class CamporeesController {
   }
 
   @Patch(':camporeeId/members/:camporeeMemberId/approve')
+  @UseGuards(CamporeeDivisionReadOnlyGuard)
   @RequirePermissions('attendance:approve_late')
   @AuthorizationResource({ type: 'camporee', idParam: 'camporeeId' })
   @ApiOperation({ summary: 'Aprobar inscripción tardía de miembro' })
@@ -700,6 +719,7 @@ export class CamporeesController {
   }
 
   @Patch(':camporeeId/members/:camporeeMemberId/reject')
+  @UseGuards(CamporeeDivisionReadOnlyGuard)
   @RequirePermissions('attendance:approve_late')
   @AuthorizationResource({ type: 'camporee', idParam: 'camporeeId' })
   @ApiOperation({ summary: 'Rechazar inscripción tardía de miembro' })
@@ -795,6 +815,7 @@ export class CamporeesController {
   }
 
   @Post()
+  @UseGuards(CamporeeDivisionReadOnlyGuard)
   @RequirePermissions('camporees:create')
   @AuthorizationResource({ type: 'active_assignment' })
   @ApiOperation({
@@ -809,6 +830,7 @@ export class CamporeesController {
   }
 
   @Patch(':camporeeId')
+  @UseGuards(CamporeeDivisionReadOnlyGuard)
   @RequirePermissions('camporees:update')
   @AuthorizationResource({ type: 'camporee', idParam: 'camporeeId' })
   @ApiOperation({ summary: 'Actualizar camporee' })
@@ -824,6 +846,7 @@ export class CamporeesController {
   }
 
   @Delete(':camporeeId')
+  @UseGuards(CamporeeDivisionReadOnlyGuard)
   @RequirePermissions('camporees:delete')
   @AuthorizationResource({ type: 'camporee', idParam: 'camporeeId' })
   @ApiOperation({ summary: 'Desactivar camporee' })
@@ -839,6 +862,7 @@ export class CamporeesController {
   // ========================================
 
   @Post(':camporeeId/register')
+  @UseGuards(CamporeeDivisionClubRouteGuard)
   @RequirePermissions('attendance:manage')
   @AuthorizationResource({ type: 'camporee', idParam: 'camporeeId' })
   @ApiOperation({
@@ -879,6 +903,7 @@ export class CamporeesController {
   }
 
   @Post(':camporeeId/participants')
+  @UseGuards(CamporeeDivisionClubRouteGuard)
   @RequirePermissions('attendance:manage')
   @AuthorizationResource({ type: 'camporee', idParam: 'camporeeId' })
   @ApiOperation({
@@ -954,6 +979,7 @@ export class CamporeesController {
   }
 
   @Delete(':camporeeId/members/:userId')
+  @UseGuards(CamporeeDivisionClubRouteGuard)
   @RequirePermissions('attendance:manage')
   @AuthorizationResource({ type: 'camporee', idParam: 'camporeeId' })
   @ApiOperation({
@@ -976,6 +1002,7 @@ export class CamporeesController {
   // ========================================
 
   @Post(':camporeeId/clubs')
+  @UseGuards(CamporeeDivisionClubRouteGuard)
   @RequirePermissions('camporees:register')
   @AuthorizationResource({ type: 'camporee', idParam: 'camporeeId' })
   @ApiOperation({
@@ -1024,6 +1051,7 @@ export class CamporeesController {
   }
 
   @Delete(':camporeeId/clubs/:camporeeClubId')
+  @UseGuards(CamporeeDivisionClubRouteGuard)
   @RequirePermissions('attendance:manage')
   @AuthorizationResource({ type: 'camporee', idParam: 'camporeeId' })
   @ApiOperation({
@@ -1049,6 +1077,7 @@ export class CamporeesController {
   // ========================================
 
   @Post(':camporeeId/members/:memberId/payments')
+  @UseGuards(CamporeeDivisionClubRouteGuard)
   @RequirePermissions('attendance:manage')
   @AuthorizationResource({ type: 'camporee', idParam: 'camporeeId' })
   @ApiOperation({
@@ -1138,6 +1167,7 @@ export class CamporeesController {
   }
 
   @Patch('payments/:paymentId')
+  @UseGuards(CamporeeDivisionClubRouteGuard)
   @RequirePermissions('attendance:manage')
   @AuthorizationResource({ type: 'camporee_payment', idParam: 'paymentId' })
   @ApiOperation({
@@ -1155,6 +1185,7 @@ export class CamporeesController {
   }
 
   @Post(':camporeeId/payments/:paymentId/voucher')
+  @UseGuards(CamporeeDivisionClubRouteGuard)
   @RequirePermissions('attendance:manage')
   @AuthorizationResource({ type: 'camporee', idParam: 'camporeeId' })
   @UseInterceptors(FileInterceptor('file', DEFAULT_UPLOAD_OPTIONS))
@@ -1200,6 +1231,7 @@ export class CamporeesController {
   }
 
   @Delete(':camporeeId/payments/:paymentId/voucher')
+  @UseGuards(CamporeeDivisionClubRouteGuard)
   @RequirePermissions('attendance:manage')
   @AuthorizationResource({ type: 'camporee', idParam: 'camporeeId' })
   @ApiOperation({
@@ -1222,6 +1254,7 @@ export class CamporeesController {
   }
 
   @Patch('payments/:camporeePaymentId/approve')
+  @UseGuards(CamporeeDivisionReadOnlyGuard)
   @RequirePermissions('attendance:approve_late')
   @AuthorizationResource({
     type: 'camporee_payment',
@@ -1246,6 +1279,7 @@ export class CamporeesController {
   }
 
   @Patch('payments/:camporeePaymentId/reject')
+  @UseGuards(CamporeeDivisionReadOnlyGuard)
   @RequirePermissions('attendance:approve_late')
   @AuthorizationResource({
     type: 'camporee_payment',

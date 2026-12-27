@@ -188,4 +188,22 @@ describe('CamporeeLifecyclePolicy', () => {
       }),
     ).toContain('timezone_unverified');
   });
+
+  it('rejects a deadline after the start date with a typed code and its field', () => {
+    const policy = new CamporeeLifecyclePolicy();
+    let caught: any;
+    try {
+      policy.assertDateOrder({
+        ...context,
+        paymentDeadline: new Date('2027-01-01T00:00:00.000Z'),
+      });
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught?.getStatus?.()).toBe(400);
+    expect(caught?.code).toBe('CAMPOREE_DEADLINE_AFTER_START');
+    expect(caught?.getResponse().data).toEqual({
+      field: 'payment_deadline',
+    });
+  });
 });

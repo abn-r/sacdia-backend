@@ -21,6 +21,7 @@ import {
 import type { FileStorageService } from '../common/services/file-storage.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { ageAt } from '../common/age/age.util';
+import { roleHolderAssignmentWhere } from '../rbac/role-holder-assignment';
 import { CamporeeStaffService } from '../camporee-staff/camporee-staff.service';
 import {
   AddCamporeeJudgeDto,
@@ -53,6 +54,7 @@ import {
   hasTerritorialRecorte,
   resolveActorTerritoryScope,
 } from '../common/authorization/actor-territory-scope';
+import { pendingScoringOpening } from './scoring-opening';
 
 type CamporeeScope = { type: CamporeeScopeType; camporeeId: number };
 type PrismaLike = Record<string, any>;
@@ -154,11 +156,21 @@ type CamporeeEventRecord = {
   min_points?: number | null;
   scoring_enabled?: boolean;
   active?: boolean;
+  day_number?: number;
+  starts_at?: string | null;
+  status?: string;
   local_camporee?: {
     local_field_id: number;
     ecclesiastical_year?: number;
+    start_date?: Date;
+    timezone?: string;
   } | null;
-  union_camporee?: { union_id: number; ecclesiastical_year?: number } | null;
+  union_camporee?: {
+    union_id: number;
+    ecclesiastical_year?: number;
+    start_date?: Date;
+    timezone?: string;
+  } | null;
 };
 
 type RubricRecord = {
@@ -204,6 +216,8 @@ type CamporeeJudgeRecord = {
   user: {
     email: string | null;
     name: string | null;
+    paternal_last_name?: string | null;
+    maternal_last_name?: string | null;
     user_image: string | null;
   };
 };
@@ -442,6 +456,23 @@ export class CamporeeScoringService {
     };
   }
 
+  private joinFullName(
+    user:
+      | {
+          name?: string | null;
+          paternal_last_name?: string | null;
+          maternal_last_name?: string | null;
+        }
+      | null
+      | undefined,
+  ): string | null {
+    return (
+      [user?.name, user?.paternal_last_name, user?.maternal_last_name]
+        .filter(Boolean)
+        .join(' ') || null
+    );
+  }
+
   private async mapJudge(
     row: CamporeeJudgeRecord,
   ): Promise<CamporeeJudgeResponseDto> {
@@ -449,6 +480,7 @@ export class CamporeeScoringService {
       camporee_judge_id: row.camporee_judge_id,
       user_id: row.user_id,
       name: row.user?.name ?? null,
+      full_name: this.joinFullName(row.user),
       email: row.user?.email ?? null,
       notes: row.notes ?? null,
       user_image: await this.resolvePrivateProfileUrl(row.user?.user_image),
@@ -597,10 +629,20 @@ export class CamporeeScoringService {
       where: { camporee_event_id: eventId },
       include: {
         local_camporee: {
-          select: { local_field_id: true, ecclesiastical_year: true },
+          select: {
+            local_field_id: true,
+            ecclesiastical_year: true,
+            start_date: true,
+            timezone: true,
+          },
         },
         union_camporee: {
-          select: { union_id: true, ecclesiastical_year: true },
+          select: {
+            union_id: true,
+            ecclesiastical_year: true,
+            start_date: true,
+            timezone: true,
+          },
         },
       },
     });
@@ -779,6 +821,56 @@ export class CamporeeScoringService {
     });
   }
 
+  /**
+   * Sections (among `clubSectionIds`, or any) each user currently belongs to,
+   * with a role or as a plain member.
+   */
+  private async findOwnSectionIds(
+    userIds: string[],
+    clubSectionIds?: number[],
+  ): Promise<Map<string, number[]>> {
+    const own = new Map<string, number[]>();
+    if (userIds.length === 0) return own;
+    const rows = await this.db().club_role_assignments.findMany({
+      where: {
+        user_id: { in: userIds },
+        club_section_id: clubSectionIds
+          ? { in: clubSectionIds }
+          : { not: null },
+        ...roleHolderAssignmentWhere(),
+        status: 'active',
+      },
+      select: { user_id: true, club_section_id: true },
+    });
+    for (const row of rows as Array<{
+      user_id: string;
+      club_section_id: number;
+    }>) {
+      const sections = own.get(row.user_id) ?? [];
+      if (!sections.includes(row.club_section_id)) {
+        sections.push(row.club_section_id);
+      }
+      own.set(row.user_id, sections);
+    }
+    return own;
+  }
+
+  /**
+   * The primary judge writes the official score, so nobody may be the primary
+   * judge of a section they belong to. An assistant writes no score and may.
+   */
+  private async ensureNotOwnSection(
+    userId: string,
+    clubSectionId: number,
+  ): Promise<void> {
+    const own = await this.findOwnSectionIds([userId], [clubSectionId]);
+    if (own.has(userId)) {
+      throw new AppConflictException(
+        ErrorCode.CAMPOREE_SCORING_JUDGE_OWN_SECTION,
+      );
+    }
+  }
+
   private async findAnyAssignmentForActor(
     eventId: number,
     clubSectionId: number,
@@ -946,6 +1038,7 @@ export class CamporeeScoringService {
   ): Promise<{
     rubrics: CamporeeEventRubricResponseDto[];
     min_points: number;
+    scoring_opens_at: Date | null;
   }> {
     const event = await this.resolveEvent(eventId);
     const canRead = await this.canReadScoring(event, actorUserId);
@@ -971,6 +1064,7 @@ export class CamporeeScoringService {
     return {
       rubrics: rubrics.map((rubric) => this.mapRubric(rubric)),
       min_points: this.round2(this.toNumber(event.min_points ?? 0)),
+      scoring_opens_at: pendingScoringOpening(event, new Date()),
     };
   }
 
@@ -1170,6 +1264,8 @@ export class CamporeeScoringService {
           select: {
             email: true,
             name: true,
+            paternal_last_name: true,
+            maternal_last_name: true,
             user_image: true,
           },
         },
@@ -1177,8 +1273,14 @@ export class CamporeeScoringService {
       orderBy: { created_at: 'asc' },
     });
 
+    const ownSections = await this.findOwnSectionIds(
+      rows.map((row: CamporeeJudgeRecord) => row.user_id),
+    );
     return Promise.all(
-      rows.map((row: CamporeeJudgeRecord) => this.mapJudge(row)),
+      rows.map(async (row: CamporeeJudgeRecord) => ({
+        ...(await this.mapJudge(row)),
+        own_section_ids: ownSections.get(row.user_id) ?? [],
+      })),
     );
   }
 
@@ -1282,6 +1384,7 @@ export class CamporeeScoringService {
         camporee_judge_id: existing.camporee_judge_id,
         user_id: existing.user_id,
         name: user.name ?? null,
+        full_name: this.joinFullName(user),
         email: user.email ?? null,
         notes: existing.notes ?? null,
         user_image: await this.resolvePrivateProfileUrl(user.user_image),
@@ -1312,6 +1415,7 @@ export class CamporeeScoringService {
       camporee_judge_id: created.camporee_judge_id,
       user_id: created.user_id,
       name: user.name ?? null,
+      full_name: this.joinFullName(user),
       email: user.email ?? null,
       notes: created.notes ?? null,
       user_image: await this.resolvePrivateProfileUrl(user.user_image),
@@ -1332,6 +1436,8 @@ export class CamporeeScoringService {
           select: {
             email: true,
             name: true,
+            paternal_last_name: true,
+            maternal_last_name: true,
             user_image: true,
           },
         },
@@ -1367,6 +1473,8 @@ export class CamporeeScoringService {
             select: {
               email: true,
               name: true,
+              paternal_last_name: true,
+              maternal_last_name: true,
               user_image: true,
             },
           },
@@ -1440,6 +1548,10 @@ export class CamporeeScoringService {
       throw new AppBadRequestException(ErrorCode.CAMPOREE_EVENT_ACCESS_DENIED);
     }
 
+    if (dto.judge_role === 'primary') {
+      await this.ensureNotOwnSection(judge.user_id, dto.club_section_id);
+    }
+
     await this.camporeeStaffService.ensureJudgeStaffMember(
       this.getEventScope(event),
       judge.user_id,
@@ -1486,6 +1598,7 @@ export class CamporeeScoringService {
     const assignment =
       await this.db().camporee_event_judge_assignments.findUnique({
         where: { camporee_event_judge_assignment_id: assignmentId },
+        include: { camporee_judge: { select: { user_id: true } } },
       });
     if (!assignment) {
       throw new AppNotFoundException(
@@ -1497,6 +1610,18 @@ export class CamporeeScoringService {
     await this.ensureClubRegistrationClosedForEvent(event);
     if (!(await this.canManageScoring(event, actorUserId))) {
       throw new AppForbiddenException(ErrorCode.CAMPOREE_SCORING_FORBIDDEN);
+    }
+
+    // Promoting an assistant and reactivating a primary both end in an active
+    // primary; removing one never does.
+    const endsAsActivePrimary =
+      (dto.judge_role ?? assignment.judge_role) === 'primary' &&
+      (dto.active ?? assignment.active);
+    if (endsAsActivePrimary) {
+      await this.ensureNotOwnSection(
+        assignment.camporee_judge.user_id,
+        assignment.club_section_id,
+      );
     }
 
     if (dto.judge_role === 'primary') {
@@ -1606,6 +1731,12 @@ export class CamporeeScoringService {
         ErrorCode.CAMPOREE_SCORING_EVENT_NOT_SCORABLE,
       );
     }
+    // Everyone waits for the event, the local field entering it by hand too.
+    if (pendingScoringOpening(event, new Date())) {
+      throw new AppConflictException(
+        ErrorCode.CAMPOREE_SCORING_EVENT_NOT_STARTED,
+      );
+    }
 
     const enrollment = await this.ensureSectionEnrollment(event, clubSectionId);
     const rubrics = await this.getActiveRubrics(eventId);
@@ -1638,6 +1769,8 @@ export class CamporeeScoringService {
     let judgeAssignmentId: string | null = null;
 
     if (primaryAssignment && !overrideRequested) {
+      // Also here: the judge may have joined the section after being assigned.
+      await this.ensureNotOwnSection(actorUserId, clubSectionId);
       source = 'judge_primary';
       judgeAssignmentId = primaryAssignment.camporee_event_judge_assignment_id;
     } else if (manualScoreSource) {
@@ -1922,6 +2055,8 @@ export class CamporeeScoringService {
       ),
     );
 
+    const scoringOpensAt = pendingScoringOpening(event, new Date());
+
     return rows.map((row: any) => ({
       camporee_club_id: row.camporee_club_id,
       club_section_id: row.club_section_id,
@@ -1929,6 +2064,7 @@ export class CamporeeScoringService {
       section_name: row.club_sections?.club_types?.name ?? null,
       status: row.status,
       active_result_id: activeResultBySection.get(row.club_section_id) ?? null,
+      scoring_opens_at: scoringOpensAt,
     }));
   }
 
@@ -2311,19 +2447,60 @@ export class CamporeeScoringService {
         camporee_event: { active: true, scoring_enabled: true },
       },
       include: {
-        camporee_event: true,
+        camporee_event: {
+          include: {
+            local_camporee: { select: { start_date: true, timezone: true } },
+            union_camporee: { select: { start_date: true, timezone: true } },
+          },
+        },
         camporee_judge: true,
         club_section: { include: { clubs: true, club_types: true } },
       },
       orderBy: [{ created_at: 'desc' }],
     });
 
+    const ownSections =
+      (await this.findOwnSectionIds([actorUserId])).get(actorUserId) ?? [];
+    const now = new Date();
+
+    // The judge's list says which sections are done: an official result is
+    // read only for the judge.
+    const results =
+      rows.length === 0
+        ? []
+        : await this.db().camporee_event_section_results.findMany({
+            where: {
+              active: true,
+              camporee_event_id: {
+                in: [...new Set(rows.map((row: any) => row.camporee_event_id))],
+              },
+              club_section_id: {
+                in: [...new Set(rows.map((row: any) => row.club_section_id))],
+              },
+            },
+            select: { camporee_event_id: true, club_section_id: true },
+          });
+    const scored = new Set(
+      results.map(
+        (result: any) =>
+          `${result.camporee_event_id}:${result.club_section_id}`,
+      ),
+    );
+
     return rows.map((row: any) => ({
       ...this.mapAssignment(row),
       event_title: row.camporee_event?.title ?? null,
       club_name: row.club_section?.clubs?.name ?? null,
       section_name: row.club_section?.club_types?.name ?? null,
-      can_submit_score: row.judge_role === 'primary',
+      can_submit_score:
+        row.judge_role === 'primary' &&
+        !ownSections.includes(row.club_section_id),
+      has_official_score: scored.has(
+        `${row.camporee_event_id}:${row.club_section_id}`,
+      ),
+      scoring_opens_at: row.camporee_event
+        ? pendingScoringOpening(row.camporee_event, now)
+        : null,
     }));
   }
 }

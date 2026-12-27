@@ -1,3 +1,4 @@
+import { CamporeeDivisionReadOnlyGuard } from '../common/guards/camporee-division-read-only.guard';
 import {
   Body,
   Controller,
@@ -28,7 +29,7 @@ import { AddCamporeeStaffMemberDto, UpdateCamporeeStaffMemberDto } from './dto';
 @ApiTags('camporee-staff')
 @ApiBearerAuth()
 @Controller()
-@UseGuards(JwtAuthGuard, PermissionsGuard)
+@UseGuards(JwtAuthGuard, PermissionsGuard, CamporeeDivisionReadOnlyGuard)
 export class CamporeeStaffController {
   constructor(private readonly service: CamporeeStaffService) {}
 

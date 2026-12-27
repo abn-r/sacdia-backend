@@ -11,9 +11,9 @@ import {
   assertCanPlanSupplies,
   canBypassSupplyFreeze,
   canDeliverSupplies,
+  canReadSupplies,
   canReviewSupplyPayment,
   isLfCaja,
-  isSupplyOrganizer,
   type CamporeeKind,
   type CamporeeSupplyActor,
 } from './camporee-supply-actor';
@@ -49,6 +49,7 @@ const PLAN_INCLUDE = {
   },
   payments: { orderBy: { created_at: 'asc' as const } },
   club: { select: { name: true } },
+  club_section: { select: { club_types: { select: { name: true } } } },
 } as const;
 
 type SupplyPlanRow = Prisma.camporee_supply_plansGetPayload<{
@@ -523,7 +524,12 @@ export class CamporeeSupplyPlansService {
         product: true,
         deliveries: true,
         plan: {
-          include: { club: { select: { name: true } } },
+          include: {
+            club: { select: { name: true } },
+            club_section: {
+              select: { club_types: { select: { name: true } } },
+            },
+          },
         },
       },
       orderBy: [{ supply_date: 'asc' }],
@@ -541,6 +547,7 @@ export class CamporeeSupplyPlansService {
         uom: line.product.uom,
         club_section_id: line.plan.club_section_id,
         club_name: line.plan.club.name,
+        club_type_name: line.plan.club_section.club_types.name,
         qty: milliToDecimal(toMilli(line.qty)).toFixed(3),
         delivered_qty: milliToDecimal(
           line.deliveries.reduce((sum, row) => sum + toMilli(row.qty), 0),
@@ -566,6 +573,9 @@ export class CamporeeSupplyPlansService {
       include: {
         payments: true,
         club: { select: { name: true } },
+        club_section: {
+          select: { club_types: { select: { name: true } } },
+        },
       },
     });
     return {
@@ -582,6 +592,7 @@ export class CamporeeSupplyPlansService {
           plan_id: plan.camporee_supply_plan_id,
           club_section_id: plan.club_section_id,
           club_name: plan.club.name,
+          club_type_name: plan.club_section.club_types.name,
           principal_centavos: principal,
           charges_centavos: charges,
           refunds_centavos: refunds,
@@ -594,7 +605,7 @@ export class CamporeeSupplyPlansService {
   }
 
   private assertCanList(actor: CamporeeSupplyActor): void {
-    if (!isSupplyOrganizer(actor) && !isLfCaja(actor)) {
+    if (!canReadSupplies(actor)) {
       throw new AppForbiddenException(ErrorCode.CAMPOREE_SUPPLIES_FORBIDDEN);
     }
   }
@@ -602,7 +613,12 @@ export class CamporeeSupplyPlansService {
   private listScopeWhere(actor: CamporeeSupplyActor): {
     local_field_id?: number;
   } {
-    if (actor.territory.level === 'all' || actor.territory.level === 'union') {
+    // The route already bound the camporee to the actor's union or division.
+    if (
+      actor.territory.level === 'all' ||
+      actor.territory.level === 'union' ||
+      actor.territory.level === 'division'
+    ) {
       return {};
     }
     if (actor.territory.level === 'local_field') {
@@ -913,6 +929,7 @@ function serializePlan(plan: SupplyPlanRow, camporee: SupplyCamporeeRow) {
     plan_id: plan.camporee_supply_plan_id,
     club_section_id: plan.club_section_id,
     club_name: plan.club.name,
+    club_type_name: plan.club_section.club_types.name,
     local_field_id: plan.local_field_id,
     status: plan.status,
     committed_total_centavos: plan.committed_total_centavos,

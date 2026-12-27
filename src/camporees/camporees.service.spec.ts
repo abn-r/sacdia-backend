@@ -2370,6 +2370,18 @@ describe('CamporeesService', () => {
         });
       });
 
+      it('denies director-dia creating a union camporee of its division', async () => {
+        await expect(
+          service.createUnion(
+            { union_id: 2 } as never,
+            'u',
+            authFor('director-dia', { division: 3 }),
+          ),
+        ).rejects.toMatchObject({
+          code: ErrorCode.CAMPOREE_UNION_ACCESS_DENIED,
+        });
+      });
+
       it('lets the owning local field create', async () => {
         await service.create(
           dto,

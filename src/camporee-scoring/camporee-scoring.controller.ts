@@ -1,3 +1,4 @@
+import { CamporeeDivisionReadOnlyGuard } from '../common/guards/camporee-division-read-only.guard';
 import {
   Body,
   Controller,
@@ -61,10 +62,12 @@ export class CamporeeScoringController {
       status: 'success',
       data: sheet.rubrics,
       min_points: sheet.min_points,
+      scoring_opens_at: sheet.scoring_opens_at,
     };
   }
 
   @Put('camporee-events/:eventId/rubrics')
+  @UseGuards(CamporeeDivisionReadOnlyGuard)
   @RequirePermissions('camporee_events:update')
   @AuthorizationResource({ type: 'camporee_event', idParam: 'eventId' })
   @ApiOperation({ summary: 'Replace rubrics for a camporee event' })
@@ -107,6 +110,7 @@ export class CamporeeScoringController {
   }
 
   @Post('local-camporees/:camporeeId/judges')
+  @UseGuards(CamporeeDivisionReadOnlyGuard)
   @RequirePermissions('camporee_events:update')
   @AuthorizationResource({ type: 'camporee', idParam: 'camporeeId' })
   async addLocalJudge(
@@ -147,6 +151,7 @@ export class CamporeeScoringController {
   }
 
   @Post('union-camporees/:camporeeId/judges')
+  @UseGuards(CamporeeDivisionReadOnlyGuard)
   @RequirePermissions('camporee_events:update')
   @AuthorizationResource({
     type: 'union_camporee',
@@ -167,6 +172,7 @@ export class CamporeeScoringController {
   }
 
   @Patch('camporee-judges/:judgeId')
+  @UseGuards(CamporeeDivisionReadOnlyGuard)
   @RequirePermissions('camporee_events:update')
   @AuthorizationResource({ type: 'active_assignment' })
   @ApiOperation({ summary: 'Update a camporee judge roster member' })
@@ -185,6 +191,7 @@ export class CamporeeScoringController {
   }
 
   @Delete('camporee-judges/:judgeId')
+  @UseGuards(CamporeeDivisionReadOnlyGuard)
   @RequirePermissions('camporee_events:update')
   @AuthorizationResource({ type: 'active_assignment' })
   @ApiOperation({ summary: 'Deactivate a camporee judge roster member' })
@@ -211,6 +218,7 @@ export class CamporeeScoringController {
   }
 
   @Post('camporee-events/:eventId/judge-assignments')
+  @UseGuards(CamporeeDivisionReadOnlyGuard)
   @RequirePermissions('camporee_events:update')
   @AuthorizationResource({ type: 'camporee_event', idParam: 'eventId' })
   async assignJudgeToSection(
@@ -227,6 +235,7 @@ export class CamporeeScoringController {
   }
 
   @Patch('camporee-event-judge-assignments/:assignmentId')
+  @UseGuards(CamporeeDivisionReadOnlyGuard)
   @RequirePermissions('camporee_events:update')
   @AuthorizationResource({ type: 'global' })
   async updateJudgeAssignment(
@@ -243,6 +252,7 @@ export class CamporeeScoringController {
   }
 
   @Delete('camporee-event-judge-assignments/:assignmentId')
+  @UseGuards(CamporeeDivisionReadOnlyGuard)
   @RequirePermissions('camporee_events:update')
   @AuthorizationResource({ type: 'global' })
   async deactivateJudgeAssignment(
@@ -289,7 +299,11 @@ export class CamporeeScoringController {
 
   @Post('camporee-events/:eventId/sections/:clubSectionId/scores')
   @SkipPermissions()
-  @ApiOperation({ summary: 'Submit official camporee score by rubric' })
+  @ApiOperation({
+    summary: 'Submit official camporee score by rubric',
+    description:
+      'Opens when the event starts: 409 CAMPOREE_SCORING_EVENT_NOT_STARTED before that.',
+  })
   @ApiHeader({
     name: 'Idempotency-Key',
     required: false,

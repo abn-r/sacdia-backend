@@ -204,11 +204,17 @@ export type CamporeeJudgeResponseDto = {
   camporee_judge_id: string;
   user_id: string;
   name: string | null;
+  full_name: string | null;
   email: string | null;
   notes: string | null;
   user_image: string | null;
   status: string;
   active: boolean;
+  /**
+   * Sections the judge currently belongs to: they cannot be the primary judge
+   * of any of them. Only on the list of judges.
+   */
+  own_section_ids?: number[];
 };
 
 export type CamporeeJudgeCandidateResponseDto = {
