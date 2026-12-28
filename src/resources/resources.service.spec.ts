@@ -106,7 +106,6 @@ function buildPrisma() {
     },
     clubs: { count: jest.fn() },
     users: { count: jest.fn() },
-    $transaction: jest.fn((ops: Promise<unknown>[]) => Promise.all(ops)),
   };
   return prisma;
 }

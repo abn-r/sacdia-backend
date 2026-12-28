@@ -11,9 +11,10 @@ import { InvestitureAuthorizationRequestService } from '../investiture-requests/
 import { AppException } from '../common/errors/app.exception';
 import { ErrorCode } from '../common/errors/error-codes';
 import { CLOCK, type Clock } from '../common/clock/clock';
+import { EcclesiasticalYearService } from '../common/services/ecclesiastical-year.service';
 import {
   InsuranceCoverageService,
-  type SectionInsuranceOverview,
+  type SectionInsurancePendingSummary,
 } from '../field-payment-orders/insurance-coverage.service';
 import {
   calendarDateInZone,
@@ -68,6 +69,9 @@ type EnrollmentContext = {
   status: string;
 };
 
+/** Enrollment of the active section in a year, read once per year. */
+type LoadEnrollment = (yearId: number) => Promise<EnrollmentContext | null>;
+
 @Injectable()
 export class DashboardPendingService {
   private readonly logger = new Logger(DashboardPendingService.name);
@@ -79,6 +83,7 @@ export class DashboardPendingService {
     private readonly membershipRequests: MembershipRequestsService,
     private readonly investitureRequests: InvestitureAuthorizationRequestService,
     private readonly insuranceCoverage: InsuranceCoverageService,
+    private readonly years: EcclesiasticalYearService,
     @Inject(CLOCK) private readonly clock: Clock,
   ) {}
 
@@ -95,19 +100,38 @@ export class DashboardPendingService {
       await this.authorizationContext.resolveUserAuthorization(userId);
     const section = this.resolveActiveSection(authorization);
 
-    // The enrollment of the active section in the current year is shared by the
-    // folder and the monthly report: read it once, lazily.
-    let enrollment: Promise<EnrollmentContext | null> | null = null;
-    const loadEnrollment = (): Promise<EnrollmentContext | null> => {
-      enrollment ??= this.loadEnrollment(section!.sectionId);
+    // Reads shared by several items run once, when the first one asks.
+    let currentYear: ReturnType<
+      CatalogsService['getCurrentEcclesiasticalYear']
+    > | null = null;
+    const loadCurrentYearId = async (): Promise<number | null> => {
+      currentYear ??= this.catalogs.getCurrentEcclesiasticalYear();
+      return (await currentYear)?.ecclesiastical_year_id ?? null;
+    };
+
+    // Folder and monthly report usually need the enrollment of the same year.
+    const enrollments = new Map<number, Promise<EnrollmentContext | null>>();
+    const loadEnrollment: LoadEnrollment = (yearId) => {
+      let enrollment = enrollments.get(yearId);
+      if (!enrollment) {
+        enrollment = this.findEnrollment(section!.sectionId, yearId);
+        enrollments.set(yearId, enrollment);
+      }
       return enrollment;
     };
 
-    // uninsured_members and free_insurance share one overview read.
-    let overview: Promise<SectionInsuranceOverview> | null = null;
-    const loadOverview = (): Promise<SectionInsuranceOverview> => {
-      overview ??= this.insuranceCoverage.getOverview(section!.sectionId);
-      return overview;
+    let insurance: Promise<SectionInsurancePendingSummary> | null = null;
+    const loadInsurance = (): Promise<SectionInsurancePendingSummary> => {
+      insurance ??= this.years
+        .findCurrentYear(now)
+        .then((year) =>
+          this.insuranceCoverage.getPendingSummary(
+            section!.sectionId,
+            year,
+            now,
+          ),
+        );
+      return insurance;
     };
 
     const tasks: Array<[string, () => Promise<DashboardPendingItem | null>]> = [
@@ -117,18 +141,22 @@ export class DashboardPendingService {
       ],
       [
         'evidence_folder',
-        () => this.evidenceFolderItem(section, loadEnrollment),
+        () =>
+          this.evidenceFolderItem(section, loadCurrentYearId, loadEnrollment),
       ],
-      ['monthly_report', () => this.monthlyReportItem(section, now)],
+      [
+        'monthly_report',
+        () => this.monthlyReportItem(section, now, loadEnrollment),
+      ],
       [
         'investiture_authorizations',
-        () => this.investitureItem(userId, authorization),
+        () => this.investitureItem(userId, authorization, loadCurrentYearId),
       ],
       [
         'uninsured_members',
-        () => this.uninsuredMembersItem(section, now, loadOverview),
+        () => this.uninsuredMembersItem(section, now, loadInsurance),
       ],
-      ['free_insurance', () => this.freeInsuranceItem(section, loadOverview)],
+      ['free_insurance', () => this.freeInsuranceItem(section, loadInsurance)],
     ];
 
     const settled = await Promise.allSettled(tasks.map(([, run]) => run()));
@@ -203,18 +231,16 @@ export class DashboardPendingService {
     const canVerify = section.permissions.has(CONSENT_VERIFY_PERMISSION);
     if (!canApprove && !canVerify) return null;
 
-    // Reuse the list endpoint's service so the count is exactly what
-    // GET /club-sections/:sectionId/membership-requests returns for this user
-    // (approve => every pending request; verify-only => only the ones with
-    // verify work). A direct club_role_assignments COUNT would add a predicate
-    // to the frozen club-assignment-effectivity inventory for no real gain: a
-    // section's pending queue is small.
-    const rows = await this.membershipRequests.listPending(
-      section.sectionId,
-      userId,
-      { verifyOnly: !canApprove },
-    );
-    const count = rows.length;
+    // The count is exactly what GET /club-sections/:sectionId/membership-requests
+    // returns for this user (approve => every pending request; verify-only =>
+    // only the ones with verify work, which needs the list's consent details).
+    const count = canApprove
+      ? await this.membershipRequests.countPending(section.sectionId)
+      : (
+          await this.membershipRequests.listPending(section.sectionId, userId, {
+            verifyOnly: true,
+          })
+        ).length;
     return count > 0
       ? { type: 'membership_requests', count, severity: 'warning' }
       : null;
@@ -226,10 +252,13 @@ export class DashboardPendingService {
 
   private async evidenceFolderItem(
     section: ActiveSection | null,
-    loadEnrollment: () => Promise<EnrollmentContext | null>,
+    loadCurrentYearId: () => Promise<number | null>,
+    loadEnrollment: LoadEnrollment,
   ): Promise<PendingEvidenceFolderItem | null> {
     if (!section?.permissions.has(EVIDENCE_READ_PERMISSION)) return null;
-    const enrollment = await loadEnrollment();
+    const yearId = await loadCurrentYearId();
+    if (yearId === null) return null;
+    const enrollment = await loadEnrollment(yearId);
     if (!enrollment) return null;
 
     const folder = await this.prisma.annual_folders.findUnique({
@@ -279,6 +308,7 @@ export class DashboardPendingService {
   private async monthlyReportItem(
     section: ActiveSection | null,
     now: Date,
+    loadEnrollment: LoadEnrollment,
   ): Promise<PendingMonthlyReportItem | null> {
     if (!section?.permissions.has(REPORT_SUBMIT_PERMISSION)) return null;
 
@@ -301,10 +331,7 @@ export class DashboardPendingService {
     });
     if (!periodYear) return null;
 
-    const enrollment = await this.findEnrollment(
-      section.sectionId,
-      periodYear.year_id,
-    );
+    const enrollment = await loadEnrollment(periodYear.year_id);
     // Auto-generation only covers active enrollments.
     if (!enrollment || enrollment.status !== 'active') return null;
 
@@ -379,19 +406,19 @@ export class DashboardPendingService {
   private async investitureItem(
     userId: string,
     authorization: AuthorizationSnapshot,
+    loadCurrentYearId: () => Promise<number | null>,
   ): Promise<PendingInvestitureAuthorizationsItem | null> {
-    const year = await this.catalogs.getCurrentEcclesiasticalYear();
-    if (!year) return null;
+    const yearId = await loadCurrentYearId();
+    if (yearId === null) return null;
 
-    let requests: Awaited<
-      ReturnType<InvestitureAuthorizationRequestService['listForAuthorizer']>
-    >;
+    let count: number;
     try {
-      // Same call as GET /investiture-requests?ecclesiastical_year_id=<current>.
-      requests = await this.investitureRequests.listForAuthorizer(
+      // Sum of `pending_count` over
+      // GET /investiture-requests?ecclesiastical_year_id=<current>.
+      count = await this.investitureRequests.countPendingPeople(
         authorization,
         userId,
-        year.ecclesiastical_year_id,
+        yearId,
       );
     } catch (error) {
       // Not an authorizer (not pastor / director-lf / assistant-lf with scope):
@@ -405,10 +432,6 @@ export class DashboardPendingService {
       throw error;
     }
 
-    const count = requests.reduce(
-      (sum, request) => sum + (request.pending_count ?? 0),
-      0,
-    );
     return count > 0
       ? { type: 'investiture_authorizations', count, severity: 'info' }
       : null;
@@ -421,14 +444,13 @@ export class DashboardPendingService {
   private async uninsuredMembersItem(
     section: ActiveSection | null,
     now: Date,
-    loadOverview: () => Promise<SectionInsuranceOverview>,
+    loadInsurance: () => Promise<SectionInsurancePendingSummary>,
   ): Promise<PendingUninsuredMembersItem | null> {
     if (!section?.permissions.has(ORDER_ISSUE_PERMISSION)) return null;
-    const overview = await loadOverview();
+    const { purchase_deadline: dueDate, uninsured } = await loadInsurance();
     // Only meaningful when the LF has an active cycle for this year and club type.
-    if (!overview.cycle || overview.counts.uninsured === 0) return null;
+    if (!dueDate || uninsured === 0) return null;
 
-    const dueDate = overview.cycle.purchase_deadline;
     const today = calendarDateInZone(now);
     const [dueYear, dueMonth, dueDay] = dueDate.split('-').map(Number);
     const daysLeft = Math.round(
@@ -438,7 +460,7 @@ export class DashboardPendingService {
     );
     return {
       type: 'uninsured_members',
-      count: overview.counts.uninsured,
+      count: uninsured,
       due_date: dueDate,
       days_left: daysLeft,
       // Deadline day itself is still on time (warning); urgent only after it.
@@ -448,10 +470,10 @@ export class DashboardPendingService {
 
   private async freeInsuranceItem(
     section: ActiveSection | null,
-    loadOverview: () => Promise<SectionInsuranceOverview>,
+    loadInsurance: () => Promise<SectionInsurancePendingSummary>,
   ): Promise<PendingFreeInsuranceItem | null> {
     if (!section?.permissions.has(ORDER_ISSUE_PERMISSION)) return null;
-    const { free_coverages_count: count } = await loadOverview();
+    const { free_coverages_count: count } = await loadInsurance();
     return count > 0
       ? { type: 'free_insurance', count, severity: 'info' }
       : null;
@@ -460,14 +482,6 @@ export class DashboardPendingService {
   // ----------------------------------------
   // Shared
   // ----------------------------------------
-
-  private async loadEnrollment(
-    sectionId: number,
-  ): Promise<EnrollmentContext | null> {
-    const year = await this.catalogs.getCurrentEcclesiasticalYear();
-    if (!year) return null;
-    return this.findEnrollment(sectionId, year.ecclesiastical_year_id);
-  }
 
   private async findEnrollment(
     sectionId: number,

@@ -38,32 +38,18 @@ function snapshot(permissions: string[], withClub = true) {
   };
 }
 
-function overview(
+function insuranceSummary(
   over: {
     uninsured?: number;
     free?: number;
     deadline?: string | null;
   } = {},
 ) {
-  const deadline = over.deadline === undefined ? '2026-12-01' : over.deadline;
   return {
-    year: null,
-    cycle: deadline
-      ? {
-          insurance_cycle_config_id: 1,
-          unit_cost: '150.00',
-          purchase_deadline: deadline,
-          currency: 'MXN',
-        }
-      : null,
-    counts: {
-      total: 10,
-      covered: 5,
-      in_process: 0,
-      uninsured: over.uninsured ?? 0,
-    },
+    purchase_deadline:
+      over.deadline === undefined ? '2026-12-01' : over.deadline,
+    uninsured: over.uninsured ?? 0,
     free_coverages_count: over.free ?? 0,
-    people: [],
   };
 }
 
@@ -81,9 +67,18 @@ describe('DashboardPendingService', () => {
   };
   const authContext = { resolveUserAuthorization: jest.fn() };
   const catalogs = { getCurrentEcclesiasticalYear: jest.fn() };
-  const membershipRequests = { listPending: jest.fn() };
-  const investiture = { listForAuthorizer: jest.fn() };
-  const insurance = { getOverview: jest.fn() };
+  const membershipRequests = {
+    listPending: jest.fn(),
+    countPending: jest.fn(),
+  };
+  const investiture = { countPendingPeople: jest.fn() };
+  const insurance = { getPendingSummary: jest.fn() };
+  const years = { findCurrentYear: jest.fn() };
+  const CURRENT_YEAR = {
+    year_id: 9,
+    start_date: new Date('2026-01-01'),
+    end_date: new Date('2026-12-31'),
+  };
 
   let service: DashboardPendingService;
 
@@ -112,10 +107,12 @@ describe('DashboardPendingService', () => {
     });
     prisma.system_config.findUnique.mockResolvedValue(null);
     membershipRequests.listPending.mockResolvedValue([]);
-    investiture.listForAuthorizer.mockRejectedValue(
+    membershipRequests.countPending.mockResolvedValue(0);
+    years.findCurrentYear.mockResolvedValue(CURRENT_YEAR);
+    investiture.countPendingPeople.mockRejectedValue(
       new AppForbiddenException(ErrorCode.INVESTITURE_REQUEST_FORBIDDEN),
     );
-    insurance.getOverview.mockResolvedValue(overview());
+    insurance.getPendingSummary.mockResolvedValue(insuranceSummary());
     service = new DashboardPendingService(
       prisma as never,
       authContext as never,
@@ -123,6 +120,7 @@ describe('DashboardPendingService', () => {
       membershipRequests as never,
       investiture as never,
       insurance as never,
+      years as never,
       clock,
     );
   });
@@ -164,10 +162,7 @@ describe('DashboardPendingService', () => {
 
   it('no active club assignment: only the non-section-scoped investiture item can appear', async () => {
     authContext.resolveUserAuthorization.mockResolvedValue(snapshot([], false));
-    investiture.listForAuthorizer.mockResolvedValue([
-      { pending_count: 2 },
-      { pending_count: 5 },
-    ]);
+    investiture.countPendingPeople.mockResolvedValue(7);
     const result = await service.getPending('u1');
     expect(result.section_id).toBeNull();
     expect(result.items).toEqual([
@@ -178,11 +173,10 @@ describe('DashboardPendingService', () => {
 
   describe('membership_requests', () => {
     it('club_members:approve counts every row the list endpoint returns', async () => {
-      membershipRequests.listPending.mockResolvedValue([{}, {}, {}]);
+      membershipRequests.countPending.mockResolvedValue(3);
       const result = await service.getPending('u1');
-      expect(membershipRequests.listPending).toHaveBeenCalledWith(123, 'u1', {
-        verifyOnly: false,
-      });
+      expect(membershipRequests.countPending).toHaveBeenCalledWith(123);
+      expect(membershipRequests.listPending).not.toHaveBeenCalled();
       expect(result.items).toContainEqual({
         type: 'membership_requests',
         count: 3,
@@ -216,9 +210,10 @@ describe('DashboardPendingService', () => {
       snap.authorization.effective.permissions = ['club_members:approve'];
       snap.authorization.grants.direct_permissions = ['club_members:approve'];
       authContext.resolveUserAuthorization.mockResolvedValue(snap);
-      membershipRequests.listPending.mockResolvedValue([{}]);
+      membershipRequests.countPending.mockResolvedValue(1);
       const result = await service.getPending('u1');
       expect(result.items).toEqual([]);
+      expect(membershipRequests.countPending).not.toHaveBeenCalled();
       expect(membershipRequests.listPending).not.toHaveBeenCalled();
     });
   });
@@ -485,15 +480,11 @@ describe('DashboardPendingService', () => {
   });
 
   describe('investiture_authorizations', () => {
-    it('sums pending_count, is info, and is not section-scoped', async () => {
+    it('counts the people awaiting a decision, is info, and is not section-scoped', async () => {
       authContext.resolveUserAuthorization.mockResolvedValue(snapshot([]));
-      investiture.listForAuthorizer.mockResolvedValue([
-        { pending_count: 3 },
-        { pending_count: 4 },
-        {},
-      ]);
+      investiture.countPendingPeople.mockResolvedValue(7);
       const result = await service.getPending('u1');
-      expect(investiture.listForAuthorizer).toHaveBeenCalledWith(
+      expect(investiture.countPendingPeople).toHaveBeenCalledWith(
         expect.anything(),
         'u1',
         9,
@@ -511,17 +502,29 @@ describe('DashboardPendingService', () => {
     });
 
     it('zero pending is omitted', async () => {
-      investiture.listForAuthorizer.mockResolvedValue([{ pending_count: 0 }]);
+      investiture.countPendingPeople.mockResolvedValue(0);
       expect((await service.getPending('u1')).items).toEqual([]);
     });
   });
 
+  it('reads the year and the enrollment once when folder and report share them', async () => {
+    folder('open', [['PENDING', 1]]);
+    prisma.monthly_reports.findUnique.mockResolvedValue(null);
+    const result = await service.getPending('u1');
+    expect(result.items.map((i) => i.type)).toEqual([
+      'monthly_report',
+      'evidence_folder',
+    ]);
+    expect(catalogs.getCurrentEcclesiasticalYear).toHaveBeenCalledTimes(1);
+    expect(prisma.club_enrollments.findUnique).toHaveBeenCalledTimes(1);
+  });
+
   it('orders urgent, then warning, then info, ties in contract order; totals add up', async () => {
     clock.set(new Date('2026-11-20T18:00:00Z'));
-    membershipRequests.listPending.mockResolvedValue([{}, {}, {}]);
+    membershipRequests.countPending.mockResolvedValue(3);
     folder('open', [['PENDING', 2]]);
     prisma.monthly_reports.findUnique.mockResolvedValue({ status: 'rejected' });
-    investiture.listForAuthorizer.mockResolvedValue([{ pending_count: 7 }]);
+    investiture.countPendingPeople.mockResolvedValue(7);
     const result = await service.getPending('u1');
     expect(result.items.map((i) => i.type)).toEqual([
       'monthly_report',
@@ -538,9 +541,9 @@ describe('DashboardPendingService', () => {
     const errorSpy = jest
       .spyOn(service['logger'], 'error')
       .mockImplementation(() => undefined);
-    membershipRequests.listPending.mockRejectedValue(new Error('boom'));
+    membershipRequests.countPending.mockRejectedValue(new Error('boom'));
     folder('open', [['REJECTED', 1]]);
-    investiture.listForAuthorizer.mockResolvedValue([{ pending_count: 2 }]);
+    investiture.countPendingPeople.mockResolvedValue(2);
     const result = await service.getPending('u1');
     expect(result.items.map((i) => i.type)).toEqual([
       'evidence_folder',
@@ -554,7 +557,7 @@ describe('DashboardPendingService', () => {
   it('a shared enrollment failure omits both folder and report but keeps the rest', async () => {
     jest.spyOn(service['logger'], 'error').mockImplementation(() => undefined);
     prisma.club_enrollments.findUnique.mockRejectedValue(new Error('db'));
-    membershipRequests.listPending.mockResolvedValue([{}]);
+    membershipRequests.countPending.mockResolvedValue(1);
     const result = await service.getPending('u1');
     expect(result.items.map((i) => i.type)).toEqual(['membership_requests']);
   });
@@ -564,12 +567,16 @@ describe('DashboardPendingService', () => {
 
     it('uninsured_members: warning before the deadline, with due_date and days_left', async () => {
       authContext.resolveUserAuthorization.mockResolvedValue(snapshot(ISSUER));
-      insurance.getOverview.mockResolvedValue(
-        overview({ uninsured: 4, deadline: '2026-11-14' }),
+      insurance.getPendingSummary.mockResolvedValue(
+        insuranceSummary({ uninsured: 4, deadline: '2026-11-14' }),
       );
       // today is 2026-11-04 (Mexico City)
       const result = await service.getPending('u1');
-      expect(insurance.getOverview).toHaveBeenCalledWith(123);
+      expect(insurance.getPendingSummary).toHaveBeenCalledWith(
+        123,
+        CURRENT_YEAR,
+        clock.now(),
+      );
       expect(result.items).toEqual([
         {
           type: 'uninsured_members',
@@ -583,8 +590,8 @@ describe('DashboardPendingService', () => {
 
     it('uninsured_members: still warning ON the deadline day (inclusive)', async () => {
       authContext.resolveUserAuthorization.mockResolvedValue(snapshot(ISSUER));
-      insurance.getOverview.mockResolvedValue(
-        overview({ uninsured: 1, deadline: '2026-11-04' }),
+      insurance.getPendingSummary.mockResolvedValue(
+        insuranceSummary({ uninsured: 1, deadline: '2026-11-04' }),
       );
       const [item] = (await service.getPending('u1')).items as any[];
       expect(item).toMatchObject({ days_left: 0, severity: 'warning' });
@@ -592,8 +599,8 @@ describe('DashboardPendingService', () => {
 
     it('uninsured_members: urgent after the deadline', async () => {
       authContext.resolveUserAuthorization.mockResolvedValue(snapshot(ISSUER));
-      insurance.getOverview.mockResolvedValue(
-        overview({ uninsured: 2, deadline: '2026-11-03' }),
+      insurance.getPendingSummary.mockResolvedValue(
+        insuranceSummary({ uninsured: 2, deadline: '2026-11-03' }),
       );
       const [item] = (await service.getPending('u1')).items as any[];
       expect(item).toMatchObject({ days_left: -1, severity: 'urgent' });
@@ -601,44 +608,48 @@ describe('DashboardPendingService', () => {
 
     it('uninsured_members: omitted without an active cycle or without uninsured people', async () => {
       authContext.resolveUserAuthorization.mockResolvedValue(snapshot(ISSUER));
-      insurance.getOverview.mockResolvedValue(
-        overview({ uninsured: 3, deadline: null }),
+      insurance.getPendingSummary.mockResolvedValue(
+        insuranceSummary({ uninsured: 3, deadline: null }),
       );
       expect((await service.getPending('u1')).items).toEqual([]);
-      insurance.getOverview.mockResolvedValue(overview({ uninsured: 0 }));
+      insurance.getPendingSummary.mockResolvedValue(
+        insuranceSummary({ uninsured: 0 }),
+      );
       expect((await service.getPending('u1')).items).toEqual([]);
     });
 
     it('free_insurance: info with the free coverages count', async () => {
       authContext.resolveUserAuthorization.mockResolvedValue(snapshot(ISSUER));
-      insurance.getOverview.mockResolvedValue(overview({ free: 2 }));
+      insurance.getPendingSummary.mockResolvedValue(
+        insuranceSummary({ free: 2 }),
+      );
       expect((await service.getPending('u1')).items).toEqual([
         { type: 'free_insurance', count: 2, severity: 'info' },
       ]);
     });
 
-    it('both items are omitted (and the overview never read) without field-payment-orders:create', async () => {
+    it('both items are omitted (and insurance never read) without field-payment-orders:create', async () => {
       authContext.resolveUserAuthorization.mockResolvedValue(
         snapshot(ALL_PERMS),
       );
-      insurance.getOverview.mockResolvedValue(
-        overview({ uninsured: 5, free: 3 }),
+      insurance.getPendingSummary.mockResolvedValue(
+        insuranceSummary({ uninsured: 5, free: 3 }),
       );
       expect((await service.getPending('u1')).items).toEqual([]);
-      expect(insurance.getOverview).not.toHaveBeenCalled();
+      expect(insurance.getPendingSummary).not.toHaveBeenCalled();
     });
 
-    it('reads the overview once for both items', async () => {
+    it('reads the insurance summary once for both items', async () => {
       authContext.resolveUserAuthorization.mockResolvedValue(snapshot(ISSUER));
-      insurance.getOverview.mockResolvedValue(
-        overview({ uninsured: 1, free: 1 }),
+      insurance.getPendingSummary.mockResolvedValue(
+        insuranceSummary({ uninsured: 1, free: 1 }),
       );
       const result = await service.getPending('u1');
       expect(result.items.map((i) => i.type)).toEqual([
         'uninsured_members',
         'free_insurance',
       ]);
-      expect(insurance.getOverview).toHaveBeenCalledTimes(1);
+      expect(insurance.getPendingSummary).toHaveBeenCalledTimes(1);
     });
   });
 });

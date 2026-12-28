@@ -271,6 +271,15 @@ describe('FinancesController (reports routes)', () => {
     });
   });
 
+  it.each(['short', 'medium', 'long'])(
+    'limits the export to 12 a minute per user (%s tier)',
+    (tier) => {
+      const handler = FinancesController.prototype.exportMovements;
+      expect(Reflect.getMetadata(`THROTTLER:LIMIT${tier}`, handler)).toBe(12);
+      expect(Reflect.getMetadata(`THROTTLER:TTL${tier}`, handler)).toBe(60_000);
+    },
+  );
+
   describe('GET /finances/:financeId/post-closing-changes', () => {
     const handler = FinancesController.prototype.getPostClosingChanges;
 

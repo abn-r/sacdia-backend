@@ -9,6 +9,7 @@ import {
 } from '../common/services/file-storage.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { AchievementsService } from '../achievements/achievements.service';
+import { EcclesiasticalYearService } from '../common/services/ecclesiastical-year.service';
 
 describe('ActivitiesService', () => {
   let service: ActivitiesService;
@@ -38,6 +39,7 @@ describe('ActivitiesService', () => {
       findMany: jest.fn(),
     },
     enrollments: {
+      findFirst: jest.fn(),
       findMany: jest.fn(),
     },
     ecclesiastical_years: {
@@ -82,7 +84,10 @@ describe('ActivitiesService', () => {
     emitEvent: jest.fn().mockResolvedValue(undefined),
   };
 
+  const mockYears = { findCurrentYear: jest.fn() };
+
   beforeEach(async () => {
+    mockYears.findCurrentYear.mockResolvedValue({ year_id: 9 });
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         ActivitiesService,
@@ -90,6 +95,7 @@ describe('ActivitiesService', () => {
         { provide: FILE_STORAGE_SERVICE, useValue: mockFileStorageService },
         { provide: NotificationsService, useValue: mockNotificationsService },
         { provide: AchievementsService, useValue: mockAchievementsService },
+        { provide: EcclesiasticalYearService, useValue: mockYears },
       ],
     }).compile();
 
@@ -236,6 +242,45 @@ describe('ActivitiesService', () => {
         },
       ]);
       expect(JSON.stringify(where)).not.toContain('array_contains');
+      // Only the section's own activities are searched, not every club's.
+      const [sql, ...values] = mockPrismaService.$queryRaw.mock.calls[0];
+      expect(sql.join('?')).toContain('i.club_section_id = ?');
+      expect(values).toEqual([1, '[13]']);
+    });
+
+    it('resolves the viewer in one round once the year is known', async () => {
+      mockPrismaService.club_role_assignments.findFirst.mockResolvedValue(null);
+      mockPrismaService.enrollments.findFirst.mockResolvedValue({
+        class_id: 13,
+      });
+
+      await expect(
+        (service as any).resolveActivityViewer('user-1', 4),
+      ).resolves.toEqual({ isBoard: false, classId: 13 });
+
+      expect(mockPrismaService.club_sections.findUnique).not.toHaveBeenCalled();
+      expect(mockPrismaService.enrollments.findFirst).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            user_id: 'user-1',
+            ecclesiastical_year_id: 9,
+            classes: {
+              club_types: {
+                club_sections: { some: { club_section_id: 4 } },
+              },
+            },
+          }),
+        }),
+      );
+    });
+
+    it('a viewer without a current year is neither board nor in a class', async () => {
+      mockYears.findCurrentYear.mockResolvedValue(null);
+
+      await expect(
+        (service as any).resolveActivityViewer('user-1', 4),
+      ).resolves.toEqual({ isBoard: false, classId: null });
+      expect(mockPrismaService.enrollments.findFirst).not.toHaveBeenCalled();
     });
 
     it('should filter by active flag when provided (member path)', async () => {
@@ -896,9 +941,6 @@ describe('ActivitiesService', () => {
         attendees: [],
         instances: [],
       });
-      mockPrismaService.ecclesiastical_years.findFirst.mockResolvedValue({
-        year_id: 9,
-      });
       mockPrismaService.club_role_assignments.findMany.mockResolvedValue([]);
 
       await expect(
@@ -926,9 +968,6 @@ describe('ActivitiesService', () => {
       mockPrismaService.activities.findUnique.mockResolvedValue(
         virtualActivity,
       );
-      mockPrismaService.ecclesiastical_years.findFirst.mockResolvedValue({
-        year_id: 9,
-      });
       mockPrismaService.club_role_assignments.findFirst.mockResolvedValue({
         assignment_id: 'assignment-1',
       });
@@ -951,9 +990,6 @@ describe('ActivitiesService', () => {
       mockPrismaService.activities.findUnique.mockResolvedValue(
         virtualActivity,
       );
-      mockPrismaService.ecclesiastical_years.findFirst.mockResolvedValue({
-        year_id: 9,
-      });
       mockPrismaService.club_role_assignments.findFirst.mockResolvedValue(null);
 
       await expect(
@@ -976,9 +1012,6 @@ describe('ActivitiesService', () => {
       mockPrismaService.activities.findUnique.mockResolvedValue(
         virtualActivity,
       );
-      mockPrismaService.ecclesiastical_years.findFirst.mockResolvedValue({
-        year_id: 9,
-      });
       mockPrismaService.club_role_assignments.findMany.mockResolvedValue([
         {
           user_id: 'user-skip',
@@ -1035,9 +1068,6 @@ describe('ActivitiesService', () => {
         platform: 0,
         rsvp: null,
         attendees: ['user-going'],
-      });
-      mockPrismaService.ecclesiastical_years.findFirst.mockResolvedValue({
-        year_id: 9,
       });
       mockPrismaService.club_role_assignments.findMany.mockResolvedValue([
         {
@@ -2138,9 +2168,6 @@ describe('ActivitiesService', () => {
         attendees: ['u-both'],
         rsvp: null,
         activity_instances: [{ club_section_id: 7 }, { club_section_id: 8 }],
-      });
-      mockPrismaService.ecclesiastical_years.findFirst.mockResolvedValue({
-        year_id: 9,
       });
       const person = (id: string, name: string) => ({
         user_id: id,

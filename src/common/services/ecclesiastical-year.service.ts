@@ -145,6 +145,39 @@ export class EcclesiasticalYearService {
   }
 
   /**
+   * `getCurrentYear` for readers that treat "no year" as an ordinary answer:
+   * null when no row covers the date and, when several do, the one that starts
+   * last. Shares the in-process memo.
+   */
+  async findCurrentYear(at?: Date): Promise<EcclesiasticalYear | null> {
+    const instant = at ?? this.clock.now();
+    try {
+      return await this.getCurrentYear(instant);
+    } catch (error) {
+      if (error instanceof AppNotFoundException) return null;
+      if (!(error instanceof AppConflictException)) throw error;
+    }
+
+    const today = new Date(
+      this.zonedBusinessTime.businessDate(
+        instant,
+        ECCLESIASTICAL_YEAR_TIMEZONE,
+      ),
+    );
+    return this.prisma.ecclesiastical_years.findFirst({
+      where: { start_date: { lte: today }, end_date: { gte: today } },
+      orderBy: { start_date: 'desc' },
+      select: {
+        year_id: true,
+        start_date: true,
+        end_date: true,
+        active: true,
+        modified_at: true,
+      },
+    });
+  }
+
+  /**
    * The year that follows `current`: the one with the earliest `start_date`
    * strictly after `current.end_date`.
    *

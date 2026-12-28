@@ -14,6 +14,7 @@ import {
   UploadedFile,
   UseInterceptors,
 } from '@nestjs/common';
+import { Throttle } from '@nestjs/throttler';
 import type { Response } from 'express';
 import {
   ApiTags,
@@ -56,6 +57,10 @@ import {
   FileValidationPipe,
 } from '../common/pipes/file-validation.pipe';
 import { ClubRole } from '../common/authorization/roles';
+import { namedThrottle } from '../config/throttler.helpers';
+
+/** Per user. Enough for a year month by month without filling the queue. */
+const FINANCE_EXPORT_THROTTLE = namedThrottle({ ttl: 60_000, limit: 12 });
 
 @ApiTags('finances')
 @Controller()
@@ -380,6 +385,7 @@ export class FinancesController {
   }
 
   @Get('clubs/:clubId/finances/export')
+  @Throttle(FINANCE_EXPORT_THROTTLE)
   @RequirePermissions('finances:read')
   @AuthorizationResource({ type: 'club', clubIdParam: 'clubId' })
   @ApiOperation({
@@ -400,6 +406,10 @@ export class FinancesController {
   @ApiResponse({ status: 200, description: 'Archivo .xlsx o .pdf' })
   @ApiResponse({ status: 403, description: 'Sección fuera de tu alcance' })
   @ApiResponse({ status: 404, description: 'Club o sección no encontrados' })
+  @ApiResponse({
+    status: 429,
+    description: 'Más de 12 exportaciones por minuto',
+  })
   async exportMovements(
     @Param('clubId', ParseIntPipe) clubId: number,
     @Query() query: FinanceExportQueryDto,

@@ -313,6 +313,28 @@ describe('FinanceReportsService', () => {
       ]);
     });
 
+    it('loads the rows of one export at a time, whoever asks', async () => {
+      let loading = 0;
+      let mostLoading = 0;
+      mockPrisma.finances.findMany.mockImplementation(async () => {
+        loading += 1;
+        mostLoading = Math.max(mostLoading, loading);
+        await new Promise((resolve) => setImmediate(resolve));
+        loading -= 1;
+        return [movement()];
+      });
+
+      const files = await Promise.all([
+        service.buildExport(1, { year: 2026, month: 3 }),
+        service.buildExport(2, { year: 2026 }),
+        service.buildExport(1, { year: 2026, month: 3 }),
+      ]);
+
+      expect(mostLoading).toBe(1);
+      expect(files).toHaveLength(3);
+      expect(files.every((file) => file.buffer.length > 0)).toBe(true);
+    });
+
     it('builds a workbook with the movements sheet and a summary sheet', async () => {
       const file = await service.buildExport(1, { year: 2026, month: 3 });
 

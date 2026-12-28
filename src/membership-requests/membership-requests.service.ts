@@ -128,6 +128,22 @@ export type PendingMembershipRequestNotificationInput = {
   assignmentId: string;
 };
 
+type SectionPerson = { user_id: string; club_section_id?: number | null };
+
+/** `rows` keeping the first per (person, section), minus those in `taken`. */
+function withoutRepeated<T extends SectionPerson>(
+  rows: T[],
+  taken: ReadonlyArray<SectionPerson>,
+): T[] {
+  const key = (row: SectionPerson) => `${row.user_id}:${row.club_section_id}`;
+  const seen = new Set(taken.map(key));
+  return rows.filter((row) => {
+    if (seen.has(key(row))) return false;
+    seen.add(key(row));
+    return true;
+  });
+}
+
 @Injectable()
 export class MembershipRequestsService {
   private readonly logger = new Logger(MembershipRequestsService.name);
@@ -191,6 +207,23 @@ export class MembershipRequestsService {
   }
 
   /**
+   * How many rows `listPending` returns for the section without `verifyOnly`:
+   * the same two reads and the same one-row-per-person rule, without loading
+   * the consent, age and expiry details of each request.
+   */
+  async countPending(clubSectionId: number): Promise<number> {
+    const where = { club_section_id: clubSectionId };
+    const [requests, consentRows] = await Promise.all([
+      this.prisma.club_role_assignments.findMany({
+        where: { ...where, ...PENDING_REQUESTS_WHERE },
+        select: { user_id: true, club_section_id: true },
+      }),
+      this.readActiveConsentRows(where),
+    ]);
+    return requests.length + withoutRepeated(consentRows, requests).length;
+  }
+
+  /**
    * One row per (person, section) of consent-only work inside `where`, skipping
    * people who already have a pending request in that section (`pending`).
    */
@@ -201,7 +234,11 @@ export class MembershipRequestsService {
       club_section_id?: number | null;
     }>,
   ) {
-    const rows = await this.prisma.club_role_assignments.findMany({
+    return withoutRepeated(await this.readActiveConsentRows(where), pending);
+  }
+
+  private readActiveConsentRows(where: Prisma.club_role_assignmentsWhereInput) {
+    return this.prisma.club_role_assignments.findMany({
       where: { AND: [where, activeConsentWhere()] },
       select: {
         assignment_id: true,
@@ -210,14 +247,6 @@ export class MembershipRequestsService {
         created_at: true,
       },
       orderBy: { created_at: 'asc' },
-    });
-    const key = (row: { user_id: string; club_section_id?: number | null }) =>
-      `${row.user_id}:${row.club_section_id}`;
-    const seen = new Set(pending.map(key));
-    return rows.filter((row) => {
-      if (seen.has(key(row))) return false;
-      seen.add(key(row));
-      return true;
     });
   }
 
