@@ -1,5 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
+import { findSystemConfigValue } from '../common/reference-data/reference-data';
 
 export const FIELD_PAYMENT_ORDERS_FLAG_KEY = 'field_payment_orders_v1';
 export const FIELD_PAYMENT_ORDERS_EXPIRY_DAYS_KEY =
@@ -23,14 +24,15 @@ export class FieldPaymentOrdersFlagService {
   constructor(private readonly prisma: PrismaService) {}
 
   async isEnabledForLocalField(localFieldId: number): Promise<boolean> {
-    const row = await this.prisma.system_config.findUnique({
-      where: { config_key: FIELD_PAYMENT_ORDERS_FLAG_KEY },
-    });
-    if (!row?.config_value) {
+    const value = await findSystemConfigValue(
+      this.prisma,
+      FIELD_PAYMENT_ORDERS_FLAG_KEY,
+    );
+    if (!value) {
       return false;
     }
     try {
-      const parsed = JSON.parse(row.config_value);
+      const parsed = JSON.parse(value);
       return Array.isArray(parsed) && parsed.includes(localFieldId);
     } catch {
       this.logger.warn(
@@ -41,13 +43,14 @@ export class FieldPaymentOrdersFlagService {
   }
 
   async getExpiryDays(): Promise<number> {
-    const row = await this.prisma.system_config.findUnique({
-      where: { config_key: FIELD_PAYMENT_ORDERS_EXPIRY_DAYS_KEY },
-    });
-    if (!row?.config_value) {
+    const value = await findSystemConfigValue(
+      this.prisma,
+      FIELD_PAYMENT_ORDERS_EXPIRY_DAYS_KEY,
+    );
+    if (!value) {
       return DEFAULT_EXPIRY_DAYS;
     }
-    const parsed = Number.parseInt(row.config_value, 10);
+    const parsed = Number.parseInt(value, 10);
     if (!Number.isFinite(parsed) || parsed <= 0) {
       return DEFAULT_EXPIRY_DAYS;
     }

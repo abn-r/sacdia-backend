@@ -14,7 +14,7 @@ describe('ClassCounselorAssignmentsService', () => {
       findFirst: jest.fn(),
     },
     club_sections: {
-      findFirst: jest.fn(),
+      findUnique: jest.fn(),
     },
     classes: {
       findFirst: jest.fn(),
@@ -50,10 +50,11 @@ describe('ClassCounselorAssignmentsService', () => {
     mockPrisma.ecclesiastical_years.findFirst.mockResolvedValue({
       year_id: 2026,
     });
-    mockPrisma.club_sections.findFirst.mockResolvedValue({
+    mockPrisma.club_sections.findUnique.mockResolvedValue({
       club_section_id: 20,
       main_club_id: 1,
       club_type_id: 2,
+      active: true,
     });
     mockPrisma.classes.findFirst.mockResolvedValue({
       class_id: 7,

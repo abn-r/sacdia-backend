@@ -8,6 +8,11 @@ import { ErrorCode } from '../common/errors/error-codes';
 import { calendarDateInZone } from '../dashboard/dashboard-pending.period';
 import { PrismaService } from '../prisma/prisma.service';
 import { dueOrdersWhere, isOrderDue } from './state-machine';
+import {
+  findSectionReference,
+  findYearCovering,
+} from '../common/reference-data/reference-data';
+import { rememberReference } from '../common/reference-data/reference-memory';
 
 /** Prisma client or interactive transaction client. */
 export type CoverageDb = Prisma.TransactionClient;
@@ -223,12 +228,7 @@ export class InsuranceCoverageService {
     db: CoverageDb,
     now: Date = new Date(),
   ): Promise<EcclesiasticalYearInfo | null> {
-    const today = this.today(now);
-    return db.ecclesiastical_years.findFirst({
-      where: { start_date: { lte: today }, end_date: { gte: today } },
-      orderBy: { start_date: 'desc' },
-      select: { year_id: true, start_date: true, end_date: true },
-    });
+    return findYearCovering(db, this.today(now));
   }
 
   // ── Eligibility ───────────────────────────────────────────────────────────
@@ -475,10 +475,16 @@ export class InsuranceCoverageService {
     }
     // field_payment_orders has no Prisma relation to the cycle: resolve the
     // year's cycle ids first.
-    const cycles = await db.insurance_cycle_configs.findMany({
-      where: { ecclesiastical_year_id: yearId },
-      select: { insurance_cycle_config_id: true },
-    });
+    const cycles = await rememberReference(
+      db,
+      'settings',
+      `insurance-cycle-ids:${yearId}`,
+      () =>
+        db.insurance_cycle_configs.findMany({
+          where: { ecclesiastical_year_id: yearId },
+          select: { insurance_cycle_config_id: true },
+        }),
+    );
     if (cycles.length === 0) {
       return [];
     }
@@ -994,14 +1000,7 @@ export class InsuranceCoverageService {
       };
     }
 
-    const section = await db.club_sections.findUnique({
-      where: { club_section_id: sectionId },
-      select: {
-        club_type_id: true,
-        main_club_id: true,
-        clubs: { select: { local_field_id: true } },
-      },
-    });
+    const section = await findSectionReference(db, sectionId);
 
     const classified = await this.classifySections(db, [sectionId], year, {
       now,
@@ -1219,10 +1218,7 @@ export class InsuranceCoverageService {
     if (!year) {
       return [];
     }
-    const section = await db.club_sections.findUnique({
-      where: { club_section_id: sectionId },
-      select: { main_club_id: true },
-    });
+    const section = await findSectionReference(db, sectionId);
     if (!section?.main_club_id) {
       return [];
     }

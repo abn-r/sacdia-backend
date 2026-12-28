@@ -15,6 +15,10 @@ import {
 } from './dto';
 import { ClubRole } from '../common/authorization/roles';
 import { businessToday } from '../common/clock/business-today';
+import {
+  findSectionReference,
+  findYearCovering,
+} from '../common/reference-data/reference-data';
 
 type CreateAssignmentParams = {
   clubId: number;
@@ -382,26 +386,19 @@ export class ClassCounselorAssignmentsService {
   }
 
   private async assertSectionBelongsToClub(clubId: number, sectionId: number) {
-    const section = await this.prisma.club_sections.findFirst({
-      where: {
-        club_section_id: sectionId,
-        main_club_id: clubId,
-        active: true,
-      },
-      select: {
-        club_section_id: true,
-        club_type_id: true,
-        main_club_id: true,
-      },
-    });
+    const section = await findSectionReference(this.prisma, sectionId);
 
-    if (!section) {
+    if (!section?.active || section.main_club_id !== clubId) {
       throw new AppNotFoundException(
         ErrorCode.CLASS_COUNSELOR_SECTION_NOT_FOUND,
       );
     }
 
-    return section;
+    return {
+      club_section_id: section.club_section_id,
+      club_type_id: section.club_type_id,
+      main_club_id: section.main_club_id,
+    };
   }
 
   private resolveResponsibilityType(
@@ -419,15 +416,7 @@ export class ClassCounselorAssignmentsService {
   }
 
   private async getActiveEcclesiasticalYearId(): Promise<number> {
-    const today = businessToday();
-    const year = await this.prisma.ecclesiastical_years.findFirst({
-      where: {
-        start_date: { lte: today },
-        end_date: { gte: today },
-      },
-      select: { year_id: true },
-      orderBy: { start_date: 'desc' },
-    });
+    const year = await findYearCovering(this.prisma, businessToday());
 
     if (!year) {
       throw new AppNotFoundException(ErrorCode.CLASS_ACTIVE_YEAR_NOT_FOUND);

@@ -9,6 +9,8 @@ import {
   NotificationCategory,
 } from './notification-categories.constants';
 import { NOTIFICATION_SOURCE_MAP } from './notification-source-map.constants';
+import { findSystemConfigValue } from '../common/reference-data/reference-data';
+import { forgetReferenceData } from '../common/reference-data/reference-memory';
 
 export const NOTIFICATION_CATEGORY_SETTINGS_KEY =
   'notifications.category_settings';
@@ -176,12 +178,12 @@ export class NotificationCategorySettingsService {
   constructor(private readonly prisma: PrismaService) {}
 
   async getSettingsMap(): Promise<CategorySettingsMap> {
-    const row = await this.prisma.system_config.findUnique({
-      where: { config_key: NOTIFICATION_CATEGORY_SETTINGS_KEY },
-      select: { config_value: true },
-    });
-
-    return parseStoredSettings(row?.config_value);
+    return parseStoredSettings(
+      await findSystemConfigValue(
+        this.prisma,
+        NOTIFICATION_CATEGORY_SETTINGS_KEY,
+      ),
+    );
   }
 
   async listCategorySettings(): Promise<NotificationCategorySettingView[]> {
@@ -273,6 +275,7 @@ export class NotificationCategorySettingsService {
           { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
         );
 
+        forgetReferenceData(this.prisma, 'settings');
         return buildCategorySettingViews(next);
       } catch (error: unknown) {
         if (

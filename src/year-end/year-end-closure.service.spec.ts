@@ -829,6 +829,18 @@ describe('YearEndClosureService', () => {
     ).toHaveLength(1);
   });
 
+  it('keeps the year memory when the closing transaction never commits', async () => {
+    const prisma = createFakePrisma(seed());
+    const ctx = build(prisma);
+    prisma
+      .model('director_succession_plans')
+      .findMany.mockRejectedValue(new Error('deadlock'));
+
+    await ctx.service.runDueClosings(CLOSING_RUN);
+
+    expect(ctx.years.invalidateCurrentYearCache).not.toHaveBeenCalled();
+  });
+
   it('keeps a report that will not generate as a failure and retries it by ref on later days', async () => {
     const prisma = createFakePrisma(seed());
     const ctx = build(prisma);

@@ -44,6 +44,7 @@ const asPrisma = (prisma: ReturnType<typeof fakePrisma>) =>
   prisma as unknown as CoordinatorScopePrisma;
 
 type SectionRow = {
+  active: boolean;
   club_type_id: number;
   clubs: {
     active: boolean;
@@ -56,6 +57,7 @@ const DISTRICT_ID = 7;
 const CLUB_TYPE_ID = 2;
 
 const activeSection = (overrides: Partial<SectionRow> = {}): SectionRow => ({
+  active: true,
   club_type_id: CLUB_TYPE_ID,
   clubs: {
     active: true,
@@ -78,7 +80,7 @@ function targetedPrisma({
     },
     club_sections: {
       ...prisma.club_sections,
-      findFirst: jest.fn().mockResolvedValue(section),
+      findUnique: jest.fn().mockResolvedValue(section),
     },
   };
 }
@@ -93,7 +95,7 @@ const ACTIVE_WINDOW = {
 };
 
 describe('coordinatorScopeIncludesSection (one section against the active assignments, no expansion)', () => {
-  it('reads THAT section once (active only) with what an assignment can match on', async () => {
+  it('reads THAT section once, with its active flag and what an assignment can match on', async () => {
     const prisma = targetedPrisma();
 
     await coordinatorScopeIncludesSection(
@@ -103,18 +105,20 @@ describe('coordinatorScopeIncludesSection (one section against the active assign
       NOW,
     );
 
-    expect(prisma.club_sections.findFirst).toHaveBeenCalledWith({
-      where: { club_section_id: SECTION_ID, active: true },
-      select: {
+    expect(prisma.club_sections.findUnique).toHaveBeenCalledTimes(1);
+    expect(prisma.club_sections.findUnique).toHaveBeenCalledWith({
+      where: { club_section_id: SECTION_ID },
+      select: expect.objectContaining({
+        active: true,
         club_type_id: true,
         clubs: {
-          select: {
+          select: expect.objectContaining({
             active: true,
             local_field_id: true,
             districlub_type_id: true,
-          },
+          }),
         },
-      },
+      }),
     });
   });
 
@@ -200,6 +204,23 @@ describe('coordinatorScopeIncludesSection (one section against the active assign
   it('a missing or INACTIVE section is outside the scope, without reading assignments', async () => {
     const prisma = targetedPrisma({
       section: null,
+      match: { assignment_id: 'a-1' },
+    });
+
+    expect(
+      await coordinatorScopeIncludesSection(
+        targeted(prisma),
+        USER_ID,
+        SECTION_ID,
+        NOW,
+      ),
+    ).toBe(false);
+    expect(prisma.coordinator_assignments.findFirst).not.toHaveBeenCalled();
+  });
+
+  it('an INACTIVE section that exists is outside the scope, without reading assignments', async () => {
+    const prisma = targetedPrisma({
+      section: activeSection({ active: false }),
       match: { assignment_id: 'a-1' },
     });
 

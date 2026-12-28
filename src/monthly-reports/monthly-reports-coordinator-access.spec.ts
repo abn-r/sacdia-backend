@@ -188,7 +188,8 @@ function setup(
       findFirst: jest.fn(coveringAssignment(assignments)),
     },
     club_sections: {
-      findFirst: jest.fn().mockResolvedValue({
+      findUnique: jest.fn().mockResolvedValue({
+        active: true,
         club_type_id: 2,
         clubs: {
           active: true,

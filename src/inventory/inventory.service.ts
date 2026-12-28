@@ -21,6 +21,7 @@ import {
 } from '../catalogs/catalog-cache.service';
 import { decodeMultipartFileName } from '../common/utils/multipart-file-name';
 import { setAuditClubId } from '../audit-logs/audit-request-context';
+import { findSectionReference } from '../common/reference-data/reference-data';
 
 type InventoryEvidenceRow = {
   inventory_evidence_file_id: number;
@@ -119,10 +120,7 @@ export class InventoryService {
    * @param categoryId    Filtro opcional por categoría.
    */
   async findAllByClub(clubSectionId: number, categoryId?: number) {
-    const section = await this.prisma.club_sections.findUnique({
-      where: { club_section_id: clubSectionId },
-      select: { club_section_id: true, main_club_id: true },
-    });
+    const section = await findSectionReference(this.prisma, clubSectionId);
 
     if (!section) {
       throw new AppNotFoundException(ErrorCode.INVENTORY_SECTION_NOT_FOUND);

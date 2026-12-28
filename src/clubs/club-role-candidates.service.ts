@@ -47,6 +47,7 @@ import {
 import type { RoleCandidatesQueryDto } from './dto/role-candidates-query.dto';
 import { clubTypeSectionKind } from './section-display';
 import { businessToday } from '../common/clock/business-today';
+import { findSectionReference } from '../common/reference-data/reference-data';
 
 const PHOTO_URL_TTL_SECONDS = 600;
 const GM_ADVANCED_ASSET_CODE = 'GM-02';
@@ -242,14 +243,7 @@ export class ClubRoleCandidatesService {
     clubId: number,
     sectionId: number,
   ): Promise<SectionContext> {
-    const section = await this.prisma.club_sections.findUnique({
-      where: { club_section_id: sectionId },
-      select: {
-        main_club_id: true,
-        club_type_id: true,
-        club_types: { select: { name: true } },
-      },
-    });
+    const section = await findSectionReference(this.prisma, sectionId);
     if (!section || section.main_club_id !== clubId) {
       throw new AppNotFoundException(ErrorCode.CLUB_SECTION_NOT_FOUND);
     }

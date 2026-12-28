@@ -1,6 +1,7 @@
 import type { PrismaService } from '../prisma/prisma.service';
 import type { YearMonth } from './periodic-report-period';
 import { resolveApplicableMonths } from './periodic-report-data.service';
+import { rememberReference } from '../common/reference-data/reference-memory';
 
 /**
  * Enrollment statuses that owe the monthly reports of their year. Pending or
@@ -119,13 +120,18 @@ async function loadMonthCoverage(
   }
 
   const firstDays = months.map((m) => Date.UTC(m.year, m.month - 1, 1));
-  const years = await prisma.ecclesiastical_years.findMany({
-    where: {
-      start_date: { lte: new Date(Math.max(...firstDays)) },
-      end_date: { gte: new Date(Math.min(...firstDays)) },
-    },
-    select: { year_id: true, start_date: true, end_date: true },
-  });
+  const from = new Date(Math.min(...firstDays));
+  const to = new Date(Math.max(...firstDays));
+  const years = await rememberReference(
+    prisma,
+    'years',
+    `overlapping:${from.toISOString()}:${to.toISOString()}`,
+    () =>
+      prisma.ecclesiastical_years.findMany({
+        where: { start_date: { lte: to }, end_date: { gte: from } },
+        select: { year_id: true, start_date: true, end_date: true },
+      }),
+  );
 
   const [enrollments, reports] = await Promise.all([
     years.length === 0

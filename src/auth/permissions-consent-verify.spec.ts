@@ -249,9 +249,7 @@ function setup(
         club_section_id: SECTION_ID,
         main_club_id: MAIN_CLUB_ID,
         club_type_id: 2,
-      }),
-      findFirst: jest.fn().mockResolvedValue({
-        club_type_id: 2,
+        active: true,
         clubs: {
           active: true,
           local_field_id:

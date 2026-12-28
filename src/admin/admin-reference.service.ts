@@ -46,6 +46,7 @@ import {
   UpdateRelationshipTypeDto,
 } from './dto';
 import { TranslationService } from '../common/services/translation.service';
+import { forgetReferenceData } from '../common/reference-data/reference-memory';
 import { CoordinatorScopeCache } from '../common/services/coordinator-scope-cache.service';
 import { lockInvestitureAuthorizationYear } from '../investiture-requests/investiture-request-lock';
 
@@ -1015,6 +1016,8 @@ export class AdminReferenceService {
       return created;
     });
 
+    forgetReferenceData(this.prisma, 'clubs');
+
     this.logMutation('create', 'club_types', clubType.club_type_id, actorId);
     await this.catalogCache.invalidate(CATALOG_CACHE_KEYS.CLUB_TYPES);
     await this.catalogCache.bumpEpoch(HONORS_CACHE_NAMESPACE);
@@ -1070,6 +1073,7 @@ export class AdminReferenceService {
       return updated;
     });
 
+    forgetReferenceData(this.prisma, 'clubs');
     await this.coordinatorScopeCache.invalidateAll();
 
     this.logMutation('update', 'club_types', clubTypeId, actorId);
@@ -1093,6 +1097,7 @@ export class AdminReferenceService {
       },
     });
 
+    forgetReferenceData(this.prisma, 'clubs');
     await this.coordinatorScopeCache.invalidateAll();
 
     this.logMutation('delete', 'club_types', clubTypeId, actorId);
