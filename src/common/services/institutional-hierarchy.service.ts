@@ -3,6 +3,10 @@ import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import { AppNotFoundException } from '../errors/app.exception';
 import { ErrorCode } from '../errors/error-codes';
+import {
+  type ReferenceGroup,
+  rememberReference,
+} from '../reference-data/reference-memory';
 
 export type HierarchyEntityType =
   'division' | 'union' | 'local_field' | 'district' | 'church' | 'club';
@@ -53,8 +57,12 @@ export class InstitutionalHierarchyService {
   constructor(private readonly prisma: PrismaService) {}
 
   async resolveCurrent(input: ResolveCurrentInput): Promise<HierarchyContext> {
-    const row = await this.resolveCurrentRow(input);
-    return this.normalizeRow(row, 'current');
+    const { group, key } = this.currentRowReference(input);
+    const row = await rememberReference(this.prisma, group, key, () =>
+      this.resolveCurrentRow(input),
+    );
+    // The row may be remembered: `as_of` is the time of this call.
+    return { ...this.normalizeRow(row, 'current'), as_of: new Date() };
   }
 
   async resolveAsOf(
@@ -122,6 +130,26 @@ export class InstitutionalHierarchyService {
       hierarchy_context_id: rows[0]?.hierarchy_context_id,
       source: 'snapshot',
     };
+  }
+
+  /** Same precedence as `resolveCurrentRow`. */
+  private currentRowReference(input: ResolveCurrentInput): {
+    group: ReferenceGroup;
+    key: string;
+  } {
+    if (input.clubId) {
+      return { group: 'clubs', key: `hierarchy:club:${input.clubId}` };
+    }
+    const entity = input.churchId
+      ? `church:${input.churchId}`
+      : input.districtId
+        ? `district:${input.districtId}`
+        : input.localFieldId
+          ? `local-field:${input.localFieldId}`
+          : input.unionId
+            ? `union:${input.unionId}`
+            : `division:${input.divisionId}`;
+    return { group: 'territory', key: `hierarchy:${entity}` };
   }
 
   private async resolveCurrentRow(

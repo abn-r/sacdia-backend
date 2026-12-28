@@ -41,6 +41,7 @@ import {
   isAtAnchor,
   resolveResourceAnchor,
 } from './resource-access';
+import { rememberReference } from '../common/reference-data/reference-memory';
 
 /** TTL de URLs firmadas de descarga: 1 hora */
 const SIGNED_URL_TTL_SECONDS = 3600;
@@ -1239,10 +1240,16 @@ export class ResourcesService {
       return { divisionIds: [], unionIds: [], localFieldIds: [id] };
     }
     if (level === 'union') {
-      const localFields = await this.prisma.local_fields.findMany({
-        where: { union_id: id },
-        select: { local_field_id: true },
-      });
+      const localFields = await rememberReference(
+        this.prisma,
+        'territory',
+        `union-local-field-ids:${id}`,
+        () =>
+          this.prisma.local_fields.findMany({
+            where: { union_id: id },
+            select: { local_field_id: true },
+          }),
+      );
       return {
         divisionIds: [],
         unionIds: [id],
@@ -1250,14 +1257,26 @@ export class ResourcesService {
       };
     }
     const [unions, localFields] = await Promise.all([
-      this.prisma.unions.findMany({
-        where: { division_id: id },
-        select: { union_id: true },
-      }),
-      this.prisma.local_fields.findMany({
-        where: { unions: { division_id: id } },
-        select: { local_field_id: true },
-      }),
+      rememberReference(
+        this.prisma,
+        'territory',
+        `division-union-ids:${id}`,
+        () =>
+          this.prisma.unions.findMany({
+            where: { division_id: id },
+            select: { union_id: true },
+          }),
+      ),
+      rememberReference(
+        this.prisma,
+        'territory',
+        `division-local-field-ids:${id}`,
+        () =>
+          this.prisma.local_fields.findMany({
+            where: { unions: { division_id: id } },
+            select: { local_field_id: true },
+          }),
+      ),
     ]);
     return {
       divisionIds: [id],
@@ -1366,36 +1385,50 @@ export class ResourcesService {
     const localFieldIds = idsOf('local_field');
 
     const noRows = Promise.resolve([] as Array<{ id: number; name: string }>);
+    const namesKey = (level: string, ids: number[]) =>
+      `${level}-names:${[...ids].sort((a, b) => a - b).join(',')}`;
     const [divisions, unions, localFields] = await Promise.all([
       divisionIds.length > 0
-        ? this.prisma.divisions
-            .findMany({
-              where: { division_id: { in: divisionIds } },
-              select: { division_id: true, name: true },
-            })
-            .then((rows) =>
-              rows.map((row) => ({ id: row.division_id, name: row.name })),
-            )
+        ? rememberReference(
+            this.prisma,
+            'territory',
+            namesKey('division', divisionIds),
+            () =>
+              this.prisma.divisions.findMany({
+                where: { division_id: { in: divisionIds } },
+                select: { division_id: true, name: true },
+              }),
+          ).then((rows) =>
+            rows.map((row) => ({ id: row.division_id, name: row.name })),
+          )
         : noRows,
       unionIds.length > 0
-        ? this.prisma.unions
-            .findMany({
-              where: { union_id: { in: unionIds } },
-              select: { union_id: true, name: true },
-            })
-            .then((rows) =>
-              rows.map((row) => ({ id: row.union_id, name: row.name })),
-            )
+        ? rememberReference(
+            this.prisma,
+            'territory',
+            namesKey('union', unionIds),
+            () =>
+              this.prisma.unions.findMany({
+                where: { union_id: { in: unionIds } },
+                select: { union_id: true, name: true },
+              }),
+          ).then((rows) =>
+            rows.map((row) => ({ id: row.union_id, name: row.name })),
+          )
         : noRows,
       localFieldIds.length > 0
-        ? this.prisma.local_fields
-            .findMany({
-              where: { local_field_id: { in: localFieldIds } },
-              select: { local_field_id: true, name: true },
-            })
-            .then((rows) =>
-              rows.map((row) => ({ id: row.local_field_id, name: row.name })),
-            )
+        ? rememberReference(
+            this.prisma,
+            'territory',
+            namesKey('local-field', localFieldIds),
+            () =>
+              this.prisma.local_fields.findMany({
+                where: { local_field_id: { in: localFieldIds } },
+                select: { local_field_id: true, name: true },
+              }),
+          ).then((rows) =>
+            rows.map((row) => ({ id: row.local_field_id, name: row.name })),
+          )
         : noRows,
     ]);
 

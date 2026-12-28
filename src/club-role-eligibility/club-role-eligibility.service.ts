@@ -7,6 +7,7 @@ import {
 import { ErrorCode } from '../common/errors/error-codes';
 import { clubTypeSectionKind, SectionKind } from '../clubs/section-display';
 import { PrismaService } from '../prisma/prisma.service';
+import { findSectionReference } from '../common/reference-data/reference-data';
 
 const GUIDE_MAJOR_ASSET_CODE = 'GM-01';
 const MEMBER_ROLE_NAME = 'member';
@@ -294,10 +295,7 @@ export class ClubRoleEligibilityService {
     clubSectionId: number,
     db: EligibilityClient,
   ): Promise<SectionKind> {
-    const section = await db.club_sections.findUnique({
-      where: { club_section_id: clubSectionId },
-      select: { club_types: { select: { name: true } } },
-    });
+    const section = await findSectionReference(db, clubSectionId);
     if (!section) {
       throw new AppNotFoundException(ErrorCode.CLUB_SECTION_NOT_FOUND);
     }

@@ -3,6 +3,7 @@ import type { PrismaService } from '../../prisma/prisma.service';
 import type { AuthorizationSnapshot } from '../../common/services/authorization-context.service';
 import { AppForbiddenException } from '../../common/errors/app.exception';
 import { ErrorCode } from '../../common/errors/error-codes';
+import { rememberReference } from '../../common/reference-data/reference-memory';
 import {
   assertLocalFieldInActorScope,
   resolveActorTerritoryScope,
@@ -77,10 +78,17 @@ export async function resolveActorLocalField(
 
   const club = authorization.effective.scope.club;
   if (club?.club.club_id) {
-    const found = await prisma.clubs.findUnique({
-      where: { club_id: club.club.club_id },
-      select: { local_field_id: true },
-    });
+    const clubId = club.club.club_id;
+    const found = await rememberReference(
+      prisma,
+      'clubs',
+      `club-local-field:${clubId}`,
+      () =>
+        prisma.clubs.findUnique({
+          where: { club_id: clubId },
+          select: { local_field_id: true },
+        }),
+    );
     if (!found) {
       throw new ForbiddenException({
         code: 'club_not_found',

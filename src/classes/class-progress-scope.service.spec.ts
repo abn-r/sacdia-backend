@@ -11,7 +11,7 @@ describe('ClassProgressScopeService', () => {
 
   const mockPrisma = {
     club_sections: {
-      findFirst: jest.fn(),
+      findUnique: jest.fn(),
     },
     classes: {
       findMany: jest.fn(),
@@ -52,10 +52,11 @@ describe('ClassProgressScopeService', () => {
   beforeEach(async () => {
     jest.clearAllMocks();
 
-    mockPrisma.club_sections.findFirst.mockResolvedValue({
+    mockPrisma.club_sections.findUnique.mockResolvedValue({
       club_section_id: 10,
       club_type_id: 2,
       main_club_id: 99,
+      active: true,
     });
     mockPrisma.ecclesiastical_years.findFirst.mockResolvedValue({
       year_id: 2026,

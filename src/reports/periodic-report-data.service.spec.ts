@@ -678,6 +678,7 @@ describe('PeriodicReportDataService', () => {
       await expect(service.getFreezeGraceDays()).resolves.toBe(20);
       expect(prisma.system_config.findUnique).toHaveBeenCalledWith({
         where: { config_key: 'reports.periodic_freeze_grace_days' },
+        select: { config_value: true },
       });
     });
   });

@@ -26,6 +26,7 @@ import { MemberTerritoryScopeService } from '../common/authorization/member-terr
 import { decodeMultipartFileName } from '../common/utils/multipart-file-name';
 import { GlobalRole } from '../common/authorization/roles';
 import { businessToday } from '../common/clock/business-today';
+import { findSectionReference } from '../common/reference-data/reference-data';
 
 type InsuranceMutationInput = {
   insurance_type?: string;
@@ -153,15 +154,9 @@ export class InsuranceService {
     clubId: number,
     sectionId: number,
   ): Promise<void> {
-    const section = await this.db.club_sections.findFirst({
-      where: {
-        club_section_id: sectionId,
-        main_club_id: clubId,
-      },
-      select: { club_section_id: true },
-    });
+    const section = await findSectionReference(this.prisma, sectionId);
 
-    if (!section) {
+    if (!section || section.main_club_id !== clubId) {
       throw new AppNotFoundException(ErrorCode.CLUB_SECTION_NOT_FOUND);
     }
   }

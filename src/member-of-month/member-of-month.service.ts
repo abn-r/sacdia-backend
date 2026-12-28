@@ -22,6 +22,7 @@ import {
 import { ECCLESIASTICAL_YEAR_TIMEZONE } from '../common/services/ecclesiastical-year.service';
 import { currentMonthInTimeZone } from '../common/clock/previous-month';
 import { loadOperatingSections } from '../reports/operating-sections';
+import { findSectionReference } from '../common/reference-data/reference-data';
 
 /**
  * Section leadership for Member of the month: the only club roles that may
@@ -845,10 +846,7 @@ export class MemberOfMonthService {
     clubId: number,
     sectionId: number,
   ): Promise<void> {
-    const section = await this.prisma.club_sections.findUnique({
-      where: { club_section_id: sectionId },
-      select: { main_club_id: true },
-    });
+    const section = await findSectionReference(this.prisma, sectionId);
 
     if (!section) {
       throw new AppNotFoundException(ErrorCode.MOM_SECTION_NOT_FOUND);

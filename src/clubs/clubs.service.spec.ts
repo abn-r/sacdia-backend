@@ -972,7 +972,10 @@ describe('ClubsService', () => {
       });
       expect(mockPrismaService.club_sections.findUnique).toHaveBeenCalledWith({
         where: { club_section_id: 7 },
-        select: { main_club_id: true, club_type_id: true },
+        select: expect.objectContaining({
+          main_club_id: true,
+          club_type_id: true,
+        }),
       });
     });
 

@@ -9,6 +9,7 @@ import type { PrismaService } from '../../prisma/prisma.service';
 import { LOCAL_FIELD_ROLES as LOCAL_FIELD_ROLE_LIST } from './role-sets';
 import { ActorScope } from './actor-scope';
 import { toTerritoryId } from './territory-id';
+import { rememberReference } from '../reference-data/reference-memory';
 
 export { toTerritoryId };
 
@@ -410,11 +411,25 @@ export async function resolveLocalFieldIdsForList(
     return scope.localFieldId;
   }
 
-  const rows = await prisma.local_fields.findMany({
-    where: localFieldsWhereForActor(scope),
-    select: { local_field_id: true },
-  });
+  return findTerritoryLocalFieldIds(prisma, scope);
+}
 
+/** Local Fields of a union or division. Returns a copy the caller may change. */
+export async function findTerritoryLocalFieldIds(
+  prisma: Pick<PrismaService, 'local_fields'>,
+  scope: Extract<ActorTerritoryScope, { level: 'union' | 'division' }>,
+): Promise<number[]> {
+  const id = scope.level === 'union' ? scope.unionId : scope.divisionId;
+  const rows = await rememberReference(
+    prisma,
+    'territory',
+    `local-field-ids:${scope.level}:${id}`,
+    () =>
+      prisma.local_fields.findMany({
+        where: localFieldsWhereForActor(scope),
+        select: { local_field_id: true },
+      }),
+  );
   return rows.map((row) => row.local_field_id);
 }
 
@@ -459,10 +474,16 @@ export async function resolveActorCatalogCountryId(
   }
 
   if (scope.level === 'local_field') {
-    const localField = await prisma.local_fields.findUnique({
-      where: { local_field_id: scope.localFieldId },
-      select: { unions: { select: { country_id: true } } },
-    });
+    const localField = await rememberReference(
+      prisma,
+      'territory',
+      `catalog-country:local-field:${scope.localFieldId}`,
+      () =>
+        prisma.local_fields.findUnique({
+          where: { local_field_id: scope.localFieldId },
+          select: { unions: { select: { country_id: true } } },
+        }),
+    );
     const countryId = toTerritoryId(localField?.unions?.country_id);
     if (!countryId) {
       throw new AppForbiddenException(ErrorCode.ADMIN_USER_SCOPE_MISSING);
@@ -471,10 +492,16 @@ export async function resolveActorCatalogCountryId(
   }
 
   if (scope.level === 'union') {
-    const union = await prisma.unions.findUnique({
-      where: { union_id: scope.unionId },
-      select: { country_id: true },
-    });
+    const union = await rememberReference(
+      prisma,
+      'territory',
+      `catalog-country:union:${scope.unionId}`,
+      () =>
+        prisma.unions.findUnique({
+          where: { union_id: scope.unionId },
+          select: { country_id: true },
+        }),
+    );
     const countryId = toTerritoryId(union?.country_id);
     if (!countryId) {
       throw new AppForbiddenException(ErrorCode.ADMIN_USER_SCOPE_MISSING);

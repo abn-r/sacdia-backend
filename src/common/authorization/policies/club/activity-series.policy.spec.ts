@@ -89,7 +89,8 @@ describe('ActivitySeriesPolicy', () => {
       const prisma = {
         activity_series: { findUnique: jest.fn().mockResolvedValue(found) },
         club_sections: {
-          findFirst: jest.fn().mockResolvedValue({
+          findUnique: jest.fn().mockResolvedValue({
+            active: true,
             club_type_id: 2,
             clubs: { active: true, local_field_id: 1, districlub_type_id: 7 },
           }),

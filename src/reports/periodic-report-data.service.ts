@@ -26,6 +26,7 @@ import {
 } from './periodic-report-activities';
 import { AppNotFoundException } from '../common/errors/app.exception';
 import { ErrorCode } from '../common/errors/error-codes';
+import { findSystemConfigValue } from '../common/reference-data/reference-data';
 
 export type { PeriodicActivityItem } from './periodic-report-activities';
 
@@ -137,10 +138,9 @@ export class PeriodicReportDataService {
 
   /** `reports.periodic_freeze_grace_days`, default 15 (invalid values fall back). */
   async getFreezeGraceDays(): Promise<number> {
-    const config = await this.prisma.system_config.findUnique({
-      where: { config_key: FREEZE_GRACE_CONFIG_KEY },
-    });
-    return parseFreezeGraceDays(config?.config_value);
+    return parseFreezeGraceDays(
+      await findSystemConfigValue(this.prisma, FREEZE_GRACE_CONFIG_KEY),
+    );
   }
 
   /**

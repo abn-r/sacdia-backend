@@ -3,6 +3,7 @@ import type { PrismaService } from '../../prisma/prisma.service';
 import { ActorScope } from './actor-scope';
 import { COORDINATOR_ROLES } from './role-sets';
 import { businessToday } from '../clock/business-today';
+import { findSectionReference } from '../reference-data/reference-data';
 
 /**
  * Canonical coordinator territory (docs/canon/runtime-coordination.md):
@@ -177,20 +178,8 @@ export async function coordinatorScopeIncludesSection(
   clubSectionId: number,
   now: Date = new Date(),
 ): Promise<boolean> {
-  const section = await prisma.club_sections.findFirst({
-    where: { club_section_id: clubSectionId, active: true },
-    select: {
-      club_type_id: true,
-      clubs: {
-        select: {
-          active: true,
-          local_field_id: true,
-          districlub_type_id: true,
-        },
-      },
-    },
-  });
-  if (!section) return false;
+  const section = await findSectionReference(prisma, clubSectionId);
+  if (!section?.active) return false;
 
   const club = section.clubs;
   if (!club?.active) return false;

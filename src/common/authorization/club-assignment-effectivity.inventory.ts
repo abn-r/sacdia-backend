@@ -87,7 +87,7 @@ const baseline = {
   'common/authorization/member-active-club.ts':
     'effectiveWhere|T09|1|8b594a7d387a',
   'common/authorization/member-territory-scope.service.ts':
-    'effectiveWhere|T09|2|de3d964e55c0',
+    'effectiveWhere|T09|2|965a3a25e9b6',
   'common/authorization/notification-audience-scope.ts':
     'effectiveWhere|T09|6|d2439c28f630',
   'common/guards/club-roles.guard.ts': 'effectiveWhere|T08|1|1c6ca3b5c753',

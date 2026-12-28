@@ -36,6 +36,7 @@ import {
   parsePendingTimeoutDays,
 } from './membership-request-expiry';
 import { ClubRole } from '../common/authorization/roles';
+import { findSystemConfigValue } from '../common/reference-data/reference-data';
 
 const MEMBERSHIP_REQUEST_REVIEWER_ROLES = [
   ClubRole.DIRECTOR,
@@ -143,6 +144,8 @@ function withoutRepeated<T extends SectionPerson>(
     return true;
   });
 }
+
+const PENDING_TIMEOUT_CONFIG_KEY = 'membership.pending_timeout_days';
 
 @Injectable()
 export class MembershipRequestsService {
@@ -1061,7 +1064,12 @@ export class MembershipRequestsService {
    * opposite order could deadlock.
    */
   async expireStaleRequests(): Promise<number> {
-    const timeoutDays = await this.getPendingTimeoutDays();
+    // Read live: this scheduled job expires requests and freezes dependents.
+    const config = await this.prisma.system_config.findUnique({
+      where: { config_key: PENDING_TIMEOUT_CONFIG_KEY },
+      select: { config_value: true },
+    });
+    const timeoutDays = parsePendingTimeoutDays(config?.config_value);
 
     const now = new Date();
     const baseCutoff = addDays(now, -timeoutDays);
@@ -1260,10 +1268,11 @@ export class MembershipRequestsService {
   }
 
   private async getPendingTimeoutDays(): Promise<number> {
-    const config = await this.prisma.system_config.findUnique({
-      where: { config_key: 'membership.pending_timeout_days' },
-    });
-    return parsePendingTimeoutDays(config?.config_value);
+    const value = await findSystemConfigValue(
+      this.prisma,
+      PENDING_TIMEOUT_CONFIG_KEY,
+    );
+    return parsePendingTimeoutDays(value ?? undefined);
   }
 
   /**

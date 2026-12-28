@@ -5,7 +5,7 @@ import { AppForbiddenException } from '../../common/errors/app.exception';
 import { ErrorCode } from '../../common/errors/error-codes';
 import { ActorScope } from '../../common/authorization/actor-scope';
 import {
-  localFieldsWhereForActor,
+  findTerritoryLocalFieldIds,
   type ActorTerritoryScope,
 } from '../../common/authorization/actor-territory-scope';
 import { SECTION_TREASURY_ROLES } from '../../common/authorization/role-sets';
@@ -192,14 +192,10 @@ export async function resolveMaterialsActor(
   materialsModeForTier(tier);
 
   if (tier.level === 'union' || tier.level === 'division') {
-    const rows = await prisma.local_fields.findMany({
-      where: localFieldsWhereForActor(tier),
-      select: { local_field_id: true },
-    });
     return buildMaterialsActor(
       userId,
       tier,
-      rows.map((row) => row.local_field_id),
+      await findTerritoryLocalFieldIds(prisma, tier),
     );
   }
   return buildMaterialsActor(

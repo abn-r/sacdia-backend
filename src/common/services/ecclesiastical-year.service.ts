@@ -8,6 +8,10 @@ import {
 } from '../errors/app.exception';
 import { ErrorCode } from '../errors/error-codes';
 import { CLOCK, type Clock } from '../clock/clock';
+import {
+  forgetReferenceData,
+  rememberReference,
+} from '../reference-data/reference-memory';
 import type { CanonicalGeographicIanaTimezone } from '../timezone/canonical-geographic-iana-timezone';
 
 /**
@@ -211,27 +215,37 @@ export class EcclesiasticalYearService {
     year: number,
     month: number,
   ): Promise<EcclesiasticalYear | null> {
-    return this.prisma.ecclesiastical_years.findFirst({
-      where: {
-        end_date: {
-          gte: new Date(Date.UTC(year, month - 1, 1)),
-          lt: new Date(Date.UTC(year, month, 1)),
-        },
-      },
-      orderBy: { end_date: 'asc' },
-      select: {
-        year_id: true,
-        start_date: true,
-        end_date: true,
-        active: true,
-        modified_at: true,
-      },
-    });
+    // Most months close no year. Wrapped so that answer is remembered too.
+    const { closing } = await rememberReference(
+      this.prisma,
+      'years',
+      `closing-in:${year}-${month}`,
+      async () => ({
+        closing: await this.prisma.ecclesiastical_years.findFirst({
+          where: {
+            end_date: {
+              gte: new Date(Date.UTC(year, month - 1, 1)),
+              lt: new Date(Date.UTC(year, month, 1)),
+            },
+          },
+          orderBy: { end_date: 'asc' },
+          select: {
+            year_id: true,
+            start_date: true,
+            end_date: true,
+            active: true,
+            modified_at: true,
+          },
+        }),
+      }),
+    );
+    return closing;
   }
 
   /** Drops the memoized current year (call after `ecclesiastical_years` writes). */
   invalidateCurrentYearCache(): void {
     this.currentYearCache = null;
+    forgetReferenceData(this.prisma, 'years');
   }
 
   private async findYearCovering(

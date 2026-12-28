@@ -12,6 +12,7 @@ import {
   getSystemConfigEntry,
   type SystemConfigCatalogEntry,
 } from './system-config.catalog';
+import { forgetReferenceData } from '../common/reference-data/reference-memory';
 
 /** `audit_logs.entity_type` / action of a system config change. */
 export const SYSTEM_CONFIG_AUDIT_ENTITY = 'system_config';
@@ -179,7 +180,7 @@ export class SystemConfigService {
 
     const nextValue = await this.normalizeValue(key, entry, configValue);
 
-    return this.prisma.$transaction(async (tx) => {
+    const saved = await this.prisma.$transaction(async (tx) => {
       const updated = await tx.system_config.update({
         where: { config_key: key },
         data: { config_value: nextValue },
@@ -201,6 +202,8 @@ export class SystemConfigService {
       );
       return updated;
     });
+    forgetReferenceData(this.prisma, 'settings');
+    return saved;
   }
 
   /** Throws SYSTEM_CONFIG_INVALID_VALUE; returns the canonical stored value. */

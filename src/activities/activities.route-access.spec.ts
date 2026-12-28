@@ -171,7 +171,8 @@ describe('ActivitiesController route access (activities panel B2)', () => {
       findMany: jest
         .fn()
         .mockResolvedValue([{ club_section_id: 5 }, { club_section_id: 6 }]),
-      findFirst: jest.fn().mockResolvedValue({
+      findUnique: jest.fn().mockResolvedValue({
+        active: true,
         club_type_id: 2,
         clubs: { active: true, local_field_id: 73, districlub_type_id: 7 },
       }),

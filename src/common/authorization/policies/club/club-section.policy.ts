@@ -4,6 +4,7 @@ import {
   AppNotFoundException,
 } from '../../../errors/app.exception';
 import { ErrorCode } from '../../../errors/error-codes';
+import { findSectionReference } from '../../../reference-data/reference-data';
 import type { AuthorizationResourceMetadata } from '../../../decorators/authorization-resource.decorator';
 import { pastorServesClub } from '../scope/pastor-district';
 import { getRequestValue, getRequiredNumericValue } from '../request-values';
@@ -79,10 +80,7 @@ export class ClubSectionPolicy implements ResourcePolicy<'club_section'> {
             'Club ID not found in request',
           );
 
-    const section = await this.prisma.club_sections.findUnique({
-      where: { club_section_id: sectionId },
-      select: { club_section_id: true, main_club_id: true, club_type_id: true },
-    });
+    const section = await findSectionReference(this.prisma, sectionId);
 
     if (
       !section ||

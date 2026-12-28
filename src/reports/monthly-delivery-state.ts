@@ -6,6 +6,7 @@ import {
   territorySectionRefs,
   type TerritorySectionRow,
 } from './report-territory-scope';
+import { findSystemConfigValue } from '../common/reference-data/reference-data';
 
 /** Same key, fallback and bounds as MonthlyReportsService.runAutoGeneration. */
 export const MONTHLY_CUT_DAY_CONFIG_KEY = 'reports.auto_generate_day';
@@ -23,11 +24,9 @@ export function parseMonthlyCutDay(raw: string | null | undefined): number {
 export async function loadMonthlyCutDay(
   prisma: Pick<PrismaService, 'system_config'>,
 ): Promise<number> {
-  const config = await prisma.system_config.findUnique({
-    where: { config_key: MONTHLY_CUT_DAY_CONFIG_KEY },
-    select: { config_value: true },
-  });
-  return parseMonthlyCutDay(config?.config_value);
+  return parseMonthlyCutDay(
+    await findSystemConfigValue(prisma, MONTHLY_CUT_DAY_CONFIG_KEY),
+  );
 }
 
 /**
