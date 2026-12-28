@@ -81,8 +81,8 @@ const REQUIREMENT_TRACKS: ClassRequirementTrack[] = [
   'EXTRA',
 ];
 
-type ClassSectionRows = Awaited<
-  ReturnType<ClassRequirementEligibilityService['findClassSections']>
+type ClassSectionRows = ReturnType<
+  Awaited<ReturnType<ClassRequirementEligibilityService['loadClassSections']>>
 >;
 
 @Injectable()
@@ -124,8 +124,8 @@ export class ClassRequirementEligibilityService {
   async calculateForEnrollmentRecord(
     enrollment: EnrollmentForEligibility,
   ): Promise<ClassRequirementEligibilityResult> {
-    const [sections, progressRows, context] = await Promise.all([
-      this.findClassSections(enrollment),
+    const [sectionsOf, progressRows, context] = await Promise.all([
+      this.loadClassSections([enrollment]),
       this.prisma.class_section_progress.findMany({
         where: {
           enrollment_id: enrollment.enrollment_id,
@@ -140,60 +140,116 @@ export class ClassRequirementEligibilityService {
       this.resolveRequirementContext(enrollment),
     ]);
 
-    return this.composeResult(enrollment, sections, progressRows, context);
+    return this.composeResult(
+      enrollment,
+      sectionsOf(enrollment),
+      progressRows,
+      context,
+    );
   }
 
   async calculateForEnrollments(
     enrollmentIds: number[],
   ): Promise<Map<number, ClassRequirementEligibilityResult>> {
-    const results = new Map<number, ClassRequirementEligibilityResult>();
     const ids = [...new Set(enrollmentIds)];
-    if (ids.length === 0) return results;
+    if (ids.length === 0) return new Map();
 
-    const enrollments = (await this.prisma.enrollments.findMany({
-      where: { enrollment_id: { in: ids } },
-      select: {
-        enrollment_id: true,
-        user_id: true,
-        class_id: true,
-        ecclesiastical_year_id: true,
-        cross_type_enrollment: true,
-        classes: {
-          select: {
-            class_id: true,
-            club_type_id: true,
-            advanced_enabled: true,
+    return this.calculateForEnrollmentRecords(
+      await this.prisma.enrollments.findMany({
+        where: { enrollment_id: { in: ids } },
+        select: {
+          enrollment_id: true,
+          user_id: true,
+          class_id: true,
+          ecclesiastical_year_id: true,
+          cross_type_enrollment: true,
+          classes: {
+            select: {
+              class_id: true,
+              club_type_id: true,
+              advanced_enabled: true,
+            },
+          },
+          ecclesiastical_year: {
+            select: {
+              year_id: true,
+              start_date: true,
+            },
           },
         },
-        ecclesiastical_year: {
-          select: {
-            year_id: true,
-            start_date: true,
+      }),
+    );
+  }
+
+  /** Same number of queries for one enrollment or many, all at once. */
+  async calculateForEnrollmentRecords(
+    enrollments: EnrollmentForEligibility[],
+  ): Promise<Map<number, ClassRequirementEligibilityResult>> {
+    const results = new Map<number, ClassRequirementEligibilityResult>();
+    if (enrollments.length === 0) return results;
+
+    const userIds = [...new Set(enrollments.map((row) => row.user_id))];
+    const yearIds = [
+      ...new Set(enrollments.map((row) => row.ecclesiastical_year_id)),
+    ];
+    const [sectionsOf, progressRows, profiles, assignments] = await Promise.all(
+      [
+        this.loadClassSections(enrollments),
+        this.prisma.class_section_progress.findMany({
+          where: {
+            enrollment_id: { in: enrollments.map((row) => row.enrollment_id) },
+            active: true,
           },
-        },
-      },
-    })) as EnrollmentForEligibility[];
-
-    const sectionsByKey = new Map<string, ClassSectionRows>();
-    for (const enrollment of enrollments) {
-      const key = this.sectionGroupKey(enrollment);
-      if (!sectionsByKey.has(key)) {
-        sectionsByKey.set(key, await this.findClassSections(enrollment));
-      }
-    }
-
-    const progressRows = await this.prisma.class_section_progress.findMany({
-      where: {
-        enrollment_id: { in: enrollments.map((row) => row.enrollment_id) },
-        active: true,
-      },
-      select: {
-        enrollment_id: true,
-        section_id: true,
-        status: true,
-        score: true,
-      },
-    });
+          select: {
+            enrollment_id: true,
+            section_id: true,
+            status: true,
+            score: true,
+          },
+        }),
+        this.prisma.users_pr.findMany({
+          where: { user_id: { in: userIds } },
+          select: { user_id: true, active_club_assignment_id: true },
+        }),
+        this.prisma.club_role_assignments.findMany({
+          where: {
+            user_id: { in: userIds },
+            ecclesiastical_year_id: { in: yearIds },
+            active: true,
+            status: 'active',
+            club_sections: { active: true },
+          },
+          orderBy: { start_date: 'desc' },
+          select: {
+            assignment_id: true,
+            user_id: true,
+            ecclesiastical_year_id: true,
+            club_sections: {
+              select: {
+                club_type_id: true,
+                clubs: {
+                  select: {
+                    local_field_id: true,
+                    local_fields: {
+                      select: {
+                        local_field_id: true,
+                        union_id: true,
+                        unions: {
+                          select: {
+                            union_id: true,
+                            division_id: true,
+                          },
+                        },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        }),
+      ],
+    );
     const progressByEnrollment = new Map<
       number,
       Array<{ section_id: number; status: string; score: number | null }>
@@ -210,55 +266,6 @@ export class ClassRequirementEligibilityService {
       progressByEnrollment.set(enrollmentId, list);
     }
 
-    const userIds = [...new Set(enrollments.map((row) => row.user_id))];
-    const yearIds = [
-      ...new Set(enrollments.map((row) => row.ecclesiastical_year_id)),
-    ];
-    const [profiles, assignments] = await Promise.all([
-      this.prisma.users_pr.findMany({
-        where: { user_id: { in: userIds } },
-        select: { user_id: true, active_club_assignment_id: true },
-      }),
-      userIds.length === 0
-        ? Promise.resolve([])
-        : this.prisma.club_role_assignments.findMany({
-            where: {
-              user_id: { in: userIds },
-              ecclesiastical_year_id: { in: yearIds },
-              active: true,
-              status: 'active',
-              club_sections: { active: true },
-            },
-            orderBy: { start_date: 'desc' },
-            select: {
-              assignment_id: true,
-              user_id: true,
-              ecclesiastical_year_id: true,
-              club_sections: {
-                select: {
-                  club_type_id: true,
-                  clubs: {
-                    select: {
-                      local_field_id: true,
-                      local_fields: {
-                        select: {
-                          local_field_id: true,
-                          union_id: true,
-                          unions: {
-                            select: {
-                              union_id: true,
-                              division_id: true,
-                            },
-                          },
-                        },
-                      },
-                    },
-                  },
-                },
-              },
-            },
-          }),
-    ]);
     const explicitByUser = new Map(
       profiles.map((profile) => [
         profile.user_id,
@@ -289,17 +296,13 @@ export class ClassRequirementEligibilityService {
         enrollment.enrollment_id,
         this.composeResult(
           enrollment,
-          sectionsByKey.get(this.sectionGroupKey(enrollment)) ?? [],
+          sectionsOf(enrollment),
           progressByEnrollment.get(enrollment.enrollment_id) ?? [],
           context,
         ),
       );
     }
     return results;
-  }
-
-  private sectionGroupKey(enrollment: EnrollmentForEligibility): string {
-    return `${enrollment.class_id}|${enrollment.ecclesiastical_year.start_date.toISOString()}`;
   }
 
   private composeResult(
@@ -453,38 +456,18 @@ export class ClassRequirementEligibilityService {
     };
   }
 
-  private async findClassSections(enrollment: EnrollmentForEligibility) {
-    const targetYearStartDate = enrollment.ecclesiastical_year.start_date;
-
-    return this.prisma.class_sections.findMany({
+  /**
+   * Reads the sections of all the classes at once and returns those in force
+   * in each enrollment's year.
+   */
+  private async loadClassSections(enrollments: EnrollmentForEligibility[]) {
+    const sections = await this.prisma.class_sections.findMany({
       where: {
         active: true,
         class_modules: {
-          class_id: enrollment.class_id,
+          class_id: { in: [...new Set(enrollments.map((e) => e.class_id))] },
           active: true,
         },
-        AND: [
-          {
-            OR: [
-              { available_from_year_id: null },
-              {
-                available_from_year: {
-                  start_date: { lte: targetYearStartDate },
-                },
-              },
-            ],
-          },
-          {
-            OR: [
-              { available_until_year_id: null },
-              {
-                available_until_year: {
-                  start_date: { gte: targetYearStartDate },
-                },
-              },
-            ],
-          },
-        ],
       },
       select: {
         section_id: true,
@@ -493,8 +476,23 @@ export class ClassRequirementEligibilityService {
         owner_division_id: true,
         owner_union_id: true,
         owner_local_field_id: true,
+        class_modules: { select: { class_id: true } },
+        available_from_year: { select: { start_date: true } },
+        available_until_year: { select: { start_date: true } },
       },
     });
+
+    return (enrollment: EnrollmentForEligibility) => {
+      const year = enrollment.ecclesiastical_year.start_date;
+      return sections.filter(
+        (section) =>
+          section.class_modules.class_id === enrollment.class_id &&
+          (!section.available_from_year ||
+            section.available_from_year.start_date <= year) &&
+          (!section.available_until_year ||
+            section.available_until_year.start_date >= year),
+      );
+    };
   }
 
   private async resolveRequirementContext(

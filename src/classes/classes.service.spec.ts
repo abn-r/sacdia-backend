@@ -89,7 +89,7 @@ describe('ClassesService', () => {
   };
   const mockRequirementEligibilityService = {
     calculateForEnrollment: jest.fn(),
-    calculateForEnrollmentRecord: jest.fn(),
+    calculateForEnrollmentRecords: jest.fn(),
   };
   const mockClassEnrollmentPolicyService = {
     assertOperationalYearWrite: jest.fn(),
@@ -108,8 +108,8 @@ describe('ClassesService', () => {
     mockRequirementEligibilityService.calculateForEnrollment.mockResolvedValue(
       null,
     );
-    mockRequirementEligibilityService.calculateForEnrollmentRecord.mockResolvedValue(
-      null,
+    mockRequirementEligibilityService.calculateForEnrollmentRecords.mockResolvedValue(
+      new Map(),
     );
     mockClassEnrollmentPolicyService.assertOperationalYearWrite.mockResolvedValue(
       undefined,
@@ -373,15 +373,20 @@ describe('ClassesService', () => {
           },
         },
       ]);
-      mockRequirementEligibilityService.calculateForEnrollmentRecord.mockResolvedValueOnce(
-        {
-          overall_progress: 100,
-          basic_progress: { total: 2, completed: 2, percentage: 100 },
-          advanced_progress: { total: 0, completed: 0, percentage: 0 },
-          extra_progress: { total: 0, completed: 0, percentage: 0 },
-          investiture_eligibility: { eligible: true },
-          advanced_eligibility: { enabled: false, eligible: false },
-        },
+      mockRequirementEligibilityService.calculateForEnrollmentRecords.mockResolvedValueOnce(
+        new Map([
+          [
+            501,
+            {
+              overall_progress: 100,
+              basic_progress: { total: 2, completed: 2, percentage: 100 },
+              advanced_progress: { total: 0, completed: 0, percentage: 0 },
+              extra_progress: { total: 0, completed: 0, percentage: 0 },
+              investiture_eligibility: { eligible: true },
+              advanced_eligibility: { enabled: false, eligible: false },
+            },
+          ],
+        ]),
       );
 
       const result = await service.getUserEnrollments('user-1');
@@ -391,19 +396,21 @@ describe('ClassesService', () => {
         mockRequirementEligibilityService.calculateForEnrollment,
       ).not.toHaveBeenCalled();
       expect(
-        mockRequirementEligibilityService.calculateForEnrollmentRecord,
-      ).toHaveBeenCalledWith({
-        enrollment_id: 501,
-        user_id: 'user-1',
-        class_id: 7,
-        ecclesiastical_year_id: 2026,
-        cross_type_enrollment: false,
-        classes: { class_id: 7, club_type_id: 2, advanced_enabled: false },
-        ecclesiastical_year: {
-          year_id: 2026,
-          start_date: new Date('2026-01-01T00:00:00.000Z'),
+        mockRequirementEligibilityService.calculateForEnrollmentRecords,
+      ).toHaveBeenCalledWith([
+        {
+          enrollment_id: 501,
+          user_id: 'user-1',
+          class_id: 7,
+          ecclesiastical_year_id: 2026,
+          cross_type_enrollment: false,
+          classes: { class_id: 7, club_type_id: 2, advanced_enabled: false },
+          ecclesiastical_year: {
+            year_id: 2026,
+            start_date: new Date('2026-01-01T00:00:00.000Z'),
+          },
         },
-      });
+      ]);
       // The eligibility-only field does not leak into the response.
       expect(result[0].classes).not.toHaveProperty('club_type_id');
       expect(result[0]).toMatchObject({
@@ -476,8 +483,8 @@ describe('ClassesService', () => {
       const result = await service.getUserEnrollments('user-1');
 
       expect(
-        mockRequirementEligibilityService.calculateForEnrollmentRecord,
-      ).not.toHaveBeenCalled();
+        mockRequirementEligibilityService.calculateForEnrollmentRecords,
+      ).toHaveBeenCalledWith([]);
       expect(result[0]).toMatchObject({
         enrollment_id: 80,
         record_kind: 'HISTORICAL_CERTIFICATE',
