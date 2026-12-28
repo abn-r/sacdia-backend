@@ -383,6 +383,7 @@ export class AdminPhaseECatalogsService {
     });
 
     this.logMutation('create', 'class_honors', record.class_honor_id, actorId);
+    await this.catalogCache.bumpEpoch(CLASSES_CACHE_NAMESPACE);
     return record;
   }
 
@@ -425,6 +426,7 @@ export class AdminPhaseECatalogsService {
     });
 
     this.logMutation('update', 'class_honors', classHonorId, actorId);
+    await this.catalogCache.bumpEpoch(CLASSES_CACHE_NAMESPACE);
     return record;
   }
 
@@ -448,6 +450,7 @@ export class AdminPhaseECatalogsService {
     });
 
     this.logMutation('delete', 'class_honors', classHonorId, actorId);
+    await this.catalogCache.bumpEpoch(CLASSES_CACHE_NAMESPACE);
     return record;
   }
 
@@ -543,6 +546,7 @@ export class AdminPhaseECatalogsService {
       record.class_prerequisite_id,
       actorId,
     );
+    await this.catalogCache.bumpEpoch(CLASSES_CACHE_NAMESPACE);
     return record;
   }
 
@@ -570,6 +574,7 @@ export class AdminPhaseECatalogsService {
     });
 
     this.logMutation('delete', 'class_prerequisites', prerequisiteId, actorId);
+    await this.catalogCache.bumpEpoch(CLASSES_CACHE_NAMESPACE);
     return record;
   }
 
@@ -804,6 +809,7 @@ export class AdminPhaseECatalogsService {
     });
 
     this.logMutation('create', 'class_sections', record.section_id, actorId);
+    await this.catalogCache.bumpEpoch(CLASSES_CACHE_NAMESPACE);
     return record;
   }
 
@@ -865,6 +871,7 @@ export class AdminPhaseECatalogsService {
     });
 
     this.logMutation('update', 'class_sections', id, actorId);
+    await this.catalogCache.bumpEpoch(CLASSES_CACHE_NAMESPACE);
     return record;
   }
 
@@ -965,6 +972,7 @@ export class AdminPhaseECatalogsService {
     });
 
     this.logMutation('delete', 'class_sections', id, actorId);
+    await this.catalogCache.bumpEpoch(CLASSES_CACHE_NAMESPACE);
     return record;
   }
 

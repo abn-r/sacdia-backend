@@ -42,6 +42,7 @@ La documentación funcional por módulo vive en `../docs/features/`.
 - Redis (`CACHE_MANAGER`, fail-fast en prod; fallback in-memory solo en dev/test):
   - catálogos geográficos/referencia (`cache:catalogs:*`, TTL 1h; año eclesiástico actual 24h);
   - catálogo público de honores agrupado + categorías (`cache:catalogs:honors:*`, TTL 1h; invalidación por epoch al mutar honores, categorías o tipos de club);
+  - detalle de clase y sus módulos (`cache:catalogs:classes:detail:*`, por idioma; epochs `classes` y `honors`) y requisitos por especialidad (`cache:catalogs:honor_requirements:*`), TTL 1h. Toda escritura nueva en esas tablas debe llamar a `bumpEpoch` después del commit y registrarse en `catalog-cache.writers.spec.ts`. Tras un seed o script de importación, usar el endpoint manual;
   - categorías de recursos, inventario y finanzas (`cache:catalogs:resource_categories|inventory_categories|finance_categories:*`, TTL 1h);
   - división default de scoring (`cache:catalogs:scoring_default_division`, TTL 1h);
   - contexto de autorización (`auth:context:v9:{userId}`, TTL 5 min; las claves v2–v8 se purgan al invalidar);

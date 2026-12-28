@@ -109,6 +109,16 @@ export const CATALOG_CACHE_KEYS = {
     take: number;
   }) =>
     `cache:catalogs:classes:list:e${params.epoch}:${params.locale}:day:${params.day}:type:${params.clubTypeId ?? 'all'}:skip:${params.skip}:take:${params.take}`,
+  // Carries the honors epoch too: the detail shows the honors of each module.
+  CLASS_DETAIL: (params: {
+    epoch: number;
+    honorsEpoch: number;
+    locale: string;
+    classId: number;
+  }) =>
+    `cache:catalogs:classes:detail:e${params.epoch}:h${params.honorsEpoch}:${params.locale}:${params.classId}`,
+  HONOR_REQUIREMENTS: (epoch: number, honorId: number) =>
+    `cache:catalogs:honor_requirements:e${epoch}:${honorId}`,
 } as const;
 
 /** Namespace used by honors catalog keys + epoch invalidation. */
@@ -119,14 +129,22 @@ export const FINANCE_CACHE_NAMESPACE = 'finance_categories';
 
 /**
  * Namespace used by the public classes list + epoch invalidation. Bumped on
- * class, class module, club type and ecclesiastical year mutations.
+ * class, class module, class section, class honor, class prerequisite, club
+ * type and ecclesiastical year mutations. The class detail uses it as well.
  */
 export const CLASSES_CACHE_NAMESPACE = 'classes';
+
+/**
+ * Requirements of each honor. Apart from `honors` so that editing one does not
+ * drop the honors lists.
+ */
+export const HONOR_REQUIREMENTS_CACHE_NAMESPACE = 'honor_requirements';
 
 const EPOCH_NAMESPACES = [
   HONORS_CACHE_NAMESPACE,
   FINANCE_CACHE_NAMESPACE,
   CLASSES_CACHE_NAMESPACE,
+  HONOR_REQUIREMENTS_CACHE_NAMESPACE,
 ] as const;
 
 /**
