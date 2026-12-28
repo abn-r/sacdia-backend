@@ -40,6 +40,14 @@ export interface CoverageConflict {
   valid_until?: string;
 }
 
+/** What the dashboard's pending items need from a section's insurance. */
+export interface SectionInsurancePendingSummary {
+  /** Null when the Local Field has no active cycle for the year. */
+  purchase_deadline: string | null;
+  uninsured: number;
+  free_coverages_count: number;
+}
+
 export interface SectionPerson {
   user_id: string;
   name: string;
@@ -1004,16 +1012,12 @@ export class InsuranceCoverageService {
     const localFieldId = section?.clubs?.local_field_id;
     const [cycle, freeCoverages] = await Promise.all([
       section && typeof localFieldId === 'number'
-        ? db.insurance_cycle_configs.findFirst({
-            where: {
-              local_field_id: localFieldId,
-              club_type_id: section.club_type_id,
-              ecclesiastical_year_id: year.year_id,
-              active: true,
-              product: { active: true },
-            },
-            orderBy: { insurance_cycle_config_id: 'asc' },
-          })
+        ? this.findActiveCycle(
+            db,
+            localFieldId,
+            section.club_type_id,
+            year.year_id,
+          )
         : Promise.resolve(null),
       this.getFreeCoverages(sectionId, { year, db }),
     ]);
@@ -1047,6 +1051,86 @@ export class InsuranceCoverageService {
       free_coverages_count: freeCoverages.length,
       people: overviewPeople,
     };
+  }
+
+  /**
+   * The three figures of `getOverview` that the dashboard shows, without the
+   * per-person detail: same classifier, same cycle and same free-insurance
+   * rule. The classification runs alongside the cycle and the free coverages.
+   */
+  async getPendingSummary(
+    sectionId: number,
+    year: EcclesiasticalYearInfo | null,
+    now: Date,
+  ): Promise<SectionInsurancePendingSummary> {
+    if (!year) {
+      return { purchase_deadline: null, uninsured: 0, free_coverages_count: 0 };
+    }
+    const db: CoverageDb = this.prisma;
+    const [classified, { cycle, freeCount }] = await Promise.all([
+      this.classifySections(db, [sectionId], year, { now, detailed: false }),
+      this.loadCycleAndFreeCount(db, sectionId, year),
+    ]);
+    const people = classified.get(sectionId) ?? [];
+    return {
+      purchase_deadline: cycle ? isoDate(cycle.purchase_deadline) : null,
+      uninsured: people.filter((person) => person.status === 'uninsured')
+        .length,
+      free_coverages_count: freeCount,
+    };
+  }
+
+  private async loadCycleAndFreeCount(
+    db: CoverageDb,
+    sectionId: number,
+    year: EcclesiasticalYearInfo,
+  ) {
+    const section = await db.club_sections.findUnique({
+      where: { club_section_id: sectionId },
+      select: {
+        club_type_id: true,
+        main_club_id: true,
+        clubs: { select: { local_field_id: true } },
+      },
+    });
+    const localFieldId = section?.clubs?.local_field_id;
+    const [cycle, free] = await Promise.all([
+      section && typeof localFieldId === 'number'
+        ? this.findActiveCycle(
+            db,
+            localFieldId,
+            section.club_type_id,
+            year.year_id,
+          )
+        : Promise.resolve(null),
+      section?.main_club_id
+        ? this.getFreeCoveragesForSections(
+            db,
+            year,
+            new Map([[sectionId, section.main_club_id]]),
+            { detailed: false },
+          )
+        : Promise.resolve([]),
+    ]);
+    return { cycle, freeCount: free.length };
+  }
+
+  private findActiveCycle(
+    db: CoverageDb,
+    localFieldId: number,
+    clubTypeId: number,
+    yearId: number,
+  ) {
+    return db.insurance_cycle_configs.findFirst({
+      where: {
+        local_field_id: localFieldId,
+        club_type_id: clubTypeId,
+        ecclesiastical_year_id: yearId,
+        active: true,
+        product: { active: true },
+      },
+      orderBy: { insurance_cycle_config_id: 'asc' },
+    });
   }
 
   /** Who reassigned each assignment (null entry => not a reassignment). */

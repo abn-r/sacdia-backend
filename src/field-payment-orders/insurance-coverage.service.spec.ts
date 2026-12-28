@@ -190,6 +190,68 @@ describe('InsuranceCoverageService.getOverview', () => {
     service = new InsuranceCoverageService(prisma);
   });
 
+  describe('getPendingSummary', () => {
+    const summaryOf = (overview: any) => ({
+      purchase_deadline: overview.cycle?.purchase_deadline ?? null,
+      uninsured: overview.counts.uninsured,
+      free_coverages_count: overview.free_coverages_count,
+    });
+
+    it('gives the same figures as the overview, without the per-person reads', async () => {
+      const expected = summaryOf(await service.getOverview(11));
+      expect(expected.uninsured).toBe(2);
+      prisma.enrollments.findMany.mockClear();
+      prisma.insurance_slot_movements.findMany.mockClear();
+
+      expect(await service.getPendingSummary(11, YEAR, NOW)).toEqual(expected);
+      expect(prisma.enrollments.findMany).not.toHaveBeenCalled();
+      expect(prisma.insurance_slot_movements.findMany).not.toHaveBeenCalled();
+    });
+
+    it('counts a free coverage like the overview does', async () => {
+      const read =
+        prisma.insurance_assignments.findMany.getMockImplementation();
+      prisma.insurance_assignments.findMany.mockImplementation((args: any) =>
+        args.where.coverage_slot?.current_section_id
+          ? Promise.resolve([
+              {
+                insurance_assignment_id: 90,
+                user_id: 'u-left',
+                valid_until: YEAR.end_date,
+                user_subject: { name: 'Fue' },
+                coverage_slot: {
+                  current_section_id: 11,
+                  assignments: [{ insurance_assignment_id: 90 }],
+                  purchase: { external_reference: 'F9' },
+                },
+              },
+            ])
+          : read(args),
+      );
+
+      const overview = await service.getOverview(11);
+      expect(overview.free_coverages_count).toBe(1);
+      expect(await service.getPendingSummary(11, YEAR, NOW)).toEqual(
+        summaryOf(overview),
+      );
+    });
+
+    it('has no deadline without an active cycle and is empty without a year', async () => {
+      prisma.insurance_cycle_configs.findFirst.mockResolvedValue(null);
+      expect(
+        (await service.getPendingSummary(11, YEAR, NOW)).purchase_deadline,
+      ).toBeNull();
+
+      prisma.club_sections.findUnique.mockClear();
+      expect(await service.getPendingSummary(11, null, NOW)).toEqual({
+        purchase_deadline: null,
+        uninsured: 0,
+        free_coverages_count: 0,
+      });
+      expect(prisma.club_sections.findUnique).not.toHaveBeenCalled();
+    });
+  });
+
   it('carries the gender of each person for the gendered role name', async () => {
     const overview = await service.getOverview(11);
 

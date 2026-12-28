@@ -46,6 +46,8 @@ function setup(
 }
 
 describe('MembershipRequestsService pending counts', () => {
+  afterEach(() => jest.useRealTimers());
+
   it('countPendingInSections uses the base where of listPending, narrowed by the section scope', async () => {
     const { service, prisma } = setup();
 
@@ -66,6 +68,55 @@ describe('MembershipRequestsService pending counts', () => {
     expect(base.active).toBe(true);
     expect(base.users).toBeDefined();
     expect(count).toBe(9);
+  });
+
+  it('countPending counts the rows of listPending: one per person, requests first', async () => {
+    // The where carries "now": freeze it so both reads can be compared.
+    jest.useFakeTimers({ now: new Date('2026-11-17T18:00:00.000Z') });
+    const { service, prisma } = setup();
+    const row = (assignment_id: string, user_id: string) => ({
+      assignment_id,
+      user_id,
+      club_section_id: 10,
+    });
+    const requests = [row('p-1', 'minor-1'), row('p-2', 'adult-1')];
+    const consentRows = [
+      row('a-1', 'minor-1'), // already has a pending request
+      row('a-2', 'minor-2'),
+      row('a-3', 'minor-2'), // second role of the same person
+    ];
+    prisma.club_role_assignments.findMany.mockImplementation(
+      ({ where }: { where: Record<string, any> }) =>
+        Promise.resolve(
+          where.assignment_id
+            ? consentRows.filter((item) =>
+                where.assignment_id.in.includes(item.assignment_id),
+              )
+            : where.AND
+              ? consentRows
+              : requests,
+        ),
+    );
+    const present = jest
+      .spyOn(service as any, 'presentPending')
+      .mockImplementation((rows) => Promise.resolve(rows));
+
+    const listed = await service.listPending(10, 'viewer-1');
+    present.mockClear();
+    const [listWhere, consentWhere] =
+      prisma.club_role_assignments.findMany.mock.calls.map(
+        ([args]) => args.where,
+      );
+    prisma.club_role_assignments.findMany.mockClear();
+
+    await expect(service.countPending(10)).resolves.toBe(listed.length);
+    expect(listed).toHaveLength(3);
+    expect(
+      prisma.club_role_assignments.findMany.mock.calls.map(
+        ([args]) => args.where,
+      ),
+    ).toEqual([listWhere, consentWhere]);
+    expect(present).not.toHaveBeenCalled();
   });
 
   it('countPendingInSections(null) counts every section', async () => {

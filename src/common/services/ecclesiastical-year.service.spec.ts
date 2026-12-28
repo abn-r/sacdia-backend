@@ -196,6 +196,51 @@ describe('EcclesiasticalYearService', () => {
     });
   });
 
+  describe('findCurrentYear', () => {
+    const year = (id: number, start: string) => ({
+      year_id: id,
+      start_date: new Date(start),
+      end_date: new Date('2026-12-31'),
+      active: true,
+      modified_at: null,
+    });
+
+    beforeEach(() => zonedTime.businessDate.mockReturnValue('2026-09-08'));
+
+    it('returns the memoized current year', async () => {
+      const current = year(9, '2026-01-01');
+      prisma.ecclesiastical_years.findMany.mockResolvedValue([current]);
+
+      await service.getCurrentYear();
+      await expect(service.findCurrentYear()).resolves.toBe(current);
+      expect(prisma.ecclesiastical_years.findMany).toHaveBeenCalledTimes(1);
+    });
+
+    it('is null when no year covers the date', async () => {
+      prisma.ecclesiastical_years.findMany.mockResolvedValue([]);
+      await expect(service.findCurrentYear()).resolves.toBeNull();
+    });
+
+    it('takes the year that starts last when two cover the date', async () => {
+      const later = year(10, '2026-06-01');
+      prisma.ecclesiastical_years.findMany.mockResolvedValue([
+        year(9, '2026-01-01'),
+        later,
+      ]);
+      prisma.ecclesiastical_years.findFirst.mockResolvedValue(later);
+
+      await expect(service.findCurrentYear()).resolves.toBe(later);
+      expect(prisma.ecclesiastical_years.findFirst).toHaveBeenCalledWith(
+        expect.objectContaining({ orderBy: { start_date: 'desc' } }),
+      );
+    });
+
+    it('does not hide a database failure', async () => {
+      prisma.ecclesiastical_years.findMany.mockRejectedValue(new Error('db'));
+      await expect(service.findCurrentYear()).rejects.toThrow('db');
+    });
+  });
+
   describe('current year memo', () => {
     const year = {
       year_id: 5,
