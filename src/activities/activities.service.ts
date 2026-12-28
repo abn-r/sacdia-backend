@@ -30,6 +30,7 @@ import {
 import type { FileStorageService } from '../common/services/file-storage.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { AchievementsService } from '../achievements/achievements.service';
+import { EcclesiasticalYearService } from '../common/services/ecclesiastical-year.service';
 import {
   ACTIVITY_SERIES_MAX_OCCURRENCES,
   addCalendarDays,
@@ -233,6 +234,7 @@ export class ActivitiesService {
     private readonly fileStorage: FileStorageService,
     private readonly notificationsService: NotificationsService,
     private readonly achievementsService: AchievementsService,
+    private readonly years: EcclesiasticalYearService,
   ) {}
 
   private readonly activityInclude = {
@@ -300,7 +302,7 @@ export class ActivitiesService {
     const audienceFilterPromise =
       userSectionId != null && viewerUserId
         ? this.resolveActivityViewer(viewerUserId, userSectionId).then(
-            (viewer) => this.audienceWhere(viewer),
+            (viewer) => this.audienceWhere(viewer, userSectionId),
           )
         : null;
     // Awaited below; a club 404 must not leave its rejection unhandled.
@@ -1684,31 +1686,28 @@ export class ActivitiesService {
   }
 
   private async currentEcclesiasticalYearId(): Promise<number | null> {
-    const today = calendarDateInTimeZone(new Date());
-    const year = await this.prisma.ecclesiastical_years.findFirst({
-      where: {
-        start_date: { lte: toUtcDate(today) },
-        end_date: { gte: toUtcDate(today) },
-      },
-      select: { year_id: true },
-    });
-    return year?.year_id ?? null;
+    return (await this.years.findCurrentYear())?.year_id ?? null;
   }
 
-  private async audienceWhere(viewer: {
-    isBoard: boolean;
-    classId: number | null;
-  }): Promise<Prisma.activitiesWhereInput | null> {
+  private async audienceWhere(
+    viewer: { isBoard: boolean; classId: number | null },
+    sectionId: number,
+  ): Promise<Prisma.activitiesWhereInput | null> {
     if (viewer.isBoard) return null;
     const or: Prisma.activitiesWhereInput[] = [{ audience: 'all' }];
     if (viewer.classId != null) {
       // `classes` is a json (not jsonb) column, so Prisma's array_contains
-      // compiles to `@>` and Postgres rejects it. Match with a jsonb cast.
+      // compiles to `@>` and Postgres rejects it. Match with a jsonb cast, only
+      // over the section's own activities (the list keeps no others).
       const rows = await this.prisma.$queryRaw<{ activity_id: number }[]>`
-        SELECT activity_id FROM activities
-        WHERE audience = 'classes'
-          AND jsonb_typeof(classes::jsonb) = 'array'
-          AND classes::jsonb @> ${JSON.stringify([viewer.classId])}::jsonb
+        SELECT a.activity_id
+        FROM activity_instances i
+        JOIN activities a ON a.activity_id = i.activity_id
+        WHERE i.club_section_id = ${sectionId}
+          AND i.active
+          AND a.audience = 'classes'
+          AND jsonb_typeof(a.classes::jsonb) = 'array'
+          AND a.classes::jsonb @> ${JSON.stringify([viewer.classId])}::jsonb
       `;
       or.push({
         audience: 'classes',
@@ -1719,13 +1718,7 @@ export class ActivitiesService {
   }
 
   private async resolveActivityViewer(userId: string, sectionId: number) {
-    const [yearId, section] = await Promise.all([
-      this.currentEcclesiasticalYearId(),
-      this.prisma.club_sections.findUnique({
-        where: { club_section_id: sectionId },
-        select: { club_type_id: true },
-      }),
-    ]);
+    const yearId = await this.currentEcclesiasticalYearId();
     if (!yearId) return { isBoard: false, classId: null as number | null };
 
     const [board, enrollment] = await Promise.all([
@@ -1740,19 +1733,22 @@ export class ActivitiesService {
         },
         select: { assignment_id: true },
       }),
-      section
-        ? this.prisma.enrollments.findFirst({
-            where: {
-              user_id: userId,
-              active: true,
-              record_kind: 'OPERATIONAL',
-              ecclesiastical_year_id: yearId,
-              classes: { club_type_id: section.club_type_id },
+      this.prisma.enrollments.findFirst({
+        where: {
+          user_id: userId,
+          active: true,
+          record_kind: 'OPERATIONAL',
+          ecclesiastical_year_id: yearId,
+          // A class of the section's club type.
+          classes: {
+            club_types: {
+              club_sections: { some: { club_section_id: sectionId } },
             },
-            select: { class_id: true },
-            orderBy: { enrollment_date: 'desc' },
-          })
-        : Promise.resolve(null),
+          },
+        },
+        select: { class_id: true },
+        orderBy: { enrollment_date: 'desc' },
+      }),
     ]);
 
     return {
