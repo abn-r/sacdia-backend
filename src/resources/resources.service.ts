@@ -490,7 +490,7 @@ export class ResourcesService {
       ...this.queryFilters(query, true),
     };
 
-    const [rows, total] = await this.prisma.$transaction([
+    const [rows, total] = await Promise.all([
       this.prisma.resources.findMany({
         where,
         skip,
@@ -601,7 +601,7 @@ export class ResourcesService {
       ...this.queryFilters(query, true),
     };
 
-    const [rows, total] = await this.prisma.$transaction([
+    const [rows, total] = await Promise.all([
       this.prisma.resources.findMany({
         where,
         skip,
@@ -812,7 +812,7 @@ export class ResourcesService {
       }),
     };
 
-    const [data, total] = await this.prisma.$transaction([
+    const [data, total] = await Promise.all([
       this.prisma.resources.findMany({
         where,
         skip,
