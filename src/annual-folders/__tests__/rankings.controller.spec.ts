@@ -1,5 +1,8 @@
 import { GUARDS_METADATA } from '@nestjs/common/constants';
+import type { INestApplication } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
+import type { App } from 'supertest/types';
+import request from 'supertest';
 import { RankingsController } from '../rankings.controller';
 import { RankingsService } from '../rankings.service';
 import {
@@ -24,6 +27,7 @@ import { AppForbiddenException } from '../../common/errors/app.exception';
  */
 describe('RankingsController', () => {
   let controller: RankingsController;
+  let testingModule: TestingModule;
   let rankingsService: jest.Mocked<
     Pick<
       RankingsService,
@@ -54,7 +58,7 @@ describe('RankingsController', () => {
       resolveCurrent: jest.fn(),
     };
 
-    const module: TestingModule = await Test.createTestingModule({
+    testingModule = await Test.createTestingModule({
       controllers: [RankingsController],
       providers: [
         {
@@ -79,7 +83,7 @@ describe('RankingsController', () => {
       .useValue({ canActivate: jest.fn().mockReturnValue(true) })
       .compile();
 
-    controller = module.get<RankingsController>(RankingsController);
+    controller = testingModule.get<RankingsController>(RankingsController);
   });
 
   afterEach(() => {
@@ -94,7 +98,7 @@ describe('RankingsController', () => {
     it('passes optional local_field_id to the rankings service', async () => {
       rankingsService.getRankings.mockResolvedValueOnce([]);
 
-      const result = await controller.getRankings('2', '2026', undefined, '10');
+      const result = await controller.getRankings(2, 2026, undefined, 10);
 
       expect(result).toEqual({ status: 'success', data: [] });
       expect(rankingsService.getRankings).toHaveBeenCalledWith(
@@ -109,8 +113,8 @@ describe('RankingsController', () => {
       rankingsService.getRankings.mockResolvedValueOnce([]);
 
       const result = await controller.getRankings(
-        '2',
-        '2026',
+        2,
+        2026,
         undefined,
         undefined,
         {
@@ -132,8 +136,8 @@ describe('RankingsController', () => {
       rankingsService.getRankings.mockResolvedValueOnce([]);
 
       const result = await controller.getRankings(
-        '2',
-        '2026',
+        2,
+        2026,
         undefined,
         undefined,
         {
@@ -166,7 +170,7 @@ describe('RankingsController', () => {
       });
       authorizationContext.canAccessHierarchyScope.mockReturnValueOnce(true);
 
-      await controller.getRankings('2', '2026', undefined, '99', {
+      await controller.getRankings(2, 2026, undefined, 99, {
         authorizationProfile: makeAuthorizationProfile({ unionId: 5 }),
       });
 
@@ -189,7 +193,7 @@ describe('RankingsController', () => {
     it('allows an explicit local_field_id matching the active club assignment field', async () => {
       rankingsService.getRankings.mockResolvedValueOnce([]);
 
-      await controller.getRankings('2', '2026', undefined, '10', {
+      await controller.getRankings(2, 2026, undefined, 10, {
         authorizationProfile: makeAuthorizationProfile({
           localFieldId: 99,
           activeClubLocalFieldId: 10,
@@ -220,7 +224,7 @@ describe('RankingsController', () => {
       authorizationContext.canAccessHierarchyScope.mockReturnValueOnce(false);
 
       await expect(
-        controller.getRankings('2', '2026', undefined, '99', {
+        controller.getRankings(2, 2026, undefined, 99, {
           authorizationProfile: makeAuthorizationProfile({ localFieldId: 10 }),
         }),
       ).rejects.toBeInstanceOf(AppForbiddenException);
@@ -296,6 +300,43 @@ describe('RankingsController', () => {
 
       await expect(controller.getBreakdown('missing-uuid', 99)).rejects.toThrow(
         'enrollment not found',
+      );
+    });
+  });
+
+  describe('query parameters over HTTP', () => {
+    let app: INestApplication<App>;
+
+    beforeEach(async () => {
+      app = testingModule.createNestApplication();
+      await app.init();
+    });
+
+    afterEach(() => app.close());
+
+    it.each([
+      '/annual-folders/rankings',
+      '/annual-folders/rankings?club_type_id=2',
+      '/annual-folders/rankings?year_id=2026',
+      '/annual-folders/rankings?club_type_id=abc&year_id=2026',
+      '/annual-folders/rankings?club_type_id=2&year_id=2026&local_field_id=abc',
+    ])('answers 400 to %s without querying', async (url) => {
+      await request(app.getHttpServer()).get(url).expect(400);
+      expect(rankingsService.getRankings).not.toHaveBeenCalled();
+    });
+
+    it('passes the parameters as numbers', async () => {
+      rankingsService.getRankings.mockResolvedValueOnce([]);
+
+      await request(app.getHttpServer())
+        .get('/annual-folders/rankings?club_type_id=2&year_id=2026')
+        .expect(200);
+
+      expect(rankingsService.getRankings).toHaveBeenCalledWith(
+        2,
+        2026,
+        undefined,
+        undefined,
       );
     });
   });
