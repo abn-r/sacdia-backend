@@ -647,6 +647,7 @@ export class InsuranceService {
         paternal_last_name: member?.paternal_last_name ?? null,
         maternal_last_name: member?.maternal_last_name ?? null,
         user_image: member?.user_image ?? null,
+        gender: member?.gender ?? null,
         enrollments: member?.enrollments ?? [],
       });
     }

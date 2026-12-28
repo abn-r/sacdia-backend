@@ -113,6 +113,7 @@ describe('InsuranceService', () => {
           paternal_last_name: 'García',
           maternal_last_name: 'López',
           user_image: 'user-profiles/member-1.jpg',
+          gender: 'M',
           enrollments: [
             {
               ecclesiastical_year_id: 2025,
@@ -197,7 +198,7 @@ describe('InsuranceService', () => {
         paternal_last_name: 'García',
         maternal_last_name: 'López',
         user_image: 'user-profiles/member-1.jpg?signed=true',
-        gender: null,
+        gender: 'M',
         current_class: { name: 'Explorador' },
         insurance: {
           insurance_id: 11,
