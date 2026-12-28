@@ -95,17 +95,16 @@ function setup(
   };
   const powers = new GuardianPowersPolicy(prisma);
   const eligibility = {
-    calculateForEnrollment: jest.fn(async (id: number) =>
-      id === 11
-        ? {
-            overall_progress: 62,
-            investiture_progress: { completed: 5, total: 8, percentage: 62 },
-            // Sensitive-ish internals the summary must never copy:
-            required_investiture_section_ids: [1, 2, 3],
-            completed_required_section_ids: [1],
-          }
-        : null,
-    ),
+    calculateForEnrollments: jest.fn(async () => {
+      const result = {
+        overall_progress: 62,
+        investiture_progress: { completed: 5, total: 8, percentage: 62 },
+        // Sensitive-ish internals the summary must never copy:
+        required_investiture_section_ids: [1, 2, 3],
+        completed_required_section_ids: [1],
+      };
+      return new Map([[11, result]]);
+    }),
   };
   const ecclesiasticalYear = {
     getCurrentYear: jest.fn().mockResolvedValue({

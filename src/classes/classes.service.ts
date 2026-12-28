@@ -35,10 +35,7 @@ import {
 } from '../common/utils/evidence-file-names';
 import { ClassProgressAccessService } from './class-progress-access.service';
 import { ClassEnrollmentPolicyService } from './class-enrollment-policy.service';
-import {
-  ClassRequirementEligibilityService,
-  type ClassRequirementEligibilityResult,
-} from './class-requirement-eligibility.service';
+import { ClassRequirementEligibilityService } from './class-requirement-eligibility.service';
 import pLimit from 'p-limit';
 import { GuardianNotificationsService } from '../guardianships/guardian-notifications.service';
 import {
@@ -958,79 +955,62 @@ export class ClassesService {
         (enrollment) => enrollment.record_kind === 'HISTORICAL_CERTIFICATE',
       )
       .map((enrollment) => enrollment.enrollment_id);
-    const [eligibilityEntries, proofs, archivedSections] = await Promise.all([
-      // The rows above already carry the eligibility input, so each one is
-      // computed from its record instead of being re-read by id first.
-      Promise.all(
-        operationalEnrollments.map(
-          async (
-            enrollment,
-          ): Promise<[number, ClassRequirementEligibilityResult | null]> => [
-            enrollment.enrollment_id,
-            await this.requirementEligibility.calculateForEnrollmentRecord({
-              enrollment_id: enrollment.enrollment_id,
-              user_id: enrollment.user_id,
-              class_id: enrollment.class_id,
-              ecclesiastical_year_id: enrollment.ecclesiastical_year_id,
-              cross_type_enrollment: enrollment.cross_type_enrollment,
-              classes: {
-                class_id: enrollment.classes.class_id,
-                club_type_id: enrollment.classes.club_type_id,
-                advanced_enabled: enrollment.classes.advanced_enabled,
+    const [eligibilityByEnrollment, proofs, archivedSections] =
+      await Promise.all([
+        // The rows above already carry the eligibility input.
+        this.requirementEligibility.calculateForEnrollmentRecords(
+          operationalEnrollments.map((enrollment) => ({
+            enrollment_id: enrollment.enrollment_id,
+            user_id: enrollment.user_id,
+            class_id: enrollment.class_id,
+            ecclesiastical_year_id: enrollment.ecclesiastical_year_id,
+            cross_type_enrollment: enrollment.cross_type_enrollment,
+            classes: {
+              class_id: enrollment.classes.class_id,
+              club_type_id: enrollment.classes.club_type_id,
+              advanced_enabled: enrollment.classes.advanced_enabled,
+            },
+            ecclesiastical_year: {
+              year_id: enrollment.ecclesiastical_year_id,
+              start_date: enrollment.ecclesiastical_year.start_date,
+            },
+          })),
+        ),
+        this.prisma.certificate_bulk_import_items.findMany({
+          where: {
+            active: true,
+            status: 'APPROVED',
+            applied_entity_type: 'ENROLLMENT',
+            applied_entity_id: {
+              in: enrollments.map((row) => row.enrollment_id),
+            },
+          },
+          select: {
+            applied_entity_id: true,
+            batch_id: true,
+            batch: {
+              select: {
+                files: {
+                  where: { active: true, upload_status: 'CONFIRMED' },
+                  select: { file_id: true },
+                  take: 1,
+                },
               },
-              ecclesiastical_year: {
-                year_id: enrollment.ecclesiastical_year_id,
-                start_date: enrollment.ecclesiastical_year.start_date,
+            },
+          },
+        }),
+        historicalIds.length === 0
+          ? Promise.resolve([])
+          : this.prisma.class_section_progress.findMany({
+              where: { enrollment_id: { in: historicalIds }, active: true },
+              select: {
+                enrollment_id: true,
+                section_id: true,
+                score: true,
+                status: true,
               },
             }),
-          ],
-        ),
-      ),
-      this.prisma.certificate_bulk_import_items.findMany({
-        where: {
-          active: true,
-          status: 'APPROVED',
-          applied_entity_type: 'ENROLLMENT',
-          applied_entity_id: {
-            in: enrollments.map((row) => row.enrollment_id),
-          },
-        },
-        select: {
-          applied_entity_id: true,
-          batch_id: true,
-          batch: {
-            select: {
-              files: {
-                where: { active: true, upload_status: 'CONFIRMED' },
-                select: { file_id: true },
-                take: 1,
-              },
-            },
-          },
-        },
-      }),
-      historicalIds.length === 0
-        ? Promise.resolve([])
-        : this.prisma.class_section_progress.findMany({
-            where: { enrollment_id: { in: historicalIds }, active: true },
-            select: {
-              enrollment_id: true,
-              section_id: true,
-              score: true,
-              status: true,
-            },
-          }),
-    ]);
-
-    const eligibilityByEnrollment = new Map<
-      number,
-      ClassRequirementEligibilityResult
-    >(
-      eligibilityEntries.filter(
-        (entry): entry is [number, ClassRequirementEligibilityResult] =>
-          entry[1] !== null,
-      ),
-    );
+      ]);
 
     const sectionIds = [
       ...new Set(

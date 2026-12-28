@@ -176,21 +176,20 @@ export class GuardianSummaryService {
       return true;
     });
 
-    const rows: GuardianSummary['classes'] = [];
-    for (const enrollment of latest) {
-      const result = await this.eligibility.calculateForEnrollment(
-        enrollment.enrollment_id,
-      );
-      rows.push({
+    const eligibility = await this.eligibility.calculateForEnrollments(
+      latest.map((enrollment) => enrollment.enrollment_id),
+    );
+    return latest.map((enrollment) => {
+      const result = eligibility.get(enrollment.enrollment_id);
+      return {
         class_id: enrollment.class_id,
         name: enrollment.classes.name,
         status: enrollment.investiture_status,
         progress_percent: result?.overall_progress ?? 0,
         sections_completed: result?.investiture_progress.completed ?? 0,
         sections_total: result?.investiture_progress.total ?? 0,
-      });
-    }
-    return rows;
+      };
+    });
   }
 
   private async honorCounts(
