@@ -1,4 +1,5 @@
 import { Test } from '@nestjs/testing';
+import type { Prisma } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import { FinanceScoreService } from './finance-score';
 
@@ -12,8 +13,9 @@ describe('FinanceScoreService', () => {
   let svc: FinanceScoreService;
   let prisma: { $queryRaw: jest.Mock };
 
-  const rows = (months: Record<number, boolean>) =>
+  const rows = (months: Record<number, boolean>, clubId = 42) =>
     Object.entries(months).map(([m, has]) => ({
+      club_id: clubId,
       month: Number(m),
       has_movement: has,
     }));
@@ -73,8 +75,8 @@ describe('FinanceScoreService', () => {
       prisma.$queryRaw.mockResolvedValueOnce([
         ...rows({ 1: true, 2: true, 3: true, 4: true, 5: true, 6: true }),
         ...rows({ 7: true, 8: true, 9: true, 10: true, 11: true, 12: true }),
-        { month: 12, has_movement: true },
-        { month: 13, has_movement: true },
+        { club_id: 42, month: 12, has_movement: true },
+        { club_id: 42, month: 13, has_movement: true },
       ]);
       expect(await svc.calc(42, 2026)).toBe(100);
     });
@@ -101,8 +103,34 @@ describe('FinanceScoreService', () => {
     it('passes club id and year as bound parameters', async () => {
       prisma.$queryRaw.mockResolvedValueOnce([]);
       await svc.getMonthsStatus(42, 2026);
-      const [, ...values] = prisma.$queryRaw.mock.calls[0];
-      expect(values).toEqual([42, 2026]);
+      const [, clubIds, year] = prisma.$queryRaw.mock.calls[0];
+      expect((clubIds as Prisma.Sql).values).toEqual([42]);
+      expect(year).toBe(2026);
+    });
+
+    it('splits the months of many clubs with one query', async () => {
+      prisma.$queryRaw.mockResolvedValueOnce([
+        ...rows({ 1: true, 2: false }, 42),
+        ...rows({ 1: false }, 43),
+      ]);
+
+      const result = await svc.getMonthsStatusByClub([42, 43, 44], 2026);
+
+      expect(prisma.$queryRaw).toHaveBeenCalledTimes(1);
+      expect(result).toEqual(
+        new Map([
+          [42, { monthsWithMovements: [1], missedMonths: [2] }],
+          [43, { monthsWithMovements: [], missedMonths: [1] }],
+          [44, { monthsWithMovements: [], missedMonths: [] }],
+        ]),
+      );
+    });
+
+    it('does not query without clubs', async () => {
+      await expect(svc.getMonthsStatusByClub([], 2026)).resolves.toEqual(
+        new Map(),
+      );
+      expect(prisma.$queryRaw).not.toHaveBeenCalled();
     });
 
     describe('SQL predicates', () => {

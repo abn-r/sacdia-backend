@@ -64,7 +64,7 @@ describe('FinanceReportsService', () => {
     firstMovementMonth: jest.fn(),
     aggregateByClub: jest.fn(),
   };
-  const mockScore = { getMonthsStatus: jest.fn() };
+  const mockScore = { getMonthsStatusByClub: jest.fn() };
   const mockAuth = { resolveUserAuthorization: jest.fn() };
   const mockResponsibles = { forSections: jest.fn() };
   const mockTranslation = {
@@ -716,10 +716,18 @@ describe('FinanceReportsService', () => {
           [6, totals(6, 200, 50, 150, 1)],
         ]),
       );
-      mockScore.getMonthsStatus.mockImplementation(async (id: number) => ({
-        monthsWithMovements: [1, 2],
-        missedMonths: id === 5 ? [3] : [3, 4],
-      }));
+      mockScore.getMonthsStatusByClub.mockImplementation(
+        async (ids: number[]) =>
+          new Map(
+            ids.map((id) => [
+              id,
+              {
+                monthsWithMovements: [1, 2],
+                missedMonths: id === 5 ? [3] : [3, 4],
+              },
+            ]),
+          ),
+      );
       mockPrisma.club_sections.findMany.mockResolvedValue([]);
       mockPrisma.financePeriodClosing.findMany.mockResolvedValue([]);
     });
@@ -862,16 +870,16 @@ describe('FinanceReportsService', () => {
       expect(result.meta).toMatchObject({ page: 1, limit: 100, total: 3 });
     });
 
-    it('reuses FinanceScoreService.getMonthsStatus for the requested year', async () => {
+    it('asks FinanceScoreService for all the clubs of the page at once', async () => {
       mockAuth.resolveUserAuthorization.mockResolvedValue(
         profile([{ role: 'director-lf' }], { localFieldId: 7 }),
       );
 
       await service.getOverview('lf-user', { year: 2026 });
 
-      expect(mockScore.getMonthsStatus).toHaveBeenCalledWith(5, 2026);
-      expect(mockScore.getMonthsStatus).toHaveBeenCalledWith(6, 2026);
-      expect(mockScore.getMonthsStatus).toHaveBeenCalledWith(7, 2026);
+      expect(mockScore.getMonthsStatusByClub.mock.calls).toEqual([
+        [[5, 6, 7], 2026],
+      ]);
     });
 
     it('a month narrows the totals to that month', async () => {
@@ -981,7 +989,7 @@ describe('FinanceReportsService', () => {
         totalPages: 2,
       });
       expect(result.totals.income).toBe(1200);
-      expect(mockScore.getMonthsStatus).toHaveBeenCalledTimes(1);
+      expect(mockScore.getMonthsStatusByClub.mock.calls).toEqual([[[7], 2026]]);
     });
   });
 });
