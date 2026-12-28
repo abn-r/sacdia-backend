@@ -17,6 +17,7 @@ import {
 import { SectionResponsiblesService } from '../common/authorization/section-responsibles.service';
 import { TranslationService } from '../common/services/translation.service';
 import { lazyModule } from '../common/utils/lazy-module';
+import { oneAtATime } from '../common/utils/one-at-a-time';
 import { PrismaService } from '../prisma/prisma.service';
 import { FinanceScoreService } from '../annual-folders/score-calculators/finance-score';
 import {
@@ -101,6 +102,9 @@ interface FinanceExportData {
  */
 @Injectable()
 export class FinanceReportsService {
+  /** An export holds up to FINANCE_EXPORT_MAX_ROWS rows and its whole file. */
+  private readonly exportTurn = oneAtATime();
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly aggregation: FinanceAggregationService,
@@ -227,11 +231,13 @@ export class FinanceReportsService {
     userSectionId?: number | null,
     requester?: FinanceExportRequester,
   ): Promise<FinanceExportFile> {
-    const data = await this.loadExportData(clubId, query, userSectionId);
-    if (query.format === 'pdf') {
-      return this.buildPdfExport(clubId, query, data, requester);
-    }
-    return this.buildXlsxExport(query, data);
+    return this.exportTurn(async () => {
+      const data = await this.loadExportData(clubId, query, userSectionId);
+      if (query.format === 'pdf') {
+        return this.buildPdfExport(clubId, query, data, requester);
+      }
+      return this.buildXlsxExport(query, data);
+    });
   }
 
   /** Single data source of the export, shared by the xlsx and pdf builders. */
