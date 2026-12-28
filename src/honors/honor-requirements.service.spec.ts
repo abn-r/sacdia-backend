@@ -2,6 +2,7 @@ import { HonorRequirementsService } from './honor-requirements.service';
 
 describe('HonorRequirementsService change tracking', () => {
   const mockPrisma = {
+    honors: { findUnique: jest.fn().mockResolvedValue({ honor_id: 20 }) },
     honor_requirements: {
       findUnique: jest.fn(),
       findMany: jest.fn(),
@@ -46,6 +47,10 @@ describe('HonorRequirementsService change tracking', () => {
       mockPrisma as any,
       fileStorage as any,
       guardianNotifications as any,
+      {
+        getEpoch: () => Promise.resolve(0),
+        getOrSet: (_key: string, loader: () => Promise<unknown>) => loader(),
+      } as any,
     );
     mockPrisma.honor_requirements.findUnique.mockResolvedValue({
       requirement_id: 7,

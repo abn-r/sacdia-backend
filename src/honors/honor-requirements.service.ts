@@ -6,6 +6,11 @@ import {
 } from '../common/errors/app.exception';
 import { ErrorCode } from '../common/errors/error-codes';
 import { PrismaService } from '../prisma/prisma.service';
+import {
+  CATALOG_CACHE_KEYS,
+  CatalogCacheService,
+  HONOR_REQUIREMENTS_CACHE_NAMESPACE,
+} from '../catalogs/catalog-cache.service';
 import type { FileStorageService } from '../common/services/file-storage.service';
 import {
   FILE_STORAGE_SERVICE,
@@ -65,6 +70,7 @@ export class HonorRequirementsService {
     @Inject(FILE_STORAGE_SERVICE)
     private readonly fileStorageService: FileStorageService,
     private readonly guardianNotifications: GuardianNotificationsService,
+    private readonly catalogCache: CatalogCacheService,
   ) {}
 
   // ========================================
@@ -72,21 +78,37 @@ export class HonorRequirementsService {
   // ========================================
 
   async getRequirements(honorId: number) {
-    const honor = await this.prisma.honors.findUnique({
-      where: { honor_id: honorId },
-      select: { honor_id: true },
-    });
-
-    if (!honor) {
-      throw new AppNotFoundException(ErrorCode.HONOR_NOT_FOUND);
-    }
-
-    const allRequirements = await this.prisma.honor_requirements.findMany({
-      where: { honor_id: honorId, active: true },
-      orderBy: { requirement_number: 'asc' },
-    });
-
+    const allRequirements = await this.loadRequirements(honorId);
     return buildRequirementTree(allRequirements, (req) => req);
+  }
+
+  /**
+   * Active requirements of an honor, cached, to show them. Checks that decide
+   * on a user's progress read the database instead.
+   */
+  private async loadRequirements(honorId: number) {
+    const epoch = await this.catalogCache.getEpoch(
+      HONOR_REQUIREMENTS_CACHE_NAMESPACE,
+    );
+    return this.catalogCache.getOrSet(
+      CATALOG_CACHE_KEYS.HONOR_REQUIREMENTS(epoch, honorId),
+      async () => {
+        const [honor, requirements] = await Promise.all([
+          this.prisma.honors.findUnique({
+            where: { honor_id: honorId },
+            select: { honor_id: true },
+          }),
+          this.prisma.honor_requirements.findMany({
+            where: { honor_id: honorId, active: true },
+            orderBy: { requirement_number: 'asc' },
+          }),
+        ]);
+        if (!honor) {
+          throw new AppNotFoundException(ErrorCode.HONOR_NOT_FOUND);
+        }
+        return requirements;
+      },
+    );
   }
 
   // ========================================
@@ -102,13 +124,9 @@ export class HonorRequirementsService {
     if (!userHonor) {
       throw new AppNotFoundException(ErrorCode.HONOR_USER_NOT_ENROLLED);
     }
-    const requirements = await this.prisma.honor_requirements.findMany({
-      where: { honor_id: honorId, active: true },
-      orderBy: { requirement_number: 'asc' },
-    });
-
-    const progressRows =
-      await this.prisma.user_honor_requirement_progress.findMany({
+    const [requirements, progressRows] = await Promise.all([
+      this.loadRequirements(honorId),
+      this.prisma.user_honor_requirement_progress.findMany({
         where: { user_honor_id: userHonor.user_honor_id, active: true },
         include: {
           requirement_evidence: {
@@ -116,7 +134,8 @@ export class HonorRequirementsService {
             orderBy: { created_at: 'asc' },
           },
         },
-      });
+      }),
+    ]);
 
     const progressByRequirement = new Map(
       progressRows.map((p) => [p.requirement_id, p]),

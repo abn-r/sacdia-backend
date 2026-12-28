@@ -117,6 +117,8 @@ export const CATALOG_CACHE_KEYS = {
     classId: number;
   }) =>
     `cache:catalogs:classes:detail:e${params.epoch}:h${params.honorsEpoch}:${params.locale}:${params.classId}`,
+  HONOR_REQUIREMENTS: (epoch: number, honorId: number) =>
+    `cache:catalogs:honor_requirements:e${epoch}:${honorId}`,
 } as const;
 
 /** Namespace used by honors catalog keys + epoch invalidation. */
@@ -132,10 +134,17 @@ export const FINANCE_CACHE_NAMESPACE = 'finance_categories';
  */
 export const CLASSES_CACHE_NAMESPACE = 'classes';
 
+/**
+ * Requirements of each honor. Apart from `honors` so that editing one does not
+ * drop the honors lists.
+ */
+export const HONOR_REQUIREMENTS_CACHE_NAMESPACE = 'honor_requirements';
+
 const EPOCH_NAMESPACES = [
   HONORS_CACHE_NAMESPACE,
   FINANCE_CACHE_NAMESPACE,
   CLASSES_CACHE_NAMESPACE,
+  HONOR_REQUIREMENTS_CACHE_NAMESPACE,
 ] as const;
 
 /**

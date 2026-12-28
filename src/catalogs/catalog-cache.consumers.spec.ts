@@ -1,6 +1,8 @@
+import { AdminHonorsService } from '../admin/admin-honors.service';
 import { AdminPhaseECatalogsService } from '../admin/admin-phase-e-catalogs.service';
 import { ClassesService } from '../classes/classes.service';
 import { ErrorCode } from '../common/errors/error-codes';
+import { HonorRequirementsService } from '../honors/honor-requirements.service';
 import {
   CatalogCacheService,
   CLASSES_CACHE_NAMESPACE,
@@ -128,6 +130,95 @@ describe('catalog reads served from the cache', () => {
       await write(admin);
       await classes.findOne(7);
       expect(findClass).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  describe('honor requirements', () => {
+    const findRequirements = jest.fn();
+    const findHonor = jest.fn();
+    let requirements: HonorRequirementsService;
+    const rows = [
+      { requirement_id: 1, parent_id: null, requirement_number: 1 },
+      { requirement_id: 2, parent_id: 1, requirement_number: 2 },
+    ];
+
+    beforeEach(() => {
+      findRequirements.mockReset().mockResolvedValue(rows);
+      findHonor.mockReset().mockResolvedValue({ honor_id: 20 });
+      requirements = build(HonorRequirementsService, {
+        prisma: {
+          honors: { findUnique: findHonor },
+          honor_requirements: { findMany: findRequirements },
+          users_honors: {
+            findFirst: jest.fn().mockResolvedValue({ user_honor_id: 5 }),
+          },
+          user_honor_requirement_progress: {
+            findMany: jest.fn().mockResolvedValue([]),
+          },
+        },
+        catalogCache,
+      });
+    });
+
+    it('reads them once for the tree and the progress of any user', async () => {
+      const tree = await requirements.getRequirements(20);
+      expect(tree).toEqual([
+        { ...rows[0], children: [{ ...rows[1], children: [] }] },
+      ]);
+      expect(await requirements.getRequirements(20)).toEqual(tree);
+      await requirements.getUserProgress('u1', 20);
+      await requirements.getUserProgress('u2', 20);
+      expect(findRequirements).toHaveBeenCalledTimes(1);
+
+      await requirements.getRequirements(21);
+      expect(findRequirements).toHaveBeenCalledTimes(2);
+    });
+
+    it('does not remember an honor that does not exist', async () => {
+      findHonor.mockResolvedValueOnce(null);
+      await expect(requirements.getRequirements(20)).rejects.toMatchObject({
+        code: ErrorCode.HONOR_NOT_FOUND,
+      });
+      await expect(requirements.getRequirements(20)).resolves.toHaveLength(1);
+    });
+
+    it('reads them again after each kind of change', async () => {
+      const table = {
+        findUnique: jest
+          .fn()
+          .mockResolvedValue({ requirement_id: 1, active: true }),
+        create: jest.fn().mockResolvedValue({}),
+        update: jest.fn().mockResolvedValue({}),
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+      };
+      const prisma = {
+        honors: { findUnique: jest.fn().mockResolvedValue({ honor_id: 20 }) },
+        honor_requirements: table,
+        $transaction: (work: unknown) =>
+          typeof work === 'function'
+            ? (work as (tx: unknown) => unknown)(prisma)
+            : Promise.all(work as Promise<unknown>[]),
+      };
+      const admin = build(AdminHonorsService, { prisma, catalogCache });
+      const writes: Array<() => Promise<unknown>> = [
+        () =>
+          admin.createRequirement({
+            honorId: 20,
+            requirementNumber: 3,
+            requirementText: 'x',
+          }),
+        () => admin.updateRequirement(1, { requirementText: 'y' }),
+        () => admin.deleteRequirement(1),
+        () => admin.reorderRequirements(20, { requirementIds: [2, 1] }),
+        () => admin.batchReview({ requirementIds: [1], approved: true }),
+      ];
+
+      await requirements.getRequirements(20);
+      for (const [index, write] of writes.entries()) {
+        await write();
+        await requirements.getRequirements(20);
+        expect(findRequirements).toHaveBeenCalledTimes(index + 2);
+      }
     });
   });
 });

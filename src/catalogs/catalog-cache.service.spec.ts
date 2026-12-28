@@ -245,8 +245,9 @@ describe('CatalogCacheService', () => {
         'cache:catalogs:districts:lf:456',
       ]);
       expect(cacheManager.del).not.toHaveBeenCalled();
-      // 2 deleted keys + 1 epoch bump per namespace (honors, finance, classes).
-      expect(service.getMetrics().invalidations).toBe(5);
+      // 2 deleted keys + 1 epoch bump per namespace (honors, finance, classes,
+      // honor requirements).
+      expect(service.getMetrics().invalidations).toBe(6);
     });
 
     it('deletes all known static catalog keys', async () => {
