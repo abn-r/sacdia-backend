@@ -395,8 +395,8 @@ describe('BetterAuthService', () => {
       const { svc } = buildService();
 
       // Use a real bcrypt hash for the password check
-      const bcrypt = require('bcryptjs');
-      const realHash = await bcrypt.hash('Password123!', 12);
+      const bcrypt = require('@node-rs/bcrypt');
+      const realHash = await bcrypt.hash('Password123!', { cost: 12 });
       const accountWithRealHash = { ...mockDbAccount, password: realHash };
 
       mockUsersFindUnique.mockResolvedValue(mockDbUser);
@@ -418,11 +418,43 @@ describe('BetterAuthService', () => {
       });
     });
 
+    it.each([
+      ['$2b$', 'Contraseña123!', true],
+      ['$2a$', 'Contraseña123!', true],
+      ['$2b$', 'Contraseña123', false],
+    ])(
+      'checks a stored %s hash created by bcryptjs against "%s": %s',
+      async (prefix, password, accepted) => {
+        const { svc } = buildService();
+        // Every password saved before the switch to the native library.
+        const stored =
+          '$2b$12$bCcQwXWiWfG9caaESDtIMe0M4Yas9yrCC/jzv/n0A/4BHS75QdA0u';
+
+        mockUsersFindUnique.mockResolvedValue(mockDbUser);
+        mockAccountFindFirst.mockResolvedValue({
+          ...mockDbAccount,
+          password: stored.replace('$2b$', () => prefix),
+        });
+        mockSessionCreate.mockResolvedValue(mockDbSession);
+
+        const login = svc.signInWithIdentifier('test@example.com', password);
+        if (accepted) {
+          await expect(login).resolves.toMatchObject({
+            accessToken: 'mocked-sacdia-jwt',
+          });
+        } else {
+          await expect(login).rejects.toMatchObject({
+            code: ErrorCode.AUTH_INVALID_CREDENTIALS,
+          });
+        }
+      },
+    );
+
     it('should persist the request IP and User-Agent on the session row', async () => {
       const { svc } = buildService();
 
-      const bcrypt = require('bcryptjs');
-      const realHash = await bcrypt.hash('Password123!', 12);
+      const bcrypt = require('@node-rs/bcrypt');
+      const realHash = await bcrypt.hash('Password123!', { cost: 12 });
 
       mockUsersFindUnique.mockResolvedValue(mockDbUser);
       mockAccountFindFirst.mockResolvedValue({
@@ -469,8 +501,8 @@ describe('BetterAuthService', () => {
     it('should throw UnauthorizedException when password is wrong', async () => {
       const { svc } = buildService();
 
-      const bcrypt = require('bcryptjs');
-      const realHash = await bcrypt.hash('CorrectPassword!', 12);
+      const bcrypt = require('@node-rs/bcrypt');
+      const realHash = await bcrypt.hash('CorrectPassword!', { cost: 12 });
       const accountWithRealHash = { ...mockDbAccount, password: realHash };
 
       mockUsersFindUnique.mockResolvedValue(mockDbUser);
@@ -487,7 +519,7 @@ describe('BetterAuthService', () => {
   // ---------------------------------------------------------------------------
 
   describe('signInWithIdentifier (handles and uniform failures)', () => {
-    const bcrypt = require('bcryptjs');
+    const bcrypt = require('@node-rs/bcrypt');
     const HANDLE = 'ana-7kq4m9tx';
     const handleUser = { ...mockDbUser, user_id: 'teen-uuid-1', email: null };
 
@@ -495,7 +527,7 @@ describe('BetterAuthService', () => {
       return {
         ...mockDbAccount,
         userId: handleUser.user_id,
-        password: await bcrypt.hash(password, 12),
+        password: await bcrypt.hash(password, { cost: 12 }),
       };
     }
 
@@ -751,7 +783,7 @@ describe('BetterAuthService', () => {
 
       it('the dummy hash is a valid bcrypt hash at the same cost as real ones', () => {
         expect(DUMMY_BCRYPT_HASH).toMatch(/^\$2[aby]\$12\$[./A-Za-z0-9]{53}$/);
-        expect(bcrypt.getRounds(DUMMY_BCRYPT_HASH)).toBe(12);
+        expect(bcrypt.parseOptions(DUMMY_BCRYPT_HASH).cost).toBe(12);
       });
     });
 
@@ -2226,8 +2258,8 @@ describe('BetterAuthService', () => {
   describe('updateOwnPassword', () => {
     it('should reject when current password is wrong', async () => {
       const { svc } = buildService();
-      const bcrypt = require('bcryptjs');
-      const realHash = await bcrypt.hash('CorrectPassword123!', 12);
+      const bcrypt = require('@node-rs/bcrypt');
+      const realHash = await bcrypt.hash('CorrectPassword123!', { cost: 12 });
 
       mockAccountFindFirst.mockResolvedValue({
         ...mockDbAccount,
@@ -2246,8 +2278,8 @@ describe('BetterAuthService', () => {
 
     it('should update hash when current password is correct', async () => {
       const { svc } = buildService();
-      const bcrypt = require('bcryptjs');
-      const realHash = await bcrypt.hash('CurrentPassword123!', 12);
+      const bcrypt = require('@node-rs/bcrypt');
+      const realHash = await bcrypt.hash('CurrentPassword123!', { cost: 12 });
 
       mockAccountFindFirst.mockResolvedValue({
         ...mockDbAccount,

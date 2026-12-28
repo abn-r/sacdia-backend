@@ -12,7 +12,7 @@ import {
 } from '../common/errors/app.exception';
 import { ErrorCode } from '../common/errors/error-codes';
 import { JwtService } from '@nestjs/jwt';
-import * as bcrypt from 'bcryptjs';
+import * as bcrypt from '@node-rs/bcrypt';
 import type { Prisma } from '@prisma/client';
 import { randomUUID, randomBytes } from 'crypto';
 import { generateSecret, generateURI, verifySync } from 'otplib';
@@ -438,11 +438,11 @@ export class BetterAuthService implements IBetterAuthService {
     // uses AUTH_EMAIL_ALREADY_IN_USE on its own preflight.
     const existing = await this.prisma.users.findUnique({ where: { email } });
     if (existing) {
-      await bcrypt.hash(password, BCRYPT_ROUNDS);
+      await bcrypt.hash(password, { cost: BCRYPT_ROUNDS });
       throw new AppUnauthorizedException(ErrorCode.AUTH_INVALID_CREDENTIALS);
     }
 
-    const hashedPassword = await bcrypt.hash(password, BCRYPT_ROUNDS);
+    const hashedPassword = await bcrypt.hash(password, { cost: BCRYPT_ROUNDS });
 
     const userId = randomUUID();
     let dbUser;
@@ -1086,7 +1086,9 @@ export class BetterAuthService implements IBetterAuthService {
       );
     }
 
-    const hashedPassword = await bcrypt.hash(newPassword, BCRYPT_ROUNDS);
+    const hashedPassword = await bcrypt.hash(newPassword, {
+      cost: BCRYPT_ROUNDS,
+    });
     await this.prisma.$transaction([
       this.prisma.account.update({
         where: { id: dbAccount.id },
@@ -1228,7 +1230,9 @@ export class BetterAuthService implements IBetterAuthService {
       throw new AppBadRequestException(ErrorCode.AUTH_INVITATION_TOKEN_INVALID);
     }
 
-    const hashedPassword = await bcrypt.hash(newPassword, BCRYPT_ROUNDS);
+    const hashedPassword = await bcrypt.hash(newPassword, {
+      cost: BCRYPT_ROUNDS,
+    });
     await this.prisma.$transaction([
       this.prisma.account.update({
         where: { id: dbAccount.id },
@@ -1293,7 +1297,9 @@ export class BetterAuthService implements IBetterAuthService {
       throw new AppNotFoundException(ErrorCode.USER_NOT_FOUND);
     }
 
-    const hashedPassword = await bcrypt.hash(newPassword, BCRYPT_ROUNDS);
+    const hashedPassword = await bcrypt.hash(newPassword, {
+      cost: BCRYPT_ROUNDS,
+    });
     await this.prisma.account.update({
       where: { id: dbAccount.id },
       data: { password: hashedPassword },
@@ -1416,7 +1422,7 @@ export class BetterAuthService implements IBetterAuthService {
         .slice(0, 8)
         .toUpperCase();
       plain.push(code);
-      hashed.push(await bcrypt.hash(code, BCRYPT_ROUNDS));
+      hashed.push(await bcrypt.hash(code, { cost: BCRYPT_ROUNDS }));
     }
 
     return { plain, hashed };

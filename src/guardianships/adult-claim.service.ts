@@ -1,7 +1,7 @@
 import { HttpStatus, Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import type { Prisma } from '@prisma/client';
-import * as bcrypt from 'bcryptjs';
+import * as bcrypt from '@node-rs/bcrypt';
 import { randomUUID } from 'node:crypto';
 import { ActingForCache } from '../auth/acting-for/acting-for.cache';
 import { AuditLogsService } from '../audit-logs/audit-logs.service';
@@ -111,7 +111,9 @@ export class AdultClaimService {
       throw invalidCode();
     }
     // Slow: before the transaction and its lock.
-    const passwordHash = await bcrypt.hash(dto.password, BCRYPT_ROUNDS);
+    const passwordHash = await bcrypt.hash(dto.password, {
+      cost: BCRYPT_ROUNDS,
+    });
 
     let claim: { dependentId: string; issuerId: string };
     try {

@@ -1,5 +1,5 @@
 import { HttpStatus } from '@nestjs/common';
-import * as bcrypt from 'bcryptjs';
+import * as bcrypt from '@node-rs/bcrypt';
 import { ErrorCode } from '../common/errors/error-codes';
 import { DependentActionLimiter } from './dependent-action-limiter';
 import { GuardianPowersPolicy } from './guardian-powers.policy';
@@ -9,7 +9,7 @@ import {
   SupervisedLoginsService,
 } from './supervised-logins.service';
 
-// Real bcryptjs at cost 12 (pure JS): several hashes per test can pass the 5 s
+// Real bcrypt at cost 12: several hashes per test can pass the 5 s
 // default when the machine is busy (CI, parallel workers).
 jest.setTimeout(30_000);
 

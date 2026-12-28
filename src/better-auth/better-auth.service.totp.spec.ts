@@ -1,7 +1,7 @@
 import { Logger } from '@nestjs/common';
 import { randomBytes } from 'crypto';
 import { generateSecret, generateSync } from 'otplib';
-import * as bcrypt from 'bcryptjs';
+import * as bcrypt from '@node-rs/bcrypt';
 import { ErrorCode } from '../common/errors/error-codes';
 import { encryptTotpSecret } from '../common/crypto/totp-secret-cipher';
 import { BetterAuthService, totpIdentifier } from './better-auth.service';
@@ -40,7 +40,7 @@ describe('BetterAuthService TOTP storage', () => {
     jest.clearAllMocks();
     process.env.TOTP_ENCRYPTION_KEY = key.toString('base64');
     mockPrisma.account.findFirst.mockResolvedValue({
-      password: bcrypt.hashSync('Pass123!', 4),
+      password: bcrypt.hashSync('Pass123!', { cost: 4 }),
     });
     mockPrisma.users.findUnique.mockResolvedValue({ email: 'a@b.com' });
     mockPrisma.verification.updateMany.mockResolvedValue({ count: 1 });

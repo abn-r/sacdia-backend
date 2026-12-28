@@ -1,6 +1,6 @@
 import { HttpStatus, Inject, Injectable, Logger } from '@nestjs/common';
 import type { Prisma } from '@prisma/client';
-import * as bcrypt from 'bcryptjs';
+import * as bcrypt from '@node-rs/bcrypt';
 import { randomUUID } from 'node:crypto';
 import {
   getAuditCorrelationId,
@@ -237,7 +237,9 @@ export class SupervisedLoginsService {
     assertPasswordPolicy(dto.password);
 
     // Hashing is slow: do it before taking the lock.
-    const passwordHash = await bcrypt.hash(dto.password, BCRYPT_ROUNDS);
+    const passwordHash = await bcrypt.hash(dto.password, {
+      cost: BCRYPT_ROUNDS,
+    });
     const email =
       dto.method === 'email' ? normalizeEmail(dto.email ?? '') : null;
 
@@ -569,7 +571,7 @@ export class SupervisedLoginsService {
         throw unprocessable(ErrorCode.SUPERVISED_LOGIN_PASSWORD_INVALID);
       }
       assertPasswordPolicy(dto.password);
-      passwordHash = await bcrypt.hash(dto.password, BCRYPT_ROUNDS);
+      passwordHash = await bcrypt.hash(dto.password, { cost: BCRYPT_ROUNDS });
     }
 
     const view = await this.prisma.$transaction(async (tx) => {
@@ -675,7 +677,7 @@ export class SupervisedLoginsService {
         throw unprocessable(ErrorCode.SUPERVISED_LOGIN_PASSWORD_INVALID);
       }
       assertPasswordPolicy(dto.password);
-      passwordHash = await bcrypt.hash(dto.password, BCRYPT_ROUNDS);
+      passwordHash = await bcrypt.hash(dto.password, { cost: BCRYPT_ROUNDS });
     }
 
     const outcome = await this.prisma.$transaction(async (tx) => {

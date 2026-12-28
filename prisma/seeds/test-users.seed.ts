@@ -23,7 +23,7 @@ import 'dotenv/config';
 import { PrismaClient } from '@prisma/client';
 import { PrismaPg } from '@prisma/adapter-pg';
 import pg from 'pg';
-import * as bcrypt from 'bcryptjs';
+import * as bcrypt from '@node-rs/bcrypt';
 import { randomUUID } from 'crypto';
 import { seedCoordinatorTerritories } from './coordinator-territories';
 
@@ -405,7 +405,7 @@ async function main() {
   console.log('=== SACDIA Test Users Seed ===\n');
 
   // Hash once, reuse for all users
-  const passwordHash = await bcrypt.hash(PASSWORD, BCRYPT_ROUNDS);
+  const passwordHash = await bcrypt.hash(PASSWORD, { cost: BCRYPT_ROUNDS });
   console.log(`Password: ${PASSWORD} (hashed with bcrypt cost ${BCRYPT_ROUNDS})\n`);
 
   // Resolve ecclesiastical year start_date for club assignments (stable for idempotency)

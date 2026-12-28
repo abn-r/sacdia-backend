@@ -1,5 +1,5 @@
 import { Test, TestingModule } from '@nestjs/testing';
-import * as bcrypt from 'bcryptjs';
+import * as bcrypt from '@node-rs/bcrypt';
 import { AccountDeletionService } from './account-deletion.service';
 import { PrismaService } from '../prisma/prisma.service';
 import {
@@ -21,7 +21,7 @@ import {
   GOOGLE_ID_TOKEN_VERIFIER,
 } from './social-sign-in/social-sign-in.types';
 
-jest.mock('bcryptjs');
+jest.mock('@node-rs/bcrypt');
 const bcryptMock = bcrypt as jest.Mocked<typeof bcrypt>;
 
 const USER_ID = '00000000-0000-0000-0000-000000000001';

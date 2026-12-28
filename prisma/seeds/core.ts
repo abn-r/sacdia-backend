@@ -21,7 +21,7 @@ import 'dotenv/config';
 import { Prisma, PrismaClient } from '@prisma/client';
 import { PrismaPg } from '@prisma/adapter-pg';
 import pg from 'pg';
-import * as bcrypt from 'bcryptjs';
+import * as bcrypt from '@node-rs/bcrypt';
 import { randomUUID } from 'crypto';
 import { seedBasicPathfinderStaffTraining } from './certifications/basic-pathfinder-staff-training.seed';
 
@@ -877,7 +877,7 @@ async function seedCore(prisma: PrismaClient, dryRun: boolean) {
   return prisma.$transaction(
     async (tx) => {
       const summary = emptySummary();
-      const passwordHash = await bcrypt.hash(DEFAULT_PASSWORD, BCRYPT_ROUNDS);
+      const passwordHash = await bcrypt.hash(DEFAULT_PASSWORD, { cost: BCRYPT_ROUNDS });
       const roleIds = await resolveRoleIds(tx);
       const { club, sections } = await resolveTargetSections(tx);
       const year = await resolveOperationalYear(tx);
