@@ -45,6 +45,7 @@ import {
   CatalogCacheService,
   CATALOG_CACHE_KEYS,
   CLASSES_CACHE_NAMESPACE,
+  HONORS_CACHE_NAMESPACE,
 } from '../catalogs/catalog-cache.service';
 import { businessToday } from '../common/clock/business-today';
 
@@ -414,6 +415,17 @@ export class ClassesService {
 
   async findOne(classId: number) {
     const locale = this.translationService.getCurrentLocale();
+    const [epoch, honorsEpoch] = await Promise.all([
+      this.catalogCache.getEpoch(CLASSES_CACHE_NAMESPACE),
+      this.catalogCache.getEpoch(HONORS_CACHE_NAMESPACE),
+    ]);
+    return this.catalogCache.getOrSet(
+      CATALOG_CACHE_KEYS.CLASS_DETAIL({ epoch, honorsEpoch, locale, classId }),
+      () => this.loadClassDetail(classId, locale),
+    );
+  }
+
+  private async loadClassDetail(classId: number, locale: string) {
     const classData = await this.prisma.classes.findUnique({
       where: { class_id: classId },
       include: {
