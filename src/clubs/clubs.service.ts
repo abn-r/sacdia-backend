@@ -47,6 +47,8 @@ import {
   AppNotFoundException,
 } from '../common/errors/app.exception';
 import { ErrorCode } from '../common/errors/error-codes';
+import { findSectionReference } from '../common/reference-data/reference-data';
+import { forgetReferenceData } from '../common/reference-data/reference-memory';
 import {
   clubTypeSectionName,
   findMasterGuidesClubTypeId,
@@ -450,6 +452,7 @@ export class ClubsService {
 
       return created;
     });
+    forgetReferenceData(this.prisma, 'clubs');
     await this.scopeCache.invalidateAll();
 
     void this.auditLogs
@@ -508,6 +511,7 @@ export class ClubsService {
         modified_at: new Date(),
       },
     });
+    forgetReferenceData(this.prisma, 'clubs');
     await this.scopeCache.invalidateAll();
 
     const changes: Record<string, { from: unknown; to: unknown }> = {};
@@ -544,6 +548,7 @@ export class ClubsService {
       where: { club_id: clubId },
       data: { active: false, modified_at: new Date() },
     });
+    forgetReferenceData(this.prisma, 'clubs');
     await this.scopeCache.invalidateAll();
 
     void this.auditLogs
@@ -569,6 +574,7 @@ export class ClubsService {
       where: { club_id: clubId },
       data: { active: true, modified_at: new Date() },
     });
+    forgetReferenceData(this.prisma, 'clubs');
     await this.scopeCache.invalidateAll();
 
     if (current.active !== true) {
@@ -655,6 +661,7 @@ export class ClubsService {
       },
       include: { club_types: { select: { name: true } } },
     });
+    forgetReferenceData(this.prisma, 'clubs');
     await this.scopeCache.invalidateAll();
 
     void this.auditLogs
@@ -719,6 +726,7 @@ export class ClubsService {
       },
       include: { club_types: { select: { name: true } } },
     });
+    forgetReferenceData(this.prisma, 'clubs');
     await this.scopeCache.invalidateAll();
 
     if (current) {
@@ -814,10 +822,7 @@ export class ClubsService {
     clubId: number,
     sectionId: number,
   ): Promise<{ club_type_id: number | null }> {
-    const section = await this.prisma.club_sections.findUnique({
-      where: { club_section_id: sectionId },
-      select: { main_club_id: true, club_type_id: true },
-    });
+    const section = await findSectionReference(this.prisma, sectionId);
     if (!section || section.main_club_id !== clubId) {
       throw new AppNotFoundException(ErrorCode.CLUB_SECTION_NOT_FOUND);
     }

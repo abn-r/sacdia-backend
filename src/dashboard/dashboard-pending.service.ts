@@ -33,6 +33,7 @@ import type {
   PendingSeverity,
   PendingUninsuredMembersItem,
 } from './dashboard-pending.types';
+import { findSystemConfigValue } from '../common/reference-data/reference-data';
 
 const APPROVE_PERMISSION = 'club_members:approve';
 const CONSENT_VERIFY_PERMISSION = 'consent:verify';
@@ -389,11 +390,11 @@ export class DashboardPendingService {
   }
 
   private async resolveDueDay(): Promise<number> {
-    const config = await this.prisma.system_config.findUnique({
-      where: { config_key: DUE_DAY_CONFIG_KEY },
-      select: { config_value: true },
-    });
-    const parsed = config ? Number(config.config_value) : DEFAULT_DUE_DAY;
+    const configured = await findSystemConfigValue(
+      this.prisma,
+      DUE_DAY_CONFIG_KEY,
+    );
+    const parsed = configured === null ? DEFAULT_DUE_DAY : Number(configured);
     return Number.isInteger(parsed) && parsed >= 1 && parsed <= 28
       ? parsed
       : DEFAULT_DUE_DAY;

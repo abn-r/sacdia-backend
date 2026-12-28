@@ -45,6 +45,7 @@ import type { PreparedOrder, PurposeFulfillment } from './fulfillment/ports';
 import type { OrderActor } from './order-actor';
 import { assertTransition, dueOrdersWhere, isOrderDue } from './state-machine';
 import { escapeLikeWildcards } from '../common/utils/escape-like';
+import { findSectionReference } from '../common/reference-data/reference-data';
 
 type OrderPurpose = 'INSURANCE' | 'CAMPOREE';
 
@@ -269,13 +270,10 @@ export class FieldPaymentOrdersService {
       throw new AppForbiddenException(ErrorCode.FIELD_PAYMENT_ORDER_FORBIDDEN);
     }
 
-    const sectionRow = await this.prisma.club_sections.findUnique({
-      where: { club_section_id: section.club_section_id },
-      select: {
-        club_type_id: true,
-        clubs: { select: { local_field_id: true } },
-      },
-    });
+    const sectionRow = await findSectionReference(
+      this.prisma,
+      section.club_section_id,
+    );
     const localFieldId = sectionRow?.clubs?.local_field_id;
     if (!sectionRow || typeof localFieldId !== 'number') {
       throw new AppForbiddenException(ErrorCode.FIELD_PAYMENT_ORDER_FORBIDDEN);

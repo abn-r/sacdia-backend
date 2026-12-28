@@ -18,6 +18,7 @@ import {
   CATALOG_CACHE_KEYS,
 } from '../catalogs/catalog-cache.service';
 import { TranslationService } from '../common/services/translation.service';
+import { forgetReferenceData } from '../common/reference-data/reference-memory';
 import { CoordinatorScopeCache } from '../common/services/coordinator-scope-cache.service';
 import {
   CreateChurchDto,
@@ -148,6 +149,8 @@ export class AdminGeographyService {
       return created;
     });
 
+    forgetReferenceData(this.prisma, 'territory');
+
     this.logMutation('create', 'divisions', result.division_id, actorId);
 
     await this.catalogCache.invalidateMany([
@@ -222,6 +225,8 @@ export class AdminGeographyService {
       return updated;
     });
 
+    forgetReferenceData(this.prisma, 'territory');
+
     this.logMutation('update', 'divisions', divisionId, actorId);
 
     await this.catalogCache.invalidateMany([
@@ -247,6 +252,8 @@ export class AdminGeographyService {
       rows,
       ErrorCode.ADMIN_DIVISION_NOT_FOUND,
     );
+
+    forgetReferenceData(this.prisma, 'territory');
 
     this.logMutation('delete', 'divisions', divisionId, actorId);
 
@@ -297,6 +304,8 @@ export class AdminGeographyService {
 
       return created;
     });
+
+    forgetReferenceData(this.prisma, 'territory');
 
     this.logMutation('create', 'countries', result.country_id, actorId);
 
@@ -357,6 +366,8 @@ export class AdminGeographyService {
       return updated;
     });
 
+    forgetReferenceData(this.prisma, 'territory');
+
     this.logMutation('update', 'countries', countryId, actorId);
 
     await this.catalogCache.invalidateMany([
@@ -379,6 +390,8 @@ export class AdminGeographyService {
         modified_at: new Date(),
       },
     });
+
+    forgetReferenceData(this.prisma, 'territory');
 
     this.logMutation('delete', 'countries', countryId, actorId);
 
@@ -455,6 +468,8 @@ export class AdminGeographyService {
 
       return created;
     });
+
+    forgetReferenceData(this.prisma, 'territory');
 
     this.logMutation('create', 'unions', result.union_id, actorId);
 
@@ -551,6 +566,8 @@ export class AdminGeographyService {
       return updated;
     });
 
+    forgetReferenceData(this.prisma, 'territory');
+
     this.logMutation('update', 'unions', unionId, actorId);
 
     // Invalidate all union variants (original country, new country if changed)
@@ -575,6 +592,8 @@ export class AdminGeographyService {
         modified_at: new Date(),
       },
     });
+
+    forgetReferenceData(this.prisma, 'territory');
 
     this.logMutation('delete', 'unions', unionId, actorId);
 
@@ -658,6 +677,8 @@ export class AdminGeographyService {
       return created;
     });
 
+    forgetReferenceData(this.prisma, 'territory');
+
     this.logMutation('create', 'local_fields', result.local_field_id, actorId);
 
     await this.catalogCache.invalidateMany([
@@ -737,6 +758,7 @@ export class AdminGeographyService {
       return { updated, previousUnionId: existing.union_id };
     });
 
+    forgetReferenceData(this.prisma, 'territory');
     await this.coordinatorScopeCache.invalidateAll();
 
     this.logMutation(
@@ -770,6 +792,7 @@ export class AdminGeographyService {
       },
     });
 
+    forgetReferenceData(this.prisma, 'territory');
     await this.coordinatorScopeCache.invalidateAll();
 
     this.logMutation('delete', 'local_fields', localFieldId, actorId);
@@ -854,6 +877,7 @@ export class AdminGeographyService {
       return created;
     });
 
+    forgetReferenceData(this.prisma, 'territory');
     await this.coordinatorScopeCache.invalidateAll();
 
     this.logMutation('create', 'districts', result.districlub_type_id, actorId);
@@ -937,6 +961,7 @@ export class AdminGeographyService {
       return updated;
     });
 
+    forgetReferenceData(this.prisma, 'territory');
     await this.coordinatorScopeCache.invalidateAll();
 
     this.logMutation('update', 'districts', districtId, actorId);
@@ -963,6 +988,7 @@ export class AdminGeographyService {
       },
     });
 
+    forgetReferenceData(this.prisma, 'territory');
     await this.coordinatorScopeCache.invalidateAll();
 
     this.logMutation('delete', 'districts', districtId, actorId);
@@ -1036,6 +1062,8 @@ export class AdminGeographyService {
 
       return created;
     });
+
+    forgetReferenceData(this.prisma, 'territory');
 
     this.logMutation('create', 'churches', result.church_id, actorId);
 
@@ -1133,6 +1161,8 @@ export class AdminGeographyService {
       return updated;
     });
 
+    forgetReferenceData(this.prisma, 'territory');
+
     this.logMutation('update', 'churches', churchId, actorId);
 
     const keysToInvalidate = [CATALOG_CACHE_KEYS.CHURCHES()];
@@ -1158,6 +1188,8 @@ export class AdminGeographyService {
         modified_at: new Date(),
       },
     });
+
+    forgetReferenceData(this.prisma, 'territory');
 
     this.logMutation('delete', 'churches', churchId, actorId);
 

@@ -18,6 +18,10 @@ import {
   COORDINATOR_ROLES,
 } from '../common/authorization/role-sets';
 import { businessToday } from '../common/clock/business-today';
+import {
+  findSectionReference,
+  findYearCovering,
+} from '../common/reference-data/reference-data';
 
 const SECTION_WIDE_ROLE_NAMES = new Set([
   ClubRole.DIRECTOR,
@@ -531,17 +535,7 @@ export class ClassProgressScopeService {
       return ecclesiasticalYearId;
     }
 
-    const today = businessToday();
-    const year = await this.prisma.ecclesiastical_years.findFirst({
-      where: {
-        start_date: { lte: today },
-        end_date: { gte: today },
-      },
-      select: {
-        year_id: true,
-      },
-      orderBy: { start_date: 'desc' },
-    });
+    const year = await findYearCovering(this.prisma, businessToday());
 
     if (!year) {
       throw new AppNotFoundException(ErrorCode.CLASS_ACTIVE_YEAR_NOT_FOUND);
@@ -557,25 +551,18 @@ export class ClassProgressScopeService {
     club_section_id: number;
     club_type_id: number;
   }> {
-    const section = await this.prisma.club_sections.findFirst({
-      where: {
-        club_section_id: sectionId,
-        main_club_id: clubId,
-        active: true,
-      },
-      select: {
-        club_section_id: true,
-        club_type_id: true,
-      },
-    });
+    const section = await findSectionReference(this.prisma, sectionId);
 
-    if (!section) {
+    if (!section?.active || section.main_club_id !== clubId) {
       throw new AppNotFoundException(
         ErrorCode.CLASS_COUNSELOR_SECTION_NOT_FOUND,
       );
     }
 
-    return section;
+    return {
+      club_section_id: section.club_section_id,
+      club_type_id: section.club_type_id,
+    };
   }
 
   /**

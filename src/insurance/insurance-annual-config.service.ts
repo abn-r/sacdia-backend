@@ -12,6 +12,7 @@ import {
   InsuranceCoverageService,
   yearLabel,
 } from '../field-payment-orders/insurance-coverage.service';
+import { forgetReferenceData } from '../common/reference-data/reference-memory';
 import { PrismaService } from '../prisma/prisma.service';
 import type {
   InsuranceAnnualConfigView,
@@ -61,6 +62,7 @@ export class InsuranceAnnualConfigService {
       }
       throw error;
     }
+    forgetReferenceData(this.prisma, 'settings');
     return this.read(this.prisma, actor.localFieldId);
   }
 

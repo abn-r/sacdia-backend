@@ -9,6 +9,7 @@ import {
 } from './actor-territory-scope';
 import { ClubAssignmentEffectivityPolicy } from './club-assignment-effectivity.policy';
 import { classifyLocalFieldTimezone } from '../validators/iana-timezone.validator';
+import { rememberReference } from '../reference-data/reference-memory';
 
 /** Predicate that matches no club assignment. */
 const MATCH_NO_ASSIGNMENT: Prisma.club_role_assignmentsWhereInput = {
@@ -33,10 +34,16 @@ export class MemberTerritoryScopeService {
   async effectiveAssignmentForLocalField(
     localFieldId: number,
   ): Promise<Prisma.club_role_assignmentsWhereInput> {
-    const localField = await this.prisma.local_fields.findUnique({
-      where: { local_field_id: localFieldId },
-      select: { local_field_id: true, timezone: true },
-    });
+    const localField = await rememberReference(
+      this.prisma,
+      'territory',
+      `local-field-timezone:${localFieldId}`,
+      () =>
+        this.prisma.local_fields.findUnique({
+          where: { local_field_id: localFieldId },
+          select: { local_field_id: true, timezone: true },
+        }),
+    );
     const timezone = classifyLocalFieldTimezone(localField?.timezone);
     // No valid business timezone: the club path cannot be evaluated, so it
     // adds nobody (fail closed). Members placed by their own user row still
@@ -68,13 +75,23 @@ export class MemberTerritoryScopeService {
       return this.effectiveAssignmentForLocalField(scope.localFieldId);
     }
     if (scope.level === 'union' || scope.level === 'division') {
-      const candidates = await this.prisma.local_fields.findMany({
-        where: {
-          AND: [localFieldsWhereForActor(scope), { timezone: { not: null } }],
-        },
-        orderBy: { local_field_id: 'asc' },
-        select: { local_field_id: true, timezone: true },
-      });
+      const id = scope.level === 'union' ? scope.unionId : scope.divisionId;
+      const candidates = await rememberReference(
+        this.prisma,
+        'territory',
+        `timezone-candidates:${scope.level}:${id}`,
+        () =>
+          this.prisma.local_fields.findMany({
+            where: {
+              AND: [
+                localFieldsWhereForActor(scope),
+                { timezone: { not: null } },
+              ],
+            },
+            orderBy: { local_field_id: 'asc' },
+            select: { local_field_id: true, timezone: true },
+          }),
+      );
       for (const localField of candidates) {
         const timezone = classifyLocalFieldTimezone(localField.timezone);
         if (!timezone.ok) continue;

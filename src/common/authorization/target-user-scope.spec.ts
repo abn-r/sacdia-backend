@@ -36,7 +36,7 @@ describe('isTargetUserInActorScope', () => {
     users: { count: jest.fn() },
     club_role_assignments: { findMany: jest.fn(), count: jest.fn() },
     coordinator_assignments: { findFirst: jest.fn(), findMany: jest.fn() },
-    club_sections: { findFirst: jest.fn(), findMany: jest.fn() },
+    club_sections: { findUnique: jest.fn(), findMany: jest.fn() },
     coordination_zone_districts: { findMany: jest.fn() },
   };
   const memberScope = {
@@ -128,7 +128,7 @@ describe('isTargetUserInActorScope', () => {
     prisma.club_role_assignments.findMany.mockResolvedValue([
       { club_section_id: 7 },
     ]);
-    prisma.club_sections.findFirst.mockResolvedValue(null);
+    prisma.club_sections.findUnique.mockResolvedValue(null);
 
     await expect(check(resolvedFor(['coordinator']))).resolves.toBe(false);
     expect(prisma.club_role_assignments.findMany).toHaveBeenCalledWith(

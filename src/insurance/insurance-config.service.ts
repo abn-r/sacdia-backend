@@ -7,6 +7,7 @@ import {
 } from '../common/errors/app.exception';
 import { ErrorCode } from '../common/errors/error-codes';
 import { isIanaTimezone } from '../common/validators/iana-timezone.validator';
+import { forgetReferenceData } from '../common/reference-data/reference-memory';
 import { PrismaService } from '../prisma/prisma.service';
 import type {
   CreateInsuranceCycleDto,
@@ -134,7 +135,7 @@ export class InsuranceConfigService {
     }
 
     try {
-      return await this.db.insurance_cycle_configs.create({
+      const created = await this.db.insurance_cycle_configs.create({
         data: {
           insurance_product_id: dto.insurance_product_id,
           local_field_id: actor.localFieldId,
@@ -148,6 +149,8 @@ export class InsuranceConfigService {
           modified_by_id: actor.userId,
         },
       });
+      forgetReferenceData(this.prisma, 'settings');
+      return created;
     } catch (error) {
       if (this.isUniqueConstraintError(error)) {
         throw new AppConflictException(
@@ -200,7 +203,7 @@ export class InsuranceConfigService {
       await this.assertDeadlineInYear(deadline, cycle.ecclesiastical_year_id);
     }
 
-    return this.db.insurance_cycle_configs.update({
+    const updatedCycle = await this.db.insurance_cycle_configs.update({
       where: { insurance_cycle_config_id: cycleConfigId },
       data: {
         ...(dto.unit_cost !== undefined ? { unit_cost: dto.unit_cost } : {}),
@@ -210,6 +213,8 @@ export class InsuranceConfigService {
         modified_by_id: actor.userId,
       },
     });
+    forgetReferenceData(this.prisma, 'settings');
+    return updatedCycle;
   }
 
   private async findProductInActorField(

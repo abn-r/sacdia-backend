@@ -16,6 +16,7 @@ import {
   isActorSectionScopeEmpty,
 } from '../common/authorization/actor-section-scope';
 import { ActorSectionScopeService } from '../coordination/actor-section-scope.service';
+import { findSystemConfigValue } from '../common/reference-data/reference-data';
 
 type EntityType = 'class' | 'honor';
 
@@ -273,11 +274,12 @@ export class ValidationService {
 
   async checkInvestmentEligibility(userId: string) {
     // Read configurable threshold from system_config
-    const config = await this.prisma.system_config.findUnique({
-      where: { config_key: 'investiture.min_approval_percentage' },
-    });
+    const configured = await findSystemConfigValue(
+      this.prisma,
+      'investiture.min_approval_percentage',
+    );
 
-    const threshold = config ? parseFloat(config.config_value) : 80;
+    const threshold = configured === null ? 80 : parseFloat(configured);
 
     // Count approved vs total enrollments for the user
     const enrollments = await this.prisma.enrollments.findMany({

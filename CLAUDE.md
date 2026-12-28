@@ -49,6 +49,7 @@ La documentación funcional por módulo vive en `../docs/features/`.
   - blacklist JWT y lista de sesiones concurrentes.
   Invalidación en mutaciones admin. Endpoint manual: `POST /api/v1/admin/catalogs/cache/invalidate` (`catalogs:update`). Si Redis cae en runtime, lecturas de catálogo caen a DB.
 - BullMQ: colas `emails`, `notifications`, `achievements`, `background-jobs`, `master-honors` y `certificate-import-ocr`. HTTP encola recálculo de rankings y generate/regenerate de informe mensual (202; poll GET). Cron nightly de rankings sigue club-only. Sin Redis, esos HTTP corren inline; data export responde 503.
+- Datos de referencia en memoria del proceso (`src/common/reference-data/`): territorio y años eclesiásticos 5 min; clubes, secciones, tipos de club, `system_config` y ciclos de seguro 1 min. Solo con el `PrismaService` de la aplicación; dentro de una transacción se lee la base. Toda escritura en esas tablas llama a `forgetReferenceData(this.prisma, grupo)` después del commit; `reference-writers.inventory.spec.ts` falla si aparece un escritor sin registrar. Con varias instancias, las demás ven el cambio al vencer el plazo.
 - Memoria del proceso (`Map` en el servicio, **no** Redis — canon SLA): dashboards SLA / operaciones / campo local, TTL 60s. Cada instancia tiene su copia. `CatalogCacheService.inFlightLoads` solo coalese misses concurrentes.
 - Cloudflare R2 (cliente S3) para archivos; Resend para email transaccional
 - Firebase FCM

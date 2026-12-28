@@ -9,6 +9,7 @@ import { PrismaClient } from '@prisma/client';
 import { PrismaPg } from '@prisma/adapter-pg';
 import { Pool } from 'pg';
 import { buildPrismaPoolConfig } from './prisma-pool.config';
+import { enableReferenceMemory } from '../common/reference-data/reference-memory';
 
 // Connections pre-opened at startup so the first parallel burst (e.g. the
 // auth-context fan-out) doesn't pay one TLS handshake per query.
@@ -69,6 +70,7 @@ export class PrismaService
     this.pool = pool;
     this.poolMax = poolConfig.max ?? 10;
     this.logger = logger;
+    enableReferenceMemory(this);
   }
 
   async onModuleInit() {
