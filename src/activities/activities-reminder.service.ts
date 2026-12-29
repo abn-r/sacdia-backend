@@ -8,7 +8,12 @@ import {
   classIdsFromJson,
   parseActivityAudience,
 } from './activity-audience';
-import { calendarDateInTimeZone, toUtcDate } from './activity-series-dates';
+import { minutesUntilActivity } from './activity-reminder-time';
+import {
+  addCalendarDays,
+  calendarDateInTimeZone,
+  toUtcDate,
+} from './activity-series-dates';
 import { DistributedLockService } from '../common/services/distributed-lock.service';
 import { CronRunLogger } from '../common/services/cron-run-logger.service';
 
@@ -26,10 +31,10 @@ export class ActivitiesReminderService {
 
   /**
    * Runs every 15 minutes.
-   * Finds activities whose reminder has not been sent yet and whose
-   * activity_date is today and activity_time is within the configured
-   * reminder window from now. Sends a push notification to all section
-   * members and marks the activity as reminder_sent = true.
+   * Finds activities whose reminder has not been sent yet and that start
+   * within the configured reminder window from now, in the time zone of the
+   * club's local field. Sends a push notification to all section members and
+   * marks the activity as reminder_sent = true.
    */
   @Cron('*/15 * * * *', { name: 'activities-reminder', timeZone: 'UTC' })
   async handleActivityReminders(): Promise<void> {
@@ -48,10 +53,6 @@ export class ActivitiesReminderService {
       return;
     }
 
-    // IMPORTANT: Reminder times are calculated in server timezone.
-    // If the server runs in UTC and clubs operate in a different timezone,
-    // reminders may fire at incorrect times. Future improvement: store
-    // timezone per club/section and adjust calculations accordingly.
     this.logger.debug('Activity reminder cron triggered');
 
     try {
@@ -66,56 +67,54 @@ export class ActivitiesReminderService {
         const effectiveMinutes =
           isNaN(reminderMinutes) || reminderMinutes < 0 ? 60 : reminderMinutes;
 
-        // 2. Build the current date boundaries (start-of-day / end-of-day)
+        // 2. The local day can be the one before or after the UTC day
         const now = new Date();
-        const startOfToday = new Date(now);
-        startOfToday.setHours(0, 0, 0, 0);
-        const endOfToday = new Date(now);
-        endOfToday.setHours(23, 59, 59, 999);
+        const utcToday = now.toISOString().slice(0, 10);
 
-        // 3. Query activities: active, reminder not sent, date is today
+        // 3. Query activities: active, reminder not sent, date around today
         const candidates = await this.prisma.activities.findMany({
           where: {
             active: true,
             reminder_sent: false,
             activity_date: {
-              gte: startOfToday,
-              lte: endOfToday,
+              gte: toUtcDate(addCalendarDays(utcToday, -1)),
+              lte: toUtcDate(addCalendarDays(utcToday, 1)),
             },
             club_section_id: { not: null },
           },
           select: {
             activity_id: true,
             name: true,
+            activity_date: true,
             activity_time: true,
             club_section_id: true,
             audience: true,
             classes: true,
+            club_sections: {
+              select: {
+                clubs: {
+                  select: { local_fields: { select: { timezone: true } } },
+                },
+              },
+            },
           },
         });
 
         if (candidates.length === 0) {
-          this.logger.debug('No candidate activities for reminder today');
+          this.logger.debug('No candidate activities for reminder');
           return { itemsProcessed: 0 };
         }
 
-        // 4. Filter by reminder window: now + reminderMinutes >= activity datetime
-        const nowMs = now.getTime();
-        const windowMs = effectiveMinutes * 60 * 1000;
-
+        // 4. Keep the ones that start within the window and have not started
         const toNotify = candidates.filter((activity) => {
-          const [hours, minutes] = activity.activity_time
-            .split(':')
-            .map(Number);
-          if (isNaN(hours) || isNaN(minutes)) return false;
-
-          const activityDatetime = new Date(now);
-          activityDatetime.setHours(hours, minutes, 0, 0);
-
-          const activityMs = activityDatetime.getTime();
-
-          // Send reminder if activity starts within the window and hasn't started yet
-          return activityMs > nowMs && activityMs - nowMs <= windowMs;
+          if (!activity.activity_date) return false;
+          const minutes = minutesUntilActivity(
+            activity.activity_date,
+            activity.activity_time,
+            activity.club_sections?.clubs?.local_fields?.timezone,
+            now,
+          );
+          return minutes > 0 && minutes <= effectiveMinutes;
         });
 
         if (toNotify.length === 0) {
