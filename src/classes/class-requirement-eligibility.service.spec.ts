@@ -28,6 +28,17 @@ describe('ClassRequirementEligibilityService', () => {
     },
   };
 
+  /** Sections of class 7 with no year limits, unless the row says otherwise. */
+  const mockSections = (rows: object[]) =>
+    (mockPrisma.class_sections.findMany as jest.Mock).mockResolvedValue(
+      rows.map((row) => ({
+        class_modules: { class_id: 7 },
+        available_from_year: null,
+        available_until_year: null,
+        ...row,
+      })),
+    );
+
   beforeEach(() => {
     jest.clearAllMocks();
     service = new ClassRequirementEligibilityService(mockPrisma);
@@ -53,7 +64,7 @@ describe('ClassRequirementEligibilityService', () => {
   });
 
   it('counts basic plus applicable extra for investiture and ignores disabled advanced', async () => {
-    (mockPrisma.class_sections.findMany as jest.Mock).mockResolvedValue([
+    mockSections([
       {
         section_id: 101,
         requirement_track: 'BASIC',
@@ -146,9 +157,7 @@ describe('ClassRequirementEligibilityService', () => {
       (mockPrisma.users_pr.findUnique as jest.Mock).mockResolvedValue({
         active_club_assignment_id: 'b',
       });
-      (mockPrisma.class_sections.findMany as jest.Mock).mockResolvedValue(
-        extraOwnedBy(40),
-      );
+      mockSections(extraOwnedBy(40));
 
       const result = await service.calculateForEnrollment(10);
 
@@ -166,9 +175,7 @@ describe('ClassRequirementEligibilityService', () => {
       (mockPrisma.users_pr.findUnique as jest.Mock).mockResolvedValue({
         active_club_assignment_id: 'b',
       });
-      (mockPrisma.class_sections.findMany as jest.Mock).mockResolvedValue(
-        extraOwnedBy(30),
-      );
+      mockSections(extraOwnedBy(30));
 
       const result = await service.calculateForEnrollment(10);
 
@@ -179,7 +186,7 @@ describe('ClassRequirementEligibilityService', () => {
       (mockPrisma.users_pr.findUnique as jest.Mock).mockResolvedValue({
         active_club_assignment_id: 'stale',
       });
-      (mockPrisma.class_sections.findMany as jest.Mock).mockResolvedValue([
+      mockSections([
         ...extraOwnedBy(30),
         { ...extraOwnedBy(40)[0], section_id: 202 },
       ]);
@@ -191,7 +198,7 @@ describe('ClassRequirementEligibilityService', () => {
   });
 
   it('never counts a REJECTED section as completed regardless of score', async () => {
-    (mockPrisma.class_sections.findMany as jest.Mock).mockResolvedValue([
+    mockSections([
       {
         section_id: 101,
         requirement_track: 'BASIC',
@@ -236,7 +243,7 @@ describe('ClassRequirementEligibilityService', () => {
       owner_union_id: null,
       owner_local_field_id: null,
     };
-    (mockPrisma.class_sections.findMany as jest.Mock).mockResolvedValue([
+    mockSections([
       { ...base, section_id: 101, requirement_track: 'BASIC' },
       { ...base, section_id: 102, requirement_track: 'BASIC' },
       { ...base, section_id: 103, requirement_track: 'BASIC' },
@@ -276,7 +283,7 @@ describe('ClassRequirementEligibilityService', () => {
     (mockPrisma.club_role_assignments.findMany as jest.Mock).mockResolvedValue(
       [],
     );
-    (mockPrisma.class_sections.findMany as jest.Mock).mockResolvedValue([
+    mockSections([
       {
         section_id: 101,
         requirement_track: 'BASIC',
@@ -308,7 +315,7 @@ describe('ClassRequirementEligibilityService', () => {
   });
 
   it('does not complete a requirement from a high self-reported score unless it is VALIDATED', async () => {
-    (mockPrisma.class_sections.findMany as jest.Mock).mockResolvedValue([
+    mockSections([
       {
         section_id: 101,
         requirement_track: 'BASIC',
@@ -397,9 +404,7 @@ describe('ClassRequirementEligibilityService', () => {
         return rows;
       },
     );
-    (mockPrisma.class_sections.findMany as jest.Mock).mockResolvedValue([
-      basicSection,
-    ]);
+    mockSections([basicSection]);
     (
       mockPrisma.class_section_progress.findMany as jest.Mock
     ).mockImplementation(
@@ -437,5 +442,77 @@ describe('ClassRequirementEligibilityService', () => {
     expect(mockPrisma.class_sections.findMany).toHaveBeenCalledTimes(1);
     expect(mockPrisma.class_section_progress.findMany).toHaveBeenCalledTimes(1);
     expect(mockPrisma.club_role_assignments.findMany).toHaveBeenCalledTimes(1);
+  });
+
+  it('calculates several classes and years with one query per table', async () => {
+    const year = (n: number) => ({
+      start_date: new Date(`${n}-01-01T00:00:00.000Z`),
+    });
+    const row = (
+      section_id: number,
+      class_id: number,
+      limits: object = {},
+    ) => ({
+      section_id,
+      requirement_track: 'BASIC',
+      required_for_investiture: true,
+      owner_division_id: null,
+      owner_union_id: null,
+      owner_local_field_id: null,
+      class_modules: { class_id },
+      ...limits,
+    });
+    mockSections([
+      row(1, 7),
+      row(2, 7, { available_from_year: year(2026) }),
+      row(3, 7, { available_until_year: year(2025) }),
+      row(4, 7, { available_from_year: year(2027) }),
+      row(5, 8),
+    ]);
+    const progress = mockPrisma.class_section_progress.findMany as jest.Mock;
+    progress.mockResolvedValue([
+      { enrollment_id: 10, section_id: 1, status: 'VALIDATED', score: null },
+      { enrollment_id: 12, section_id: 5, status: 'VALIDATED', score: null },
+    ]);
+    const profiles = jest.fn().mockResolvedValue([]);
+    (mockPrisma.users_pr as { findMany: jest.Mock }).findMany = profiles;
+
+    const results = await service.calculateForEnrollmentRecords([
+      enrollment,
+      {
+        ...enrollment,
+        enrollment_id: 11,
+        ecclesiastical_year_id: 2025,
+        ecclesiastical_year: { year_id: 2025, ...year(2025) },
+      },
+      {
+        ...enrollment,
+        enrollment_id: 12,
+        class_id: 8,
+        classes: { ...enrollment.classes, class_id: 8 },
+      },
+    ]);
+
+    const sectionsOf = (id: number) => results.get(id)?.applicable_section_ids;
+    expect(sectionsOf(10)).toEqual([1, 2]);
+    expect(sectionsOf(11)).toEqual([1, 3]);
+    expect(sectionsOf(12)).toEqual([5]);
+    expect([10, 11, 12].map((id) => results.get(id)?.overall_progress)).toEqual(
+      [50, 0, 100],
+    );
+    for (const read of [
+      mockPrisma.class_sections.findMany,
+      progress,
+      profiles,
+      mockPrisma.club_role_assignments.findMany,
+    ]) {
+      expect(read).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it('reads nothing when there are no enrollments', async () => {
+    expect((await service.calculateForEnrollmentRecords([])).size).toBe(0);
+    expect((await service.calculateForEnrollments([])).size).toBe(0);
+    expect(mockPrisma.class_sections.findMany).not.toHaveBeenCalled();
   });
 });
