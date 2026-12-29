@@ -11,7 +11,7 @@ import {
 
 // Real bcrypt (cost 12) in loops blows the 5s timeout under load; the hash
 // value is irrelevant to these assertions.
-jest.mock('bcryptjs', () => ({
+jest.mock('@node-rs/bcrypt', () => ({
   hash: jest.fn().mockResolvedValue('$2a$12$mockedhash'),
   compare: jest.fn().mockResolvedValue(true),
 }));

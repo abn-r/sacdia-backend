@@ -3,7 +3,7 @@ import { PrismaClient } from '@prisma/client';
 import { PrismaPg } from '@prisma/adapter-pg';
 import pg from 'pg';
 import { randomUUID } from 'crypto';
-import * as bcrypt from 'bcryptjs';
+import * as bcrypt from '@node-rs/bcrypt';
 import { readFileSync } from 'fs';
 import { join } from 'path';
 
@@ -136,7 +136,7 @@ async function main() {
 
     if (!existingAdmin) {
         const adminId = randomUUID();
-        const hashedPassword = await bcrypt.hash('Sacdia2026!', 12);
+        const hashedPassword = await bcrypt.hash('Sacdia2026!', { cost: 12 });
 
         await prisma.users.create({
             data: {
