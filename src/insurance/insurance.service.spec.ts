@@ -113,6 +113,7 @@ describe('InsuranceService', () => {
           paternal_last_name: 'García',
           maternal_last_name: 'López',
           user_image: 'user-profiles/member-1.jpg',
+          gender: 'M',
           enrollments: [
             {
               ecclesiastical_year_id: 2025,
@@ -121,25 +122,30 @@ describe('InsuranceService', () => {
           ],
         },
       },
+      { user_id: 'member-2', users: { user_id: 'member-2', name: 'Ana' } },
+      // A second role of the same person is not a second row.
+      { user_id: 'member-1', users: { user_id: 'member-1', name: 'Juan' } },
     ]);
 
-    mockPrismaService.member_insurances.findFirst.mockResolvedValue({
-      insurance_id: 11,
-      user_id: 'member-1',
-      insurance_type: 'GENERAL_ACTIVITIES',
-      policy_number: 'POL-001',
-      provider: 'Seguros SACDIA',
-      start_date: new Date('2025-01-01'),
-      end_date: new Date('2025-12-31'),
-      coverage_amount: 500,
-      active: true,
-      evidence_file_url: 'evidence/member-1.pdf',
-      evidence_file_name: 'comprobante.pdf',
-      created_at: new Date('2025-01-10T12:00:00.000Z'),
-      modified_at: new Date('2025-01-12T12:00:00.000Z'),
-      created_by: { name: 'Director Juan' },
-      modified_by: null,
-    });
+    mockPrismaService.member_insurances.findMany.mockResolvedValue([
+      {
+        insurance_id: 11,
+        user_id: 'member-1',
+        insurance_type: 'GENERAL_ACTIVITIES',
+        policy_number: 'POL-001',
+        provider: 'Seguros SACDIA',
+        start_date: new Date('2025-01-01'),
+        end_date: new Date('2025-12-31'),
+        coverage_amount: 500,
+        active: true,
+        evidence_file_url: 'evidence/member-1.pdf',
+        evidence_file_name: 'comprobante.pdf',
+        created_at: new Date('2025-01-10T12:00:00.000Z'),
+        modified_at: new Date('2025-01-12T12:00:00.000Z'),
+        created_by: { name: 'Director Juan' },
+        modified_by: null,
+      },
+    ]);
 
     const result = await service.listMembersInsurance(9, 21);
 
@@ -166,11 +172,20 @@ describe('InsuranceService', () => {
         }),
       }),
     );
-    expect(mockPrismaService.member_insurances.findFirst).toHaveBeenCalledWith(
+    // One query for the whole section, never one per member.
+    expect(mockPrismaService.member_insurances.findMany).toHaveBeenCalledTimes(
+      1,
+    );
+    expect(mockPrismaService.member_insurances.findMany).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: { user_id: 'member-1', active: true },
+        where: { user_id: { in: ['member-1', 'member-2'] }, active: true },
+        distinct: ['user_id'],
+        orderBy: [{ modified_at: 'desc' }, { created_at: 'desc' }],
       }),
     );
+    expect(
+      mockPrismaService.member_insurances.findFirst,
+    ).not.toHaveBeenCalled();
     expect(mockFileStorageService.getSignedDownloadUrl).toHaveBeenCalledWith(
       expect.anything(),
       'user-profiles/member-1.jpg',
@@ -183,7 +198,7 @@ describe('InsuranceService', () => {
         paternal_last_name: 'García',
         maternal_last_name: 'López',
         user_image: 'user-profiles/member-1.jpg?signed=true',
-        gender: null,
+        gender: 'M',
         current_class: { name: 'Explorador' },
         insurance: {
           insurance_id: 11,
@@ -202,7 +217,23 @@ describe('InsuranceService', () => {
           modified_by_name: null,
         },
       },
+      expect.objectContaining({
+        user_id: 'member-2',
+        gender: null,
+        insurance: null,
+      }),
     ]);
+  });
+
+  it('does not query insurances for a section without members', async () => {
+    mockPrismaService.club_sections.findUnique.mockResolvedValue({
+      club_section_id: 21,
+      main_club_id: 9,
+    });
+    mockPrismaService.club_role_assignments.findMany.mockResolvedValue([]);
+
+    await expect(service.listMembersInsurance(9, 21)).resolves.toEqual([]);
+    expect(mockPrismaService.member_insurances.findMany).not.toHaveBeenCalled();
   });
 
   it('normalizes legacy evidence URLs to R2 keys and never returns a raw URL fallback', async () => {

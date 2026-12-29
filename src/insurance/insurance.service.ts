@@ -73,6 +73,15 @@ type InsuranceSnapshot = {
   modified_by_name?: string | null;
 };
 
+/** The insurance shown for a member is the active one modified last. */
+const LATEST_ACTIVE_INSURANCE = {
+  orderBy: [{ modified_at: 'desc' }, { created_at: 'desc' }],
+  include: {
+    created_by: { select: { name: true } },
+    modified_by: { select: { name: true } },
+  },
+};
+
 @Injectable()
 export class InsuranceService {
   private readonly logger = new Logger(InsuranceService.name);
@@ -140,14 +149,18 @@ export class InsuranceService {
 
     const uniqueMembers = this.uniqueMembers(assignments);
 
-    const result = await Promise.all(
-      uniqueMembers.map(async (member) => {
-        const insurance = await this.loadLatestActiveInsurance(member.user_id);
-        return this.mapMemberInsurance(member, insurance);
-      }),
+    const insuranceByUser = await this.loadLatestActiveInsurances(
+      uniqueMembers.map((member) => member.user_id),
     );
 
-    return result;
+    return Promise.all(
+      uniqueMembers.map((member) =>
+        this.mapMemberInsurance(
+          member,
+          insuranceByUser.get(member.user_id) ?? null,
+        ),
+      ),
+    );
   }
 
   private async validateClubSection(
@@ -475,29 +488,24 @@ export class InsuranceService {
         user_id: memberId,
         active: true,
       },
-      orderBy: [
-        {
-          modified_at: 'desc',
-        },
-        {
-          created_at: 'desc',
-        },
-      ],
-      include: {
-        created_by: {
-          select: {
-            name: true,
-          },
-        },
-        modified_by: {
-          select: {
-            name: true,
-          },
-        },
-      },
+      ...LATEST_ACTIVE_INSURANCE,
     });
 
     return (insurance ?? null) as InsuranceSnapshot | null;
+  }
+
+  /** `loadLatestActiveInsurance` of many members in one query, by user id. */
+  private async loadLatestActiveInsurances(
+    memberIds: string[],
+  ): Promise<Map<string, InsuranceSnapshot>> {
+    if (memberIds.length === 0) return new Map();
+    const insurances: InsuranceSnapshot[] =
+      await this.db.member_insurances.findMany({
+        where: { user_id: { in: memberIds }, active: true },
+        distinct: ['user_id'],
+        ...LATEST_ACTIVE_INSURANCE,
+      });
+    return new Map(insurances.map((row) => [row.user_id, row]));
   }
 
   private async mapMemberInsurance(
@@ -639,6 +647,7 @@ export class InsuranceService {
         paternal_last_name: member?.paternal_last_name ?? null,
         maternal_last_name: member?.maternal_last_name ?? null,
         user_image: member?.user_image ?? null,
+        gender: member?.gender ?? null,
         enrollments: member?.enrollments ?? [],
       });
     }

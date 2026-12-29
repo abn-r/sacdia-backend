@@ -99,23 +99,24 @@ export class RankingsController {
     status: 200,
     description: 'Ranked list of clubs',
   })
+  @ApiResponse({
+    status: 400,
+    description: 'club_type_id or year_id missing or not an integer',
+  })
   @ApiResponse({ status: 401, description: 'Missing or invalid JWT' })
   @ApiResponse({
     status: 403,
     description: 'Insufficient permissions (rankings:read required)',
   })
   async getRankings(
-    @Query('club_type_id') clubTypeIdRaw: string,
-    @Query('year_id') yearIdRaw: string,
+    @Query('club_type_id', ParseIntPipe) clubTypeId: number,
+    @Query('year_id', ParseIntPipe) yearId: number,
     @Query('category_id') categoryId?: string,
-    @Query('local_field_id') localFieldIdRaw?: string,
+    @Query('local_field_id', new ParseIntPipe({ optional: true }))
+    localFieldId?: number,
     @Req()
     request?: { authorizationProfile?: ResolvedAuthorizationProfile },
   ) {
-    const clubTypeId = parseInt(clubTypeIdRaw, 10);
-    const yearId = parseInt(yearIdRaw, 10);
-    const localFieldId =
-      localFieldIdRaw !== undefined ? parseInt(localFieldIdRaw, 10) : undefined;
     const scopedLocalFieldId = await this.resolveReadableLocalFieldScope(
       localFieldId,
       request?.authorizationProfile,
@@ -248,10 +249,8 @@ export class RankingsController {
   @ApiResponse({ status: 404, description: 'Club enrollment not found' })
   async getRankingForClub(
     @Param('enrollmentId', ParseUuidParamPipe) enrollmentId: string,
-    @Query('year_id') yearIdRaw: string,
+    @Query('year_id', ParseIntPipe) yearId: number,
   ) {
-    const yearId = parseInt(yearIdRaw, 10);
-
     const data = await this.rankingsService.getRankingForClub(
       enrollmentId,
       yearId,
@@ -359,10 +358,9 @@ export class RankingsController {
     status: 429,
     description: 'Rate limit exceeded — 1 call per 5 minutes per user',
   })
-  async recalculate(@Query('year_id') yearIdRaw?: string) {
-    const yearId =
-      yearIdRaw !== undefined ? parseInt(yearIdRaw, 10) : undefined;
-
+  async recalculate(
+    @Query('year_id', new ParseIntPipe({ optional: true })) yearId?: number,
+  ) {
     const result = await this.rankingsService.enqueueRecalculation({ yearId });
 
     if (result.queued) {
