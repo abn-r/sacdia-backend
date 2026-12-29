@@ -1912,6 +1912,26 @@ describe('CamporeesService', () => {
       );
     });
 
+    it.each([
+      [1, { includes_adventurers: true }],
+      [2, { includes_pathfinders: true }],
+      [3, { includes_master_guides: true }],
+      [99, { local_camporee_id: { in: [] } }],
+      [undefined, {}],
+    ])('filters the list by club type %s', async (clubTypeId, where) => {
+      mockPrismaService.local_camporees.findMany.mockResolvedValue([]);
+      mockPrismaService.local_camporees.count.mockResolvedValue(0);
+
+      await service.findAll({ clubTypeId });
+
+      expect(mockPrismaService.local_camporees.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({ where }),
+      );
+      expect(mockPrismaService.local_camporees.count).toHaveBeenCalledWith({
+        where,
+      });
+    });
+
     const coordinatorAuth = (
       roleName: string,
       options: {
@@ -2013,6 +2033,23 @@ describe('CamporeesService', () => {
       expect(mockPrismaService.local_camporees.findMany).toHaveBeenCalledWith(
         expect.objectContaining({
           where: { local_field_id: 9 },
+        }),
+      );
+    });
+
+    it('combines the club type filter with the territorial scope', async () => {
+      mockPrismaService.local_camporees.findMany.mockResolvedValue([]);
+      mockPrismaService.local_camporees.count.mockResolvedValue(0);
+
+      await service.findAll(
+        { clubTypeId: 2 },
+        undefined,
+        coordinatorAuth('director-lf', { localFieldId: 9 }),
+      );
+
+      expect(mockPrismaService.local_camporees.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { includes_pathfinders: true, local_field_id: 9 },
         }),
       );
     });

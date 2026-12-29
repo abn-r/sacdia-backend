@@ -9,6 +9,7 @@ import { RouteParamtypes } from '@nestjs/common/enums/route-paramtypes.enum';
 
 describe('CamporeesController', () => {
   const camporeesService = {
+    findAll: jest.fn(),
     create: jest.fn(),
     update: jest.fn(),
     createUnion: jest.fn(),
@@ -42,6 +43,18 @@ describe('CamporeesController', () => {
       1,
       dto,
       'actor-id',
+    );
+  });
+
+  it('passes the club type filter to the local camporee list', async () => {
+    const req = { authorization: { active_assignment: null } };
+
+    await controller.findAll(req, undefined, undefined, undefined, 2);
+
+    expect(camporeesService.findAll).toHaveBeenCalledWith(
+      { active: undefined, clubTypeId: 2 },
+      expect.anything(),
+      req.authorization,
     );
   });
 
