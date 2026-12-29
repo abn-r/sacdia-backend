@@ -29145,7 +29145,7 @@
             "description": "Club type ID to filter rankings",
             "schema": {
               "example": 1,
-              "type": "string"
+              "type": "number"
             }
           },
           {
@@ -29155,7 +29155,7 @@
             "description": "Ecclesiastical year ID",
             "schema": {
               "example": 5,
-              "type": "string"
+              "type": "number"
             }
           },
           {
@@ -29175,13 +29175,16 @@
             "description": "Optional local field ID to scope club rankings to one association/field.",
             "schema": {
               "example": 4,
-              "type": "string"
+              "type": "number"
             }
           }
         ],
         "responses": {
           "200": {
             "description": "Ranked list of clubs"
+          },
+          "400": {
+            "description": "club_type_id or year_id missing or not an integer"
           },
           "401": {
             "description": "Missing or invalid JWT"
@@ -29222,7 +29225,7 @@
             "description": "Ecclesiastical year ID",
             "schema": {
               "example": 5,
-              "type": "string"
+              "type": "number"
             }
           }
         ],
@@ -29313,7 +29316,7 @@
             "description": "Ecclesiastical year ID to recalculate. Defaults to the current active year.",
             "schema": {
               "example": 5,
-              "type": "string"
+              "type": "number"
             }
           }
         ],
