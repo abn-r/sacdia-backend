@@ -80,6 +80,13 @@ export class CamporeesController {
   @ApiQuery({ name: 'active', required: false, type: Boolean })
   @ApiQuery({ name: 'page', required: false, type: Number })
   @ApiQuery({ name: 'limit', required: false, type: Number })
+  @ApiQuery({
+    name: 'club_type_id',
+    required: false,
+    type: Number,
+    description:
+      '1=Aventureros, 2=Conquistadores, 3=Guías Mayores. Omítelo para el catálogo completo dentro del alcance.',
+  })
   @RequirePermissions('camporees:read')
   @AuthorizationResource({ type: 'active_assignment' })
   @ApiResponse({
@@ -92,6 +99,8 @@ export class CamporeesController {
     @Query('active') active?: string,
     @Query('page', new ParseIntPipe({ optional: true })) page?: number,
     @Query('limit', new ParseIntPipe({ optional: true })) limit?: number,
+    @Query('club_type_id', new ParseIntPipe({ optional: true }))
+    clubTypeId?: number,
   ) {
     const pagination = new PaginationDto();
     if (page) pagination.page = page;
@@ -101,6 +110,7 @@ export class CamporeesController {
       {
         active:
           active === 'true' ? true : active === 'false' ? false : undefined,
+        clubTypeId,
       },
       pagination,
       req.authorization,
