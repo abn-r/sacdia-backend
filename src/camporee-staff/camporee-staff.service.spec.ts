@@ -1,5 +1,6 @@
 import { ErrorCode } from '../common/errors/error-codes';
 import { CamporeeStaffService } from './camporee-staff.service';
+import { photoStorageStub } from '../common/testing/member-photo-storage.testing';
 
 const ACTOR_ID = '11111111-1111-4111-8111-111111111111';
 const USER_ID = '22222222-2222-4222-8222-222222222222';
@@ -87,7 +88,11 @@ describe('CamporeeStaffService', () => {
   beforeEach(() => {
     prisma = makePrisma();
     auth = makeAuth();
-    service = new CamporeeStaffService(prisma as any, auth as any);
+    service = new CamporeeStaffService(
+      prisma as any,
+      auth as any,
+      photoStorageStub() as never,
+    );
   });
 
   it('lists local camporee staff', async () => {
@@ -120,6 +125,26 @@ describe('CamporeeStaffService', () => {
       user_id: USER_ID,
       already_staff_member_id: STAFF_ID,
     });
+  });
+
+  it('answers member photos as signed URLs', async () => {
+    const withPhoto = { ...user, user_image: 'ada.jpg' };
+    prisma.camporee_staff_members.findMany.mockResolvedValue([
+      { ...staffRow, user: withPhoto },
+    ]);
+    prisma.users.findMany.mockResolvedValue([withPhoto]);
+
+    const [member] = await service.listStaff({
+      type: 'local',
+      camporeeId: 10,
+    });
+    const [candidate] = await service.listStaffCandidates({
+      type: 'union',
+      camporeeId: 20,
+    });
+
+    expect(member.user?.user_image).toBe('signed:ada.jpg');
+    expect(candidate.user_image).toBe('signed:ada.jpg');
   });
 
   it('adds a staff member from an in-scope active user', async () => {

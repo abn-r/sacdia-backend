@@ -852,6 +852,24 @@ describe('CamporeeEventsService', () => {
     });
   });
   describe('event staff assignments', () => {
+    it('answers the staff photo as a signed URL', async () => {
+      prisma.camporee_events.findUnique.mockResolvedValue(baseEvent);
+      prisma.camporee_event_staff_assignments.findMany.mockResolvedValue([
+        {
+          camporee_event_staff_assignment_id: 'a-1',
+          camporee_event_id: 1,
+          camporee_staff_member: {
+            camporee_staff_member_id: 's-1',
+            user: { user_id: 'u-1', user_image: 'u-1.jpg' },
+          },
+        },
+      ]);
+
+      const [assignment] = await service.listEventStaffAssignments(1);
+
+      expect(assignment.staff_member.user.user_image).toBe('signed:u-1.jpg');
+    });
+
     it('replaces event staff assignments from camporee roster', async () => {
       prisma.camporee_events.findUnique.mockResolvedValue(baseEvent);
       prisma.camporee_event_staff_assignments.findMany.mockResolvedValue([]);

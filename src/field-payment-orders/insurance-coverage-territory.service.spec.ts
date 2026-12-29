@@ -141,6 +141,12 @@ describe('InsuranceCoverageTerritoryService', () => {
       ]),
       getSectionsPeople: jest.fn(),
       classifyPeople: jest.fn(),
+      signPictures: jest.fn(async (people: { picture: string | null }[]) =>
+        people.map((entry) => ({
+          ...entry,
+          picture: entry.picture && `signed:${entry.picture}`,
+        })),
+      ),
     };
     service = new InsuranceCoverageTerritoryService(prisma, coverage);
   });
@@ -555,6 +561,23 @@ describe('InsuranceCoverageTerritoryService', () => {
       });
     });
 
+    it('returns signed photos, never the stored value', async () => {
+      coverage.classifySections.mockResolvedValue(
+        new Map([
+          [11, [person('a', 'covered', { picture: 'a.jpg' })]],
+          [12, [person('b', 'uninsured')]],
+        ]),
+      );
+
+      const result = await service.getClubOverview(unionActor, 1);
+
+      expect(
+        result.sections.flatMap((section) =>
+          section.people.map((entry) => entry.picture),
+        ),
+      ).toEqual(['signed:a.jpg', null]);
+    });
+
     it('club-role actor of the club (tier open) -> 403 before any query', async () => {
       await expect(
         service.getClubOverview(
@@ -670,6 +693,19 @@ describe('InsuranceCoverageTerritoryService', () => {
           section: { club_section_id: 11, club_type_name: 'Aventureros' },
         },
       ]);
+    });
+
+    it('answers the photo as a signed URL', async () => {
+      coverage.classifyPeople.mockResolvedValue(
+        new Map([[11, [person('u1', 'covered', { picture: 'u1.jpg' })]]]),
+      );
+
+      const [hit] = await service.searchPeople(
+        actor({ territory: { level: 'union', unionId: 4 } }),
+        'perez',
+      );
+
+      expect(hit.picture).toBe('signed:u1.jpg');
     });
 
     it('caps at 20 and applies the territory in SQL', async () => {

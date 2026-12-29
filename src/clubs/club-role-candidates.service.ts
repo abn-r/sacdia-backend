@@ -1,4 +1,4 @@
-import { Inject, Injectable, Logger } from '@nestjs/common';
+import { Inject, Injectable } from '@nestjs/common';
 import type { Prisma } from '@prisma/client';
 import { ageToday } from '../common/age/age.util';
 import {
@@ -7,10 +7,7 @@ import {
   AppNotFoundException,
 } from '../common/errors/app.exception';
 import { ErrorCode } from '../common/errors/error-codes';
-import {
-  FILE_STORAGE_SERVICE,
-  StorageBucketAlias,
-} from '../common/services/file-storage.service';
+import { FILE_STORAGE_SERVICE } from '../common/services/file-storage.service';
 import type { FileStorageService } from '../common/services/file-storage.service';
 import {
   ECCLESIASTICAL_YEAR_TIMEZONE,
@@ -48,8 +45,8 @@ import type { RoleCandidatesQueryDto } from './dto/role-candidates-query.dto';
 import { clubTypeSectionKind } from './section-display';
 import { businessToday } from '../common/clock/business-today';
 import { findSectionReference } from '../common/reference-data/reference-data';
+import { signMemberPhoto } from '../common/services/member-photo';
 
-const PHOTO_URL_TTL_SECONDS = 600;
 const GM_ADVANCED_ASSET_CODE = 'GM-02';
 const GM_INSTRUCTOR_ASSET_CODE = 'GM-03';
 
@@ -95,8 +92,6 @@ const GM_STATUS_RANK: Record<GmAnnualStatus, number> = {
 
 @Injectable()
 export class ClubRoleCandidatesService {
-  private readonly logger = new Logger(ClubRoleCandidatesService.name);
-
   constructor(
     private readonly prisma: PrismaService,
     private readonly ecclesiasticalYear: EcclesiasticalYearService,
@@ -514,7 +509,11 @@ export class ClubRoleCandidatesService {
           ecclesiastical_year: { select: { start_date: true, end_date: true } },
         },
       }),
-      Promise.all(rows.map((row) => this.signPhoto(row.user.user_image))),
+      Promise.all(
+        rows.map((row) =>
+          signMemberPhoto(this.fileStorage, row.user.user_image),
+        ),
+      ),
     ]);
 
     // Batched: one evaluation for the whole page (service roles only).
@@ -646,21 +645,5 @@ export class ClubRoleCandidatesService {
       active: covering.length > 0,
       expires_at: latest.until.toISOString().slice(0, 10),
     };
-  }
-
-  private async signPhoto(value: string | null): Promise<string | null> {
-    if (!value) return null;
-    try {
-      return await this.fileStorage.getSignedDownloadUrl(
-        StorageBucketAlias.USER_PROFILES,
-        value,
-        { expiresInSeconds: PHOTO_URL_TTL_SECONDS },
-      );
-    } catch (error) {
-      this.logger.warn(
-        `Failed to sign candidate photo: ${error instanceof Error ? error.message : String(error)}`,
-      );
-      return null;
-    }
   }
 }

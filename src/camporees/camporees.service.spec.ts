@@ -3384,6 +3384,7 @@ describe('CamporeesService', () => {
       const mockUser = {
         user_id: 'user-uuid',
         name: 'Test User',
+        user_image: null,
       };
 
       const mockInsurance = {

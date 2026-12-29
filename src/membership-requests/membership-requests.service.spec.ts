@@ -17,6 +17,8 @@ import { AuditLogsService } from '../audit-logs/audit-logs.service';
 import { ConsentGateService } from './consent-gate.service';
 import { LINKED_DEVICE_REVOKER } from '../guardianships/linked-device-revoker.port';
 import { OnboardingModeService } from '../post-registration/onboarding/onboarding-mode.service';
+import { photoStorageStub } from '../common/testing/member-photo-storage.testing';
+import { FILE_STORAGE_SERVICE } from '../common/services/file-storage.service';
 
 describe('MembershipRequestsService', () => {
   let service: MembershipRequestsService;
@@ -144,6 +146,7 @@ describe('MembershipRequestsService', () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         MembershipRequestsService,
+        { provide: FILE_STORAGE_SERVICE, useValue: photoStorageStub() },
         { provide: PrismaService, useValue: mockPrismaService },
         {
           provide: AuthorizationContextService,

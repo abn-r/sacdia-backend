@@ -1,4 +1,4 @@
-import { HttpStatus, Injectable, Logger } from '@nestjs/common';
+import { Inject, HttpStatus, Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import type { Prisma } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
@@ -42,6 +42,11 @@ import {
   DEVICE_PAIRING_TOKEN_TTL_MS,
   MAX_LINKED_DEVICES_PER_DEPENDENT,
 } from './guardianships.constants';
+import { signMemberPhoto } from '../common/services/member-photo';
+import {
+  FILE_STORAGE_SERVICE,
+  type FileStorageService,
+} from '../common/services/file-storage.service';
 
 export type PairingIneligibleReason =
   | 'consent_not_verified'
@@ -151,6 +156,8 @@ export class DevicePairingService {
     private readonly failures: DevicePairingFailureCounter,
     private readonly security: GuardianSecurityNotificationsService,
     private readonly revocation: LinkedDeviceRevocation,
+    @Inject(FILE_STORAGE_SERVICE)
+    private readonly fileStorage: FileStorageService,
   ) {}
 
   private hashKey(): Buffer {
@@ -412,6 +419,10 @@ export class DevicePairingService {
       sessionId: outcome.session.id,
       linkedDeviceId: outcome.deviceId,
     });
+    const avatar = await signMemberPhoto(
+      this.fileStorage,
+      outcome.dependent.user_image,
+    );
     return {
       accessToken,
       refreshToken: outcome.session.token,
@@ -423,7 +434,7 @@ export class DevicePairingService {
       user: {
         id: outcome.dependentId,
         name: firstNameOf(outcome.dependent.name),
-        avatar: outcome.dependent.user_image ?? null,
+        avatar,
       },
     };
   }

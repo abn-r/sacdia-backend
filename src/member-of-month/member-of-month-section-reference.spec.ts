@@ -1,5 +1,6 @@
 import { MemberOfMonthService } from './member-of-month.service';
 import { applicationClientStub } from '../common/reference-data/reference-memory.testing';
+import { photoStorageStub } from '../common/testing/member-photo-storage.testing';
 
 describe('MemberOfMonthService remembered section', () => {
   it('still rejects a section of another club', async () => {
@@ -13,6 +14,7 @@ describe('MemberOfMonthService remembered section', () => {
       {} as never,
       {} as never,
       {} as never,
+      photoStorageStub() as never,
     );
     await expect(
       service['validateClubSection'](9, 21),

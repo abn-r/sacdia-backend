@@ -56,6 +56,8 @@ import {
   toClosedPeriodEntry,
   uniqueSortedPeriods,
 } from './finance-post-closing-history';
+import { withSignedPhoto } from '../common/services/member-photo';
+import { signingOncePerPhoto } from '../common/services/member-photo-signer';
 
 /** Movement columns the write paths need (re-read inside the transaction). */
 type MovementWriteRow = FinanceTrackedValues & {
@@ -387,7 +389,7 @@ export class FinancesService {
       }
     }
 
-    const rows = data.map(({ modified_by: modifiedBy, ...record }) => {
+    const listed = data.map(({ modified_by: modifiedBy, ...record }) => {
       const closedAt = closedPeriods.get(
         closedPeriodKey(record.year, record.month),
       );
@@ -413,6 +415,14 @@ export class FinancesService {
             : null,
       };
     });
+
+    const signer = signingOncePerPhoto(this.fileStorage);
+    const rows = await Promise.all(
+      listed.map(async (row) => ({
+        ...row,
+        users: await withSignedPhoto(signer, row.users),
+      })),
+    );
 
     const result = createPaginatedResult(
       rows,
@@ -588,7 +598,7 @@ export class FinancesService {
           },
           club_types: { select: { name: true } },
           users: {
-            select: { name: true, paternal_last_name: true, user_image: true },
+            select: { name: true, paternal_last_name: true },
           },
           modified_by: {
             select: { name: true, paternal_last_name: true },
@@ -1110,6 +1120,7 @@ export class FinancesService {
 
     return {
       ...finance,
+      users: await withSignedPhoto(this.fileStorage, finance.users),
       deleted: !finance.active,
       period_closed: periodClosed,
       evidences: await this.getEvidenceForFinance(financeId),

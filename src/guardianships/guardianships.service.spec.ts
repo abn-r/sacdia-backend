@@ -4,6 +4,7 @@ import { ErrorCode } from '../common/errors/error-codes';
 import { LegalService } from '../legal/legal.service';
 import { GUARDIAN_RELATIONSHIP_TYPE_NAMES } from './guardianships.constants';
 import { GuardianshipsService } from './guardianships.service';
+import { photoStorageStub } from '../common/testing/member-photo-storage.testing';
 
 const TZ = DEFAULT_COUNTRY_AGE_POLICY.timeZone;
 const CURRENT = '2.0.0-family';
@@ -153,6 +154,7 @@ function setup(
       isEnabled: (flag: string) =>
         flag === 'majority_release' && options.releaseEnabled === true,
     } as any,
+    photoStorageStub() as never,
   );
   // After create, the service reads the summary back through the guardian row.
   prisma.guardianships.findFirst.mockImplementation(async () =>
@@ -171,6 +173,19 @@ async function codeOf(promise: Promise<unknown>) {
   }
   return undefined;
 }
+
+describe('GuardianshipsService member photos', () => {
+  it('answers the signed photo URL, not the stored value', async () => {
+    const { service, prisma } = setup();
+    const row = summaryRow('d-1');
+    (row.dependent as { user_image: string | null }).user_image = 'd-1.jpg';
+    prisma.guardianships.findMany.mockResolvedValue([row]);
+
+    const { dependents } = await service.listForGuardian(GUARDIAN);
+
+    expect(dependents[0].user_image).toBe('signed:d-1.jpg');
+  });
+});
 
 describe('GuardianshipsService.createDependent', () => {
   it('creates the user, profile, primary pending guardianship and legal acceptance in ONE transaction', async () => {

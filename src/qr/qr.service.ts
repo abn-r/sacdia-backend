@@ -24,7 +24,6 @@ import {
 } from '../clubs/section-display';
 import {
   FILE_STORAGE_SERVICE,
-  StorageBucketAlias,
   type FileStorageService,
 } from '../common/services/file-storage.service';
 import { QR_MEMBER_AUDIENCE } from '../common/constants/jwt-audiences';
@@ -32,10 +31,10 @@ import type { QrMemberTokenDto } from './dto/qr-token.dto';
 import type { ScanResponseDto } from './dto/scan-qr.dto';
 import { GlobalRole } from '../common/authorization/roles';
 import { isBeforeActivityDay } from '../activities/activity-attendance-day';
+import { signMemberPhoto } from '../common/services/member-photo';
 
 const QR_MEMBER_VERSION = 1;
 const QR_MEMBER_TTL_SECONDS = 24 * 60 * 60;
-const QR_PRIVATE_ASSET_TTL_SECONDS = 300;
 const QR_CARD_TITLE = 'SACDIA';
 const QR_CARD_SUBTITLE = 'Credencial virtual';
 
@@ -416,7 +415,10 @@ export class QrService {
       throw new AppNotFoundException(ErrorCode.QR_MEMBER_NOT_FOUND);
     }
 
-    const signedAvatar = await this.resolveProfilePicture(user.user_image);
+    const signedAvatar = await signMemberPhoto(
+      this.fileStorage,
+      user.user_image,
+    );
 
     const extras = await this.resolveCardExtras(payload.sub);
     const member = this.buildMemberView({
@@ -748,7 +750,8 @@ export class QrService {
   private async resolveMemberView(
     resolved: ResolvedAuthorizationProfile,
   ): Promise<QrMemberView> {
-    const signedAvatar = await this.resolveProfilePicture(
+    const signedAvatar = await signMemberPhoto(
+      this.fileStorage,
       resolved.profile.user_image,
     );
 
@@ -869,28 +872,6 @@ export class QrService {
       club_name: member.club_name,
       section_name: member.section_name,
     };
-  }
-
-  private async resolveProfilePicture(
-    userImage: string | null | undefined,
-  ): Promise<string | null> {
-    if (!userImage) return null;
-
-    try {
-      return await this.fileStorage.getSignedDownloadUrl(
-        StorageBucketAlias.USER_PROFILES,
-        userImage,
-        {
-          expiresInSeconds: QR_PRIVATE_ASSET_TTL_SECONDS,
-        },
-      );
-    } catch (error) {
-      this.logger.warn(
-        'Failed to generate signed URL for QR profile picture. Returning null.',
-        error,
-      );
-      return null;
-    }
   }
 
   // ── PDF rendering ──────────────────────────────────────────────────────────

@@ -1,4 +1,5 @@
 import { GuardianshipsService } from './guardianships.service';
+import { photoStorageStub } from '../common/testing/member-photo-storage.testing';
 
 const GUARDIAN = '11111111-1111-4111-8111-111111111111';
 
@@ -41,6 +42,7 @@ function setup(rows: any[]) {
     {} as any,
     {} as any,
     {} as any,
+    photoStorageStub() as never,
   );
   return { service, prisma };
 }

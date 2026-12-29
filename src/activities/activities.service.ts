@@ -72,6 +72,7 @@ import {
   type SectionAttendance,
 } from './activity-section-attendance';
 import { isBeforeActivityDay } from './activity-attendance-day';
+import { withSignedPhoto } from '../common/services/member-photo';
 
 /** Columns of an activity that `section_attendance` reads. */
 type SectionAttendanceActivity = {
@@ -771,16 +772,7 @@ export class ActivitiesService {
       userIds
         .map((id) => byId.get(id))
         .filter((user): user is (typeof users)[number] => Boolean(user))
-        .map(async (user) => ({
-          ...user,
-          user_image:
-            typeof user.user_image === 'string'
-              ? await this.resolvePrivateAssetUrl(
-                  StorageBucketAlias.USER_PROFILES,
-                  user.user_image,
-                )
-              : user.user_image,
-        })),
+        .map((user) => withSignedPhoto(this.fileStorage, user)),
     );
   }
 
@@ -1594,16 +1586,7 @@ export class ActivitiesService {
     });
 
     const signedMembers = await Promise.all(
-      members.map(async (member) => ({
-        ...member,
-        user_image:
-          typeof member.user_image === 'string'
-            ? await this.resolvePrivateAssetUrl(
-                StorageBucketAlias.USER_PROFILES,
-                member.user_image,
-              )
-            : member.user_image,
-      })),
+      members.map((member) => withSignedPhoto(this.fileStorage, member)),
     );
 
     return { activity_id: activityId, members: signedMembers };
@@ -2033,30 +2016,20 @@ export class ActivitiesService {
   }
 
   private async applySignedPrivateUrls(activity: any) {
-    const [signedActivityImage, signedUserImage] = await Promise.all([
+    const [signedActivityImage, signedUsers] = await Promise.all([
       typeof activity?.image === 'string'
         ? this.resolvePrivateAssetUrl(
             StorageBucketAlias.ACTIVITIES_IMAGES,
             activity.image,
           )
         : Promise.resolve(activity?.image),
-      typeof activity?.users?.user_image === 'string'
-        ? this.resolvePrivateAssetUrl(
-            StorageBucketAlias.USER_PROFILES,
-            activity.users.user_image,
-          )
-        : Promise.resolve(activity?.users?.user_image),
+      withSignedPhoto(this.fileStorage, activity?.users),
     ]);
 
     return {
       ...activity,
       image: signedActivityImage,
-      users: activity?.users
-        ? {
-            ...activity.users,
-            user_image: signedUserImage,
-          }
-        : activity?.users,
+      users: signedUsers,
     };
   }
 

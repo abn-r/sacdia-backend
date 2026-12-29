@@ -44,10 +44,7 @@ import { AuthorizationContextService } from '../common/services/authorization-co
 import { EcclesiasticalYearService } from '../common/services/ecclesiastical-year.service';
 import { ClubCycleReadinessService } from '../common/services/club-cycle-readiness.service';
 import { TokenBlacklistService } from '../common/services/token-blacklist.service';
-import {
-  FILE_STORAGE_SERVICE,
-  StorageBucketAlias,
-} from '../common/services/file-storage.service';
+import { FILE_STORAGE_SERVICE } from '../common/services/file-storage.service';
 import type { FileStorageService } from '../common/services/file-storage.service';
 import { EmailService } from '../common/email/email.service';
 import {
@@ -90,6 +87,7 @@ import { LinkedDevicesService } from '../guardianships/linked-devices.service';
 import type { LinkedDeviceSessionInfo } from '../better-auth/better-auth.service';
 import { adminPanelPageBase } from '../better-auth/better-auth.service';
 import { GlobalRole } from '../common/authorization/roles';
+import { signMemberPhoto } from '../common/services/member-photo';
 
 /** Path the HTTP interceptor would store for POST /auth/login. */
 const LOGIN_AUDIT_PATH = '/api/v1/auth/login';
@@ -124,7 +122,6 @@ type LogoutPath = 'session' | 'access_only' | 'none';
 @Injectable()
 export class AuthService {
   private readonly logger = new Logger(AuthService.name);
-  private static readonly PRIVATE_ASSET_URL_TTL_SECONDS = 300;
 
   // JWT access tokens are 8h (28800 s), matching BetterAuthModule/AuthModule.
   // Used as the blacklist TTL so revocation records outlive issued access tokens.
@@ -568,7 +565,7 @@ export class AuthService {
           name: user.name,
           paternal_last_name: user.paternal_last_name,
           maternal_last_name: user.maternal_last_name,
-          avatar: await this.resolvePrivateProfilePicture(user.user_image),
+          avatar: await signMemberPhoto(this.fileStorage, user.user_image),
           roles,
           principal,
         },
@@ -1247,7 +1244,7 @@ export class AuthService {
       release,
       lastClubMembershipOutcome,
     ] = await Promise.all([
-      this.resolvePrivateProfilePicture(resolved.profile.user_image),
+      signMemberPhoto(this.fileStorage, resolved.profile.user_image),
       // Outside the authorization cache: acceptance must reflect the DB right away.
       // A released adult only counts their own majority_release rows (Phase 4).
       isReleased
@@ -1938,28 +1935,6 @@ export class AuthService {
   private normalizeToken(token?: string | null): string | undefined {
     const normalized = token?.trim();
     return normalized ? normalized : undefined;
-  }
-
-  private async resolvePrivateProfilePicture(
-    userImage: string | null | undefined,
-  ): Promise<string | null> {
-    if (!userImage) return null;
-
-    try {
-      return await this.fileStorage.getSignedDownloadUrl(
-        StorageBucketAlias.USER_PROFILES,
-        userImage,
-        {
-          expiresInSeconds: AuthService.PRIVATE_ASSET_URL_TTL_SECONDS,
-        },
-      );
-    } catch (error) {
-      this.logger.warn(
-        'Failed to generate signed URL for profile picture. Returning original value.',
-        error,
-      );
-      return userImage;
-    }
   }
 
   private shouldRejectSnakeCase(): boolean {

@@ -2,6 +2,7 @@ import { InsuranceReassignmentsService } from './insurance-reassignments.service
 import { InsuranceCoverageService } from './insurance-coverage.service';
 import { ErrorCode } from '../common/errors/error-codes';
 import type { OrderActor } from './order-actor';
+import { photoStorageStub } from '../common/testing/member-photo-storage.testing';
 
 // Fixed "today": 2026-11-17. Year 5: 2026-01-01 .. 2026-12-31.
 const NOW = new Date('2026-11-17T18:00:00.000Z');
@@ -128,7 +129,7 @@ describe('InsuranceReassignmentsService', () => {
     };
     service = new InsuranceReassignmentsService(
       prisma,
-      new InsuranceCoverageService(prisma),
+      new InsuranceCoverageService(prisma, photoStorageStub() as never),
     );
   });
 

@@ -2,6 +2,7 @@ import { InsuranceFulfillmentService } from './insurance-fulfillment.service';
 import { InsuranceCoverageService } from '../insurance-coverage.service';
 import { ErrorCode } from '../../common/errors/error-codes';
 import type { OrderActor } from '../order-actor';
+import { photoStorageStub } from '../../common/testing/member-photo-storage.testing';
 
 function actorWithSection(overrides: Partial<OrderActor> = {}): OrderActor {
   return {
@@ -109,7 +110,7 @@ describe('InsuranceFulfillmentService.prepareOrder', () => {
     prisma.club_sections.findUnique = jest.fn().mockResolvedValue(SECTION_ROW);
     service = new InsuranceFulfillmentService(
       prisma,
-      new InsuranceCoverageService(prisma),
+      new InsuranceCoverageService(prisma, photoStorageStub() as never),
     );
   });
 
@@ -424,7 +425,7 @@ describe('InsuranceFulfillmentService.fulfill', () => {
     };
     service = new InsuranceFulfillmentService(
       {} as any,
-      new InsuranceCoverageService({} as any),
+      new InsuranceCoverageService({} as any, photoStorageStub() as never),
     );
   });
 

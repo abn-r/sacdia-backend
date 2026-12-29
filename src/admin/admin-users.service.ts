@@ -36,10 +36,7 @@ import {
   getSensitiveUserSubresourcePolicy,
   type SensitiveUserSubresourceFamily,
 } from '../common/guards/sensitive-user-subresource-policy';
-import {
-  FILE_STORAGE_SERVICE,
-  StorageBucketAlias,
-} from '../common/services/file-storage.service';
+import { FILE_STORAGE_SERVICE } from '../common/services/file-storage.service';
 import type { FileStorageService } from '../common/services/file-storage.service';
 import { PrismaService } from '../prisma/prisma.service';
 import {
@@ -76,6 +73,10 @@ import { GlobalRole, ClubRole } from '../common/authorization/roles';
 import { roleHolderAssignmentWhere } from '../rbac/role-holder-assignment';
 import { activePastorDistrictIds } from '../investiture-requests/investiture-pastor-eligibility';
 import { businessToday } from '../common/clock/business-today';
+import {
+  signMemberPhoto,
+  withSignedPhoto,
+} from '../common/services/member-photo';
 
 // ── Bulk upload types ────────────────────────────────────────────────────────
 export type BulkUserRowResult = {
@@ -706,7 +707,6 @@ const loadXlsx = lazyModule(() => require('xlsx') as typeof import('xlsx'));
 @Injectable()
 export class AdminUsersService {
   private readonly logger = new Logger(AdminUsersService.name);
-  private static readonly PRIVATE_ASSET_URL_TTL_SECONDS = 300;
 
   constructor(
     private readonly prisma: PrismaService,
@@ -1187,7 +1187,7 @@ export class AdminUsersService {
       actor_user_id: actorId,
       target_user_id: userId,
     });
-    return updated;
+    return withSignedPhoto(this.fileStorage, updated);
   }
 
   async updateUser(actorId: string, userId: string, dto: UpdateAdminUserDto) {
@@ -1235,7 +1235,7 @@ export class AdminUsersService {
           : {}),
       },
     });
-    return updated;
+    return withSignedPhoto(this.fileStorage, updated);
   }
 
   private static readonly DIVISION_SCOPE_ROLES: ReadonlyArray<string> = [
@@ -2205,7 +2205,7 @@ export class AdminUsersService {
         .join(' ')
         .trim(),
       is_deleted: isDeleted,
-      user_image: await this.resolvePrivateProfileUrl(user.user_image),
+      user_image: await signMemberPhoto(this.fileStorage, user.user_image),
       active: user.active,
       access_app: user.access_app ?? false,
       access_panel: user.access_panel ?? false,
@@ -2281,28 +2281,6 @@ export class AdminUsersService {
           { sensitivity: 'base' },
         );
       });
-  }
-
-  private async resolvePrivateProfileUrl(
-    value: string | null | undefined,
-  ): Promise<string | null> {
-    if (!value) return null;
-
-    try {
-      return await this.fileStorage.getSignedDownloadUrl(
-        StorageBucketAlias.USER_PROFILES,
-        value,
-        {
-          expiresInSeconds: AdminUsersService.PRIVATE_ASSET_URL_TTL_SECONDS,
-        },
-      );
-    } catch (error) {
-      this.logger.warn(
-        'Failed to generate signed URL for admin user profile. Returning original value.',
-        error,
-      );
-      return value;
-    }
   }
 
   // ── Bulk user upload ────────────────────────────────────────────────────────

@@ -339,7 +339,7 @@ describe('ActivitiesService', () => {
       );
 
       expect(result.data[0].image).toBe('activities/3/image.jpg');
-      expect(result.data[0].users.user_image).toBe('profiles/creator.jpg');
+      expect(result.data[0].users.user_image).toBeNull();
     });
 
     it('should filter by activityTypeId when provided (member path)', async () => {

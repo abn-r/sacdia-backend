@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { Inject, Injectable } from '@nestjs/common';
 import type { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { AuthorizationContextService } from '../common/services/authorization-context.service';
@@ -25,6 +25,12 @@ import {
   type TerritoryChildLevel,
   type ResolvedTerritoryScope,
 } from '../reports/report-territory-scope';
+import { signMemberPhoto } from '../common/services/member-photo';
+import { signingOncePerPhoto } from '../common/services/member-photo-signer';
+import {
+  FILE_STORAGE_SERVICE,
+  type FileStorageService,
+} from '../common/services/file-storage.service';
 
 /** The cron runs at 00:05 of the 1st; the year-end closing at 00:00 of E + 1. */
 const CRON_OFFSET_MS = 5 * 60 * 1000;
@@ -137,6 +143,8 @@ export class MemberOfMonthCoverageService {
     private readonly authorizationContext: AuthorizationContextService,
     private readonly coordinationService: CoordinationService,
     private readonly ecclesiasticalYears: EcclesiasticalYearService,
+    @Inject(FILE_STORAGE_SERVICE)
+    private readonly fileStorage: FileStorageService,
   ) {}
 
   async getCoverage(
@@ -229,9 +237,13 @@ export class MemberOfMonthCoverageService {
 
     const page = query.page ?? 1;
     const limit = Math.min(query.limit ?? 25, 100);
-    const items = states
-      .slice((page - 1) * limit, page * limit)
-      .map((s) => this.toRow(s));
+    const signer = signingOncePerPhoto(this.fileStorage);
+    const items = await Promise.all(
+      states.slice((page - 1) * limit, page * limit).map(async (s) => ({
+        ...this.toRow(s),
+        winners: await this.signWinners(s.winners, signer),
+      })),
+    );
 
     return { total: states.length, page, limit, items };
   }
@@ -310,12 +322,32 @@ export class MemberOfMonthCoverageService {
         evaluation: state.evaluation,
       });
     }
-    return { items };
+    const signer = signingOncePerPhoto(this.fileStorage);
+    return {
+      items: await Promise.all(
+        items.map(async (item) => ({
+          ...item,
+          winners: await this.signWinners(item.winners, signer),
+        })),
+      ),
+    };
   }
 
   // ============================================================
   // Internals
   // ============================================================
+
+  private signWinners(
+    winners: SectionState['winners'],
+    signer: ReturnType<typeof signingOncePerPhoto>,
+  ): Promise<SectionState['winners']> {
+    return Promise.all(
+      winners.map(async (winner) => ({
+        ...winner,
+        image: await signMemberPhoto(signer, winner.image),
+      })),
+    );
+  }
 
   private async resolveScope(
     userId: string,

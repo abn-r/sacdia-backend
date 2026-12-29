@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Inject, Injectable, Logger } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { escapeLikeWildcards } from '../common/utils/escape-like';
@@ -29,6 +29,12 @@ import {
   AdminSupportReportsPageDto,
 } from './dto/admin-support-report.dto';
 import { GlobalRole } from '../common/authorization/roles';
+import { signMemberPhoto } from '../common/services/member-photo';
+import { signingOncePerPhoto } from '../common/services/member-photo-signer';
+import {
+  FILE_STORAGE_SERVICE,
+  type FileStorageService,
+} from '../common/services/file-storage.service';
 
 type SupportReportWithUser = Prisma.support_reportsGetPayload<{
   include: {
@@ -54,6 +60,8 @@ export class SupportService {
     private readonly authorizationContext: AuthorizationContextService,
     private readonly coordinationService: CoordinationService,
     private readonly memberScope: MemberTerritoryScopeService,
+    @Inject(FILE_STORAGE_SERVICE)
+    private readonly fileStorage: FileStorageService,
   ) {}
 
   /**
@@ -148,7 +156,7 @@ export class SupportService {
       total,
       page,
       limit,
-      items: items.map((item) => this.toAdminReport(item)),
+      items: await this.toAdminReports(items),
     };
   }
 
@@ -156,6 +164,13 @@ export class SupportService {
     actorUserId: string,
     reportId: string,
   ): Promise<AdminSupportReportDto> {
+    return this.toAdminReport(await this.loadReport(actorUserId, reportId));
+  }
+
+  private async loadReport(
+    actorUserId: string,
+    reportId: string,
+  ): Promise<SupportReportWithUser> {
     const report = await this.prisma.support_reports.findFirst({
       where: {
         AND: [
@@ -170,7 +185,7 @@ export class SupportService {
       throw new AppNotFoundException(ErrorCode.RECORD_NOT_FOUND);
     }
 
-    return this.toAdminReport(report);
+    return report;
   }
 
   async updateReportStatus(
@@ -178,7 +193,7 @@ export class SupportService {
     reportId: string,
     status: SupportReportStatus,
   ): Promise<AdminSupportReportDto> {
-    await this.getReport(actorUserId, reportId);
+    await this.loadReport(actorUserId, reportId);
 
     const updated = await this.prisma.support_reports.update({
       where: { id: reportId },
@@ -326,7 +341,19 @@ export class SupportService {
     } satisfies Prisma.support_reportsInclude;
   }
 
-  private toAdminReport(report: SupportReportWithUser): AdminSupportReportDto {
+  private toAdminReports(
+    reports: SupportReportWithUser[],
+  ): Promise<AdminSupportReportDto[]> {
+    const signer = signingOncePerPhoto(this.fileStorage);
+    return Promise.all(
+      reports.map((report) => this.toAdminReport(report, signer)),
+    );
+  }
+
+  private async toAdminReport(
+    report: SupportReportWithUser,
+    signer: ReturnType<typeof signingOncePerPhoto> = this.fileStorage,
+  ): Promise<AdminSupportReportDto> {
     return {
       id: report.id,
       category: report.category,
@@ -337,7 +364,7 @@ export class SupportService {
         userId: report.user.user_id,
         email: report.user.email,
         name: this.formatUserName(report.user),
-        imageUrl: report.user.user_image,
+        imageUrl: await signMemberPhoto(signer, report.user.user_image),
       },
       deviceInfo: report.device_info,
       userContext: report.user_context,

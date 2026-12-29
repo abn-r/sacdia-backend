@@ -1,12 +1,10 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
-import {
-  FILE_STORAGE_SERVICE,
-  StorageBucketAlias,
-} from '../common/services/file-storage.service';
+import { FILE_STORAGE_SERVICE } from '../common/services/file-storage.service';
 import type { FileStorageService } from '../common/services/file-storage.service';
 import { ClassRequirementEligibilityService } from '../classes/class-requirement-eligibility.service';
 import { businessToday } from '../common/clock/business-today';
+import { signMemberPhoto } from '../common/services/member-photo';
 
 export interface UpcomingActivityDto {
   id: number;
@@ -43,9 +41,6 @@ export interface DashboardSummaryOptions {
    */
   includeClubData?: boolean;
 }
-
-// Signed URL TTL matches the one used by AuthService (5 minutes).
-const AVATAR_SIGNED_URL_TTL_SECONDS = 300;
 
 @Injectable()
 export class DashboardService {
@@ -168,7 +163,7 @@ export class DashboardService {
         ? this.requirementEligibility.calculateForEnrollmentRecord(enrollment)
         : Promise.resolve(null),
       this.loadUpcomingActivities(clubSectionId),
-      this.resolveAvatarUrl(user?.user_image),
+      signMemberPhoto(this.fileStorage, user?.user_image),
     ]);
 
     return {
@@ -263,31 +258,5 @@ export class DashboardService {
         location: a.activity_place ?? null,
       };
     });
-  }
-
-  /**
-   * Generates a short-lived signed download URL for the user's profile picture
-   * stored in R2. Returns null when no image is set. Falls back to returning
-   * the stored value as-is if the signing step fails (avoids breaking the
-   * dashboard for a non-critical asset).
-   */
-  private async resolveAvatarUrl(
-    userImage: string | null | undefined,
-  ): Promise<string | null> {
-    if (!userImage) return null;
-
-    try {
-      return await this.fileStorage.getSignedDownloadUrl(
-        StorageBucketAlias.USER_PROFILES,
-        userImage,
-        { expiresInSeconds: AVATAR_SIGNED_URL_TTL_SECONDS },
-      );
-    } catch (error) {
-      this.logger.warn(
-        'Failed to generate signed URL for dashboard avatar. Returning stored value.',
-        error,
-      );
-      return userImage;
-    }
   }
 }

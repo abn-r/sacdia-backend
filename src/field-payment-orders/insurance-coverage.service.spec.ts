@@ -2,6 +2,7 @@ import {
   InsuranceCoverageService,
   countStatuses,
 } from './insurance-coverage.service';
+import { photoStorageStub } from '../common/testing/member-photo-storage.testing';
 
 // Fixed "today": 2026-11-17 (America/Mexico_City). Year 5: 2026-01-01 .. 2026-12-31.
 const NOW = new Date('2026-11-17T18:00:00.000Z');
@@ -187,7 +188,7 @@ describe('InsuranceCoverageService.getOverview', () => {
         updateMany: jest.fn(),
       },
     };
-    service = new InsuranceCoverageService(prisma);
+    service = new InsuranceCoverageService(prisma, photoStorageStub() as never);
   });
 
   describe('getPendingSummary', () => {
@@ -357,7 +358,7 @@ describe('InsuranceCoverageService.getOverview', () => {
 
     expect(byId['u-cov']).toMatchObject({
       name: 'Cova Test',
-      picture: 'pic.jpg',
+      picture: 'signed:pic.jpg',
       role_label: 'Amigo',
       is_staff: false,
       active_order: null,
@@ -536,7 +537,7 @@ describe('InsuranceCoverageService.getFreeCoverages', () => {
         ]),
       },
     };
-    service = new InsuranceCoverageService(prisma);
+    service = new InsuranceCoverageService(prisma, photoStorageStub() as never);
   });
 
   it('lists only coverages whose holder is no longer active in the club', async () => {
@@ -586,7 +587,10 @@ describe('InsuranceCoverageService.getFreeCoverages', () => {
 describe('InsuranceCoverageService bridge helpers', () => {
   it('deactivateBridge targets the holder and the order folio', async () => {
     const tx: any = { member_insurances: { updateMany: jest.fn() } };
-    const service = new InsuranceCoverageService({} as any);
+    const service = new InsuranceCoverageService(
+      {} as any,
+      photoStorageStub() as never,
+    );
     await service.deactivateBridge(tx, {
       userId: 'u1',
       folioReference: 'ORD1',
@@ -690,7 +694,7 @@ describe('InsuranceCoverageService.classifySections (shared classifier)', () => 
         ]),
       },
     };
-    service = new InsuranceCoverageService(prisma);
+    service = new InsuranceCoverageService(prisma, photoStorageStub() as never);
   });
 
   it('classifies many sections with one query per table, regardless of section count', async () => {
@@ -833,7 +837,10 @@ describe('InsuranceCoverageService.getFreeCoveragesForSections', () => {
         ]),
       },
     };
-    const service = new InsuranceCoverageService(prisma);
+    const service = new InsuranceCoverageService(
+      prisma,
+      photoStorageStub() as never,
+    );
     const free = await service.getFreeCoveragesForSections(
       prisma,
       YEAR,
@@ -878,7 +885,10 @@ describe('InsuranceCoverageService.getFreeCoveragesForSections', () => {
         ]),
       },
     };
-    const service = new InsuranceCoverageService(prisma);
+    const service = new InsuranceCoverageService(
+      prisma,
+      photoStorageStub() as never,
+    );
     const [item] = await service.getFreeCoveragesForSections(
       prisma,
       YEAR,
