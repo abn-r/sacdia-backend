@@ -180,6 +180,117 @@ describe('R2FileStorageService', () => {
     });
   });
 
+  describe('upload — Cache-Control', () => {
+    const uploadedCacheControl = async (
+      alias: StorageBucketAlias,
+      overwrite: boolean,
+    ) => {
+      if (!overwrite) {
+        mockS3Send.mockRejectedValueOnce({
+          name: 'NotFound',
+          $metadata: { httpStatusCode: 404 },
+        });
+      }
+      mockS3Send.mockResolvedValueOnce({});
+      await service.upload(alias, 'file.png', Buffer.from('x'), {
+        contentType: 'image/png',
+        overwrite,
+      });
+      const command = mockS3Send.mock.calls
+        .map(([sent]: [unknown]) => sent)
+        .find((sent) => sent instanceof PutObjectCommand) as PutObjectCommand;
+      return command.input.CacheControl;
+    };
+
+    it.each([
+      StorageBucketAlias.HONORS_IMAGES,
+      StorageBucketAlias.HONORS_PDF,
+      StorageBucketAlias.CLASSES_DOCUMENTS,
+    ])('marks a write-once %s object as immutable', async (alias) => {
+      expect(await uploadedCacheControl(alias, false)).toBe(
+        'public, max-age=31536000, immutable',
+      );
+    });
+
+    it('keeps an overwritable badge short-lived, never immutable', async () => {
+      expect(
+        await uploadedCacheControl(
+          StorageBucketAlias.ACHIEVEMENTS_BADGES,
+          true,
+        ),
+      ).toBe('public, max-age=3600');
+    });
+
+    it.each([
+      StorageBucketAlias.USER_PROFILES,
+      StorageBucketAlias.EVIDENCE_FILES,
+      StorageBucketAlias.MONTHLY_REPORTS,
+    ])('sends no Cache-Control for %s', async (alias) => {
+      expect(await uploadedCacheControl(alias, true)).toBeUndefined();
+    });
+  });
+
+  describe('getSignedDownloadUrl — private member photos', () => {
+    beforeEach(() => {
+      mockGetSignedUrl.mockReset();
+      mockGetSignedUrl.mockResolvedValue('https://signed.example/photo');
+    });
+
+    // Rows keep the address they were stored with, from before and after the
+    // bucket was public.
+    it.each([
+      'https://pub-xxx.r2.dev/user-profiles/photo-1.jpeg',
+      'https://test-account.r2.cloudflarestorage.com/sacdia-users/user-profiles/photo-1.jpeg',
+      'user-profiles/photo-1.jpeg',
+      'photo-1.jpeg',
+    ])('signs the stored value %s', async (stored) => {
+      const url = await service.getSignedDownloadUrl(
+        StorageBucketAlias.USER_PROFILES,
+        stored,
+        { expiresInSeconds: 900 },
+      );
+
+      expect(url).toBe('https://signed.example/photo');
+      const [, command, options] = mockGetSignedUrl.mock.calls[0] as [
+        unknown,
+        GetObjectCommand,
+        { expiresIn: number },
+      ];
+      expect(command.input).toEqual({
+        Bucket: 'sacdia-users',
+        Key: 'user-profiles/photo-1.jpeg',
+      });
+      expect(options).toEqual({ expiresIn: 900 });
+    });
+
+    it('leaves a photo hosted by the sign-in provider as it is', async () => {
+      const google = 'https://lh3.googleusercontent.com/a/photo=s96-c';
+
+      expect(
+        await service.getSignedDownloadUrl(
+          StorageBucketAlias.USER_PROFILES,
+          google,
+        ),
+      ).toBe(google);
+      expect(mockGetSignedUrl).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('getSignedDownloadUrl — public bucket behind the CDN domain', () => {
+    it('maps a stored r2.dev URL to the configured CDN host', async () => {
+      const svc = await buildService({
+        R2_PUBLIC_URL_HONORS_PDF: 'https://cdn.example.org/honors_pdf',
+      });
+
+      const url = await svc.getSignedDownloadUrl(
+        StorageBucketAlias.HONORS_PDF,
+        'https://pub-zzz.r2.dev/honors_pdf/nudos.pdf',
+      );
+
+      expect(url).toBe('https://cdn.example.org/honors_pdf/nudos.pdf');
+    });
+  });
+
   describe('GUARDIANSHIP_EVIDENCE — private consent-form bucket', () => {
     const evidenceEnv = {
       R2_BUCKET_GUARDIANSHIP_EVIDENCE: 'sacdia-guardianship-evidence',
@@ -414,20 +525,20 @@ describe('R2FileStorageService', () => {
   describe('resolvePublicUrl — must include keyPrefix (Bug #1 regression)', () => {
     it('REGRESSION: bare filename gets prefix added', () => {
       const url = service.resolvePublicUrl(
-        StorageBucketAlias.USER_PROFILES,
-        'photo-bare.jpeg',
+        StorageBucketAlias.HONORS_IMAGES,
+        'badge-bare.png',
       );
-      expect(url).toBe('https://pub-xxx.r2.dev/user-profiles/photo-bare.jpeg');
+      expect(url).toBe('https://pub-yyy.r2.dev/honors/badge-bare.png');
     });
 
     it('REGRESSION: full object key (already prefixed) is NOT double-prefixed', () => {
-      // If the stored key already contains "user-profiles/" the URL must NOT
-      // become .../user-profiles/user-profiles/photo-abc.jpeg
+      // If the stored key already contains "honors/" the URL must NOT
+      // become .../honors/honors/badge-abc.png
       const url = service.resolvePublicUrl(
-        StorageBucketAlias.USER_PROFILES,
-        'user-profiles/photo-abc.jpeg',
+        StorageBucketAlias.HONORS_IMAGES,
+        'honors/badge-abc.png',
       );
-      expect(url).toBe('https://pub-xxx.r2.dev/user-profiles/photo-abc.jpeg');
+      expect(url).toBe('https://pub-yyy.r2.dev/honors/badge-abc.png');
     });
 
     it('throws InternalServerErrorException on private bucket alias', () => {
@@ -435,6 +546,17 @@ describe('R2FileStorageService', () => {
         service.resolvePublicUrl(
           StorageBucketAlias.USERS_HONORS,
           'some-key.pdf',
+        ),
+      ).toThrow(
+        expect.objectContaining({ code: ErrorCode.R2_VALIDATION_FAILED }),
+      );
+    });
+
+    it('refuses to build a public URL for a member photo', () => {
+      expect(() =>
+        service.resolvePublicUrl(
+          StorageBucketAlias.USER_PROFILES,
+          'photo-abc.jpeg',
         ),
       ).toThrow(
         expect.objectContaining({ code: ErrorCode.R2_VALIDATION_FAILED }),

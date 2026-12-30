@@ -1,11 +1,8 @@
-import { Inject, Injectable, Logger } from '@nestjs/common';
+import { Inject, Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { AppBadRequestException } from '../common/errors/app.exception';
 import { ErrorCode } from '../common/errors/error-codes';
-import {
-  FILE_STORAGE_SERVICE,
-  StorageBucketAlias,
-} from '../common/services/file-storage.service';
+import { FILE_STORAGE_SERVICE } from '../common/services/file-storage.service';
 import type { FileStorageService } from '../common/services/file-storage.service';
 import { escapeLikeWildcards } from '../common/utils/escape-like';
 import { displayName } from '../investiture-requests/investiture-communications.rules';
@@ -16,10 +13,10 @@ import {
   INSTRUCTOR_TOKEN_MIN,
 } from './dto/search-instructor-candidates.dto';
 import { businessToday } from '../common/clock/business-today';
+import { signMemberPhoto } from '../common/services/member-photo';
 
 export const INSTRUCTOR_CANDIDATE_LIMIT = 10;
 export const INSTRUCTOR_MIN_AGE = 18;
-const PHOTO_URL_TTL_SECONDS = 600;
 
 /** Única forma pública de un candidato (D2): nombre y foto, nada más. */
 export type InstructorCandidateView = {
@@ -64,8 +61,6 @@ export function eligibleInstructorWhere(
 
 @Injectable()
 export class InstructorsService {
-  private readonly logger = new Logger(InstructorsService.name);
-
   constructor(
     private readonly prisma: PrismaService,
     @Inject(FILE_STORAGE_SERVICE)
@@ -136,7 +131,7 @@ export class InstructorsService {
       rows.map(async (row) => ({
         user_id: row.user_id,
         display_name: displayName(row),
-        photo_url: await this.signPhoto(row.user_image),
+        photo_url: await signMemberPhoto(this.fileStorage, row.user_image),
       })),
     );
   }
@@ -172,32 +167,19 @@ export class InstructorsService {
     }
   }
 
-  /** Foto firmada (TTL corto) por usuario; `null` si no tiene o falla la firma. */
+  /** Foto firmada (temporal) por usuario; `null` si no tiene o falla la firma. */
   async photoUrlsFor(
     users: ReadonlyArray<{ user_id: string; user_image: string | null }>,
   ): Promise<Map<string, string | null>> {
     const urls = new Map<string, string | null>();
     await Promise.all(
       users.map(async (user) =>
-        urls.set(user.user_id, await this.signPhoto(user.user_image)),
+        urls.set(
+          user.user_id,
+          await signMemberPhoto(this.fileStorage, user.user_image),
+        ),
       ),
     );
     return urls;
-  }
-
-  private async signPhoto(value: string | null): Promise<string | null> {
-    if (!value) return null;
-    try {
-      return await this.fileStorage.getSignedDownloadUrl(
-        StorageBucketAlias.USER_PROFILES,
-        value,
-        { expiresInSeconds: PHOTO_URL_TTL_SECONDS },
-      );
-    } catch (error) {
-      this.logger.warn(
-        `Failed to sign instructor photo: ${error instanceof Error ? error.message : String(error)}`,
-      );
-      return null;
-    }
   }
 }

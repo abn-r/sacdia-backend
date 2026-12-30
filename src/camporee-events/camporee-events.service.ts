@@ -31,6 +31,8 @@ import {
   CamporeeEventScheduleBlockDto,
   CamporeeEventStatusDto,
 } from './dto';
+import { signMemberPhoto } from '../common/services/member-photo';
+import { signingOncePerPhoto } from '../common/services/member-photo-signer';
 
 type CamporeeScope = 'local' | 'union';
 type CamporeeEventStatusValue = `${CamporeeEventStatusDto}`;
@@ -378,7 +380,10 @@ export class CamporeeEventsService {
     };
   }
 
-  private mapEventStaffAssignment(row: any) {
+  private async mapEventStaffAssignment(
+    row: any,
+    signer: ReturnType<typeof signingOncePerPhoto>,
+  ) {
     const staff = row.camporee_staff_member;
     const user = staff?.user;
     return {
@@ -411,7 +416,7 @@ export class CamporeeEventsService {
                     .filter(Boolean)
                     .join(' ')
                     .trim(),
-                  user_image: user.user_image ?? null,
+                  user_image: await signMemberPhoto(signer, user.user_image),
                 }
               : null,
           }
@@ -451,10 +456,14 @@ export class CamporeeEventsService {
     });
 
     const byEvent = new Map<number, any[]>();
-    for (const row of rows) {
-      const list = byEvent.get(row.camporee_event_id) ?? [];
-      list.push(this.mapEventStaffAssignment(row));
-      byEvent.set(row.camporee_event_id, list);
+    const signer = signingOncePerPhoto(this.fileStorage);
+    const mapped = await Promise.all(
+      rows.map((row: any) => this.mapEventStaffAssignment(row, signer)),
+    );
+    for (const assignment of mapped) {
+      const list = byEvent.get(assignment.camporee_event_id) ?? [];
+      list.push(assignment);
+      byEvent.set(assignment.camporee_event_id, list);
     }
     return byEvent;
   }

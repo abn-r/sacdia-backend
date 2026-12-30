@@ -37,6 +37,12 @@ import {
 } from './membership-request-expiry';
 import { ClubRole } from '../common/authorization/roles';
 import { findSystemConfigValue } from '../common/reference-data/reference-data';
+import { withSignedPhoto } from '../common/services/member-photo';
+import { signingOncePerPhoto } from '../common/services/member-photo-signer';
+import {
+  FILE_STORAGE_SERVICE,
+  type FileStorageService,
+} from '../common/services/file-storage.service';
 
 const MEMBERSHIP_REQUEST_REVIEWER_ROLES = [
   ClubRole.DIRECTOR,
@@ -162,6 +168,8 @@ export class MembershipRequestsService {
     @Inject(LINKED_DEVICE_REVOKER)
     private readonly deviceRevoker: LinkedDeviceRevoker,
     private readonly onboardingMode: OnboardingModeService,
+    @Inject(FILE_STORAGE_SERVICE)
+    private readonly fileStorage: FileStorageService,
   ) {}
 
   /**
@@ -569,11 +577,13 @@ export class MembershipRequestsService {
    * the rows with verify work (verdictHasVerifyWork). Shared by the
    * per-section list and the coordinator queue.
    */
-  private async presentPending<T extends { user_id: string; created_at: Date }>(
-    requests: T[],
-    viewerId: string,
-    options: { verifyOnly?: boolean },
-  ) {
+  private async presentPending<
+    T extends {
+      user_id: string;
+      created_at: Date;
+      users?: { user_image?: string | null } | null;
+    },
+  >(requests: T[], viewerId: string, options: { verifyOnly?: boolean }) {
     const userIds = [...new Set(requests.map((request) => request.user_id))];
     const [consent, consentStates, timeoutDays, ageFacts] = await Promise.all([
       this.consentGate.loadConsentBlocks(this.prisma, userIds, viewerId),
@@ -587,7 +597,14 @@ export class MembershipRequestsService {
           return block !== undefined && verdictHasVerifyWork(block);
         })
       : requests;
-    return visible.map((request) => ({
+    const signer = signingOncePerPhoto(this.fileStorage);
+    const signed = await Promise.all(
+      visible.map(async (request) => ({
+        ...request,
+        users: await withSignedPhoto(signer, request.users),
+      })),
+    );
+    return signed.map((request) => ({
       ...request,
       consent: consent.get(request.user_id) ?? null,
       // Age is self-declared: the approver sees the age (never the birthday)

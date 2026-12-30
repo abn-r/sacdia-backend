@@ -10,6 +10,7 @@ import {
   DevicePairingService,
   sanitizeDeviceLabel,
 } from './device-pairing.service';
+import { photoStorageStub } from '../common/testing/member-photo-storage.testing';
 
 const SECRET = 'test-secret-min-32-chars-for-hs256-hmac';
 const KEY = deriveDevicePairingTokenKey(SECRET);
@@ -139,6 +140,7 @@ describe('DevicePairingService', () => {
       failures as never,
       security as never,
       revocation as never,
+      photoStorageStub() as never,
     );
   });
 
@@ -435,6 +437,7 @@ describe('DevicePairingService', () => {
             failures as never,
             security as never,
             real,
+            photoStorageStub() as never,
           );
           return { realService, state };
         }
@@ -503,6 +506,17 @@ describe('DevicePairingService', () => {
         ...over,
       }) as never;
     const context = { ipAddress: IP, userAgent: 'SACDIA/2.4' };
+
+    it('answers the avatar as a signed URL', async () => {
+      tx.users.findUniqueOrThrow.mockResolvedValue({
+        name: 'Ana Sofía',
+        user_image: 'ana.jpg',
+      });
+
+      const result = await service.pair(dto(), context);
+
+      expect(result.user.avatar).toBe('signed:ana.jpg');
+    });
 
     it('redeems in ONE transaction: lock, re-validate, session, device, consume (compare-and-set), audit', async () => {
       const result = await service.pair(dto(), context);

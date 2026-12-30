@@ -25,11 +25,11 @@ import { CountryAgePolicyService } from '../common/age/country-age-policy.servic
 import { RegistrationAgeBlockService } from '../common/age/registration-age-block.service';
 import { ActingForCache } from '../auth/acting-for/acting-for.cache';
 import { AuthorizationContextService } from '../common/services/authorization-context.service';
+import { signMemberPhoto } from '../common/services/member-photo';
 
 @Injectable()
 export class UsersService {
   private readonly logger = new Logger(UsersService.name);
-  private static readonly PRIVATE_ASSET_URL_TTL_SECONDS = 300;
 
   constructor(
     private prisma: PrismaService,
@@ -293,12 +293,7 @@ export class UsersService {
       throw new AppNotFoundException(ErrorCode.USER_NOT_FOUND);
     }
 
-    if (user.user_image) {
-      user.user_image = await this.resolvePrivateAssetUrl(
-        StorageBucketAlias.USER_PROFILES,
-        user.user_image,
-      );
-    }
+    user.user_image = await signMemberPhoto(this.fileStorage, user.user_image);
 
     return { status: 'success', data: user };
   }
@@ -1068,10 +1063,7 @@ export class UsersService {
     return {
       status: 'success',
       data: {
-        url: await this.resolvePrivateAssetUrl(
-          StorageBucketAlias.USER_PROFILES,
-          uploaded.url,
-        ),
+        url: await signMemberPhoto(this.fileStorage, uploaded.url),
         fileName,
       },
       message: 'Foto de perfil actualizada exitosamente',
@@ -1221,25 +1213,6 @@ export class UsersService {
         `Best-effort cleanup failed for old profile picture: ${previousKey}`,
         error,
       );
-    }
-  }
-
-  private async resolvePrivateAssetUrl(
-    bucketAlias: StorageBucketAlias,
-    value: string | null | undefined,
-  ): Promise<string | null> {
-    if (!value) return null;
-
-    try {
-      return await this.fileStorage.getSignedDownloadUrl(bucketAlias, value, {
-        expiresInSeconds: UsersService.PRIVATE_ASSET_URL_TTL_SECONDS,
-      });
-    } catch (error) {
-      this.logger.warn(
-        `Failed to generate signed URL for ${bucketAlias}. Returning original value.`,
-        error,
-      );
-      return value;
     }
   }
 }

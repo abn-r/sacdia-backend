@@ -16,7 +16,11 @@ describe.each([
   [
     'ClassCounselorAssignmentsService',
     (prisma: PrismaService) => {
-      const service = new ClassCounselorAssignmentsService(prisma, {} as never);
+      const service = new ClassCounselorAssignmentsService(
+        prisma,
+        {} as never,
+        {} as never,
+      );
       return (clubId: number) =>
         service['assertSectionBelongsToClub'](clubId, 20);
     },

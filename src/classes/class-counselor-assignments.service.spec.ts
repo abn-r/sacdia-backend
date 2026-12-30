@@ -1,6 +1,7 @@
 import { ClassCounselorAssignmentsService } from './class-counselor-assignments.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { ClubRoleEligibilityService } from '../club-role-eligibility/club-role-eligibility.service';
+import { photoStorageStub } from '../common/testing/member-photo-storage.testing';
 
 describe('ClassCounselorAssignmentsService', () => {
   let service: ClassCounselorAssignmentsService;
@@ -107,6 +108,7 @@ describe('ClassCounselorAssignmentsService', () => {
     service = new ClassCounselorAssignmentsService(
       mockPrisma as unknown as PrismaService,
       mockRoleEligibility as unknown as ClubRoleEligibilityService,
+      photoStorageStub() as never,
     );
   });
 
@@ -127,6 +129,17 @@ describe('ClassCounselorAssignmentsService', () => {
         }),
       }),
     );
+  });
+
+  it('answers the counselor photo as a signed URL', async () => {
+    mockPrisma.class_counselor_assignments.create.mockResolvedValue({
+      assignment_id: '44444444-4444-4444-4444-444444444444',
+      users: { user_id: baseParams.dto.user_id, user_image: 'c.jpg' },
+    });
+
+    await expect(service.createAssignment(baseParams)).resolves.toMatchObject({
+      users: { user_image: 'signed:c.jpg' },
+    });
   });
 
   it('rejects a fourth active assignment for the same class in the same section and year', async () => {

@@ -1,4 +1,5 @@
 import { CamporeeLateApprovalsService } from './camporee-late-approvals.service';
+import { photoStorageStub } from '../common/testing/member-photo-storage.testing';
 
 describe('CamporeeLateApprovalsService', () => {
   const transaction = {
@@ -22,6 +23,7 @@ describe('CamporeeLateApprovalsService', () => {
     prisma,
     lifecyclePolicy,
     camporeesService,
+    photoStorageStub(),
   );
 
   beforeEach(() => jest.clearAllMocks());
@@ -110,5 +112,32 @@ describe('CamporeeLateApprovalsService', () => {
       service.approveClubEnrollment(1, 'actor-id'),
     ).rejects.toThrow();
     expect(transaction.camporee_clubs.update).not.toHaveBeenCalled();
+  });
+
+  describe('member photos', () => {
+    const member = {
+      camporee_member_id: 1,
+      users: { user_id: 'u1', user_image: 'u1.jpg' },
+    };
+    const listPrisma = prisma as any;
+
+    beforeEach(() => {
+      listPrisma.camporee_clubs = { findMany: jest.fn().mockResolvedValue([]) };
+      listPrisma.camporee_members = {
+        findMany: jest.fn().mockResolvedValue([member]),
+      };
+      listPrisma.camporee_payments = {
+        findMany: jest.fn().mockResolvedValue([]),
+      };
+    });
+
+    it.each(['listPending', 'listUnionPending'] as const)(
+      '%s signs the member photos',
+      async (method) => {
+        const result = await service[method](1);
+
+        expect(result.members[0].users.user_image).toBe('signed:u1.jpg');
+      },
+    );
   });
 });

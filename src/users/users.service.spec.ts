@@ -895,7 +895,7 @@ describe('UsersService', () => {
       });
     });
 
-    it('TC-F04 - fallback: returns original URL when signed URL generation fails', async () => {
+    it('TC-F04 - fallback: returns no image when signed URL generation fails', async () => {
       const storedUrl = 'https://cdn.r2.example/user-profiles/photo-u1.jpeg';
       mockPrismaService.users.findUnique.mockResolvedValue({
         ...baseUserRow,
@@ -907,8 +907,8 @@ describe('UsersService', () => {
 
       const result = await service.findOne('u1');
 
-      // The service catches the error and returns the original value
-      expect(result.data.user_image).toBe(storedUrl);
+      // The bucket is private: the stored value would be a dead link
+      expect(result.data.user_image).toBeNull();
     });
 
     it('TC-F05 - a linked device never selects the blood type', async () => {

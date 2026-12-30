@@ -1,4 +1,4 @@
-import { Inject, Injectable, Logger } from '@nestjs/common';
+import { Inject, Injectable } from '@nestjs/common';
 import {
   AppBadRequestException,
   AppConflictException,
@@ -14,10 +14,7 @@ import {
   type AuthorizationSnapshot,
   type ResolvedAuthorizationProfile,
 } from '../common/services/authorization-context.service';
-import {
-  FILE_STORAGE_SERVICE,
-  StorageBucketAlias,
-} from '../common/services/file-storage.service';
+import { FILE_STORAGE_SERVICE } from '../common/services/file-storage.service';
 import type { FileStorageService } from '../common/services/file-storage.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { ageAt } from '../common/age/age.util';
@@ -55,6 +52,7 @@ import {
   resolveActorTerritoryScope,
 } from '../common/authorization/actor-territory-scope';
 import { pendingScoringOpening } from './scoring-opening';
+import { signMemberPhoto } from '../common/services/member-photo';
 
 type CamporeeScope = { type: CamporeeScopeType; camporeeId: number };
 type PrismaLike = Record<string, any>;
@@ -278,8 +276,6 @@ const LEADERBOARD_FULL_VIEW_ROLES = [
 
 @Injectable()
 export class CamporeeScoringService {
-  private readonly logger = new Logger(CamporeeScoringService.name);
-
   constructor(
     private readonly prisma: PrismaService,
     private readonly authorizationContext: AuthorizationContextService,
@@ -365,26 +361,6 @@ export class CamporeeScoringService {
     return reasons;
   }
 
-  private async resolvePrivateProfileUrl(
-    value: string | null | undefined,
-  ): Promise<string | null> {
-    if (!value) return null;
-
-    try {
-      return await this.fileStorage.getSignedDownloadUrl(
-        StorageBucketAlias.USER_PROFILES,
-        value,
-        { expiresInSeconds: 300 },
-      );
-    } catch (error) {
-      this.logger.warn(
-        'Failed to generate signed URL for camporee judge candidate profile. Returning original value.',
-        error,
-      );
-      return value;
-    }
-  }
-
   private async toJudgeCandidate(
     user: CamporeeJudgeCandidateUserRecord,
   ): Promise<CamporeeJudgeCandidateResponseDto> {
@@ -406,7 +382,7 @@ export class CamporeeScoringService {
         .filter(Boolean)
         .join(' ')
         .trim(),
-      user_image: await this.resolvePrivateProfileUrl(user.user_image),
+      user_image: await signMemberPhoto(this.fileStorage, user.user_image),
       active: user.active,
       access_app: user.access_app ?? false,
       access_panel: user.access_panel ?? false,
@@ -483,7 +459,7 @@ export class CamporeeScoringService {
       full_name: this.joinFullName(row.user),
       email: row.user?.email ?? null,
       notes: row.notes ?? null,
-      user_image: await this.resolvePrivateProfileUrl(row.user?.user_image),
+      user_image: await signMemberPhoto(this.fileStorage, row.user?.user_image),
       status: row.status,
       active: row.active,
     };
@@ -1387,7 +1363,7 @@ export class CamporeeScoringService {
         full_name: this.joinFullName(user),
         email: user.email ?? null,
         notes: existing.notes ?? null,
-        user_image: await this.resolvePrivateProfileUrl(user.user_image),
+        user_image: await signMemberPhoto(this.fileStorage, user.user_image),
         status: existing.status,
         active: existing.active,
       };
@@ -1418,7 +1394,7 @@ export class CamporeeScoringService {
       full_name: this.joinFullName(user),
       email: user.email ?? null,
       notes: created.notes ?? null,
-      user_image: await this.resolvePrivateProfileUrl(user.user_image),
+      user_image: await signMemberPhoto(this.fileStorage, user.user_image),
       status: created.status,
       active: created.active,
     };

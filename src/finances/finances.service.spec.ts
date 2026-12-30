@@ -560,6 +560,44 @@ describe('FinancesService', () => {
     });
   });
 
+  describe('member photos', () => {
+    const movement = {
+      finance_id: 1,
+      year: 2026,
+      month: 2,
+      club_section_id: 10,
+      active: true,
+      users: { name: 'Ana', paternal_last_name: 'Lopez', user_image: 'a.jpg' },
+    };
+
+    beforeEach(() => {
+      mockFileStorageService.getSignedDownloadUrl.mockImplementation(
+        async (_bucket, value) => `signed:${value}`,
+      );
+      mockPrismaService.club_sections.findUnique.mockResolvedValue({
+        main_club_id: 1,
+      });
+    });
+
+    it('findByClub signs the photo of who registered each movement', async () => {
+      mockPrismaService.clubs.findUnique.mockResolvedValue({ club_id: 1 });
+      mockPrismaService.finances.findMany.mockResolvedValue([movement]);
+      mockPrismaService.finances.count.mockResolvedValue(1);
+
+      const result = await service.findByClub(1);
+
+      expect(result.data[0].users.user_image).toBe('signed:a.jpg');
+    });
+
+    it('findOne signs the photo of who registered the movement', async () => {
+      mockPrismaService.finances.findUnique.mockResolvedValue(movement);
+
+      const result = await service.findOne(1);
+
+      expect(result.users?.user_image).toBe('signed:a.jpg');
+    });
+  });
+
   describe('findOne — deleted flag', () => {
     it('labels an inactive movement as deleted', async () => {
       mockPrismaService.finances.findUnique.mockResolvedValue({

@@ -2268,8 +2268,12 @@ describe('AdminUsersService', () => {
         approval_status: user_approval_status.approved,
         rejection_reason: null,
         active: true,
+        user_image: 'photo.jpg',
       };
       mockPrismaService.users.update.mockResolvedValue(expected);
+      mockFileStorageService.getSignedDownloadUrl.mockResolvedValueOnce(
+        'signed:photo.jpg',
+      );
 
       const result = await service.updateUserApproval('actor-1', 'user-1', {
         approved: true,
@@ -2283,7 +2287,7 @@ describe('AdminUsersService', () => {
           active: true,
         },
       });
-      expect(result).toEqual(expected);
+      expect(result).toEqual({ ...expected, user_image: 'signed:photo.jpg' });
     });
 
     it('should reject a user, persist rejection reason, and deactivate access', async () => {
@@ -2292,6 +2296,7 @@ describe('AdminUsersService', () => {
         approval_status: user_approval_status.rejected,
         rejection_reason: 'Incomplete profile',
         active: false,
+        user_image: null,
       };
       mockPrismaService.users.update.mockResolvedValue(expected);
 
@@ -2394,7 +2399,7 @@ describe('AdminUsersService', () => {
         access_panel: true,
         approval_status: user_approval_status.approved,
       };
-      const expected = { user_id: 'user-1', ...dto };
+      const expected = { user_id: 'user-1', user_image: null, ...dto };
       mockPrismaService.users.update.mockResolvedValue(expected);
 
       const result = await service.updateUser('actor-1', 'user-1', dto);

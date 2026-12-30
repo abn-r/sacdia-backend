@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Inject, Injectable, Logger } from '@nestjs/common';
 import {
   AppConflictException,
   AppNotFoundException,
@@ -23,6 +23,12 @@ import { ECCLESIASTICAL_YEAR_TIMEZONE } from '../common/services/ecclesiastical-
 import { currentMonthInTimeZone } from '../common/clock/previous-month';
 import { loadOperatingSections } from '../reports/operating-sections';
 import { findSectionReference } from '../common/reference-data/reference-data';
+import { signMemberPhoto } from '../common/services/member-photo';
+import { signingOncePerPhoto } from '../common/services/member-photo-signer';
+import {
+  FILE_STORAGE_SERVICE,
+  type FileStorageService,
+} from '../common/services/file-storage.service';
 
 /**
  * Section leadership for Member of the month: the only club roles that may
@@ -63,6 +69,8 @@ export class MemberOfMonthService {
     private readonly authorizationContext: AuthorizationContextService,
     private readonly achievementsService: AchievementsService,
     private readonly coordinationService: CoordinationService,
+    @Inject(FILE_STORAGE_SERVICE)
+    private readonly fileStorage: FileStorageService,
   ) {}
 
   // ============================================================
@@ -98,12 +106,17 @@ export class MemberOfMonthService {
     return {
       month,
       year,
-      members: entries.map((e) => ({
-        user_id: e.user_id,
-        name: `${e.users.name ?? ''} ${e.users.paternal_last_name ?? ''}`.trim(),
-        photo_url: e.users.user_image ?? null,
-        total_points: e.total_points,
-      })),
+      members: await Promise.all(
+        entries.map(async (e) => ({
+          user_id: e.user_id,
+          name: `${e.users.name ?? ''} ${e.users.paternal_last_name ?? ''}`.trim(),
+          photo_url: await signMemberPhoto(
+            this.fileStorage,
+            e.users.user_image,
+          ),
+          total_points: e.total_points,
+        })),
+      ),
     };
   }
 
@@ -178,20 +191,25 @@ export class MemberOfMonthService {
       grouped.get(key)!.push(entry);
     }
 
-    const data = distinctPeriods.map((period) => {
-      const key = `${period.year}-${period.month}`;
-      const group = grouped.get(key) ?? [];
-      return {
-        month: period.month,
-        year: period.year,
-        members: group.map((e) => ({
-          user_id: e.user_id,
-          name: `${e.users.name ?? ''} ${e.users.paternal_last_name ?? ''}`.trim(),
-          photo_url: e.users.user_image ?? null,
-          total_points: e.total_points,
-        })),
-      };
-    });
+    const signer = signingOncePerPhoto(this.fileStorage);
+    const data = await Promise.all(
+      distinctPeriods.map(async (period) => {
+        const key = `${period.year}-${period.month}`;
+        const group = grouped.get(key) ?? [];
+        return {
+          month: period.month,
+          year: period.year,
+          members: await Promise.all(
+            group.map(async (e) => ({
+              user_id: e.user_id,
+              name: `${e.users.name ?? ''} ${e.users.paternal_last_name ?? ''}`.trim(),
+              photo_url: await signMemberPhoto(signer, e.users.user_image),
+              total_points: e.total_points,
+            })),
+          ),
+        };
+      }),
+    );
 
     return {
       data,
@@ -350,28 +368,31 @@ export class MemberOfMonthService {
       }),
     ]);
 
-    const items = rows.map((r) => {
-      const fullName =
-        `${r.users.name ?? ''} ${r.users.paternal_last_name ?? ''}`.trim();
-      return {
-        member_of_month_id: r.member_of_month_id,
-        user_id: r.user_id,
-        user_name: fullName || null,
-        user_image: r.users.user_image ?? null,
-        club_section_id: r.club_section_id,
-        section_name: r.club_section.club_types?.name ?? null,
-        club_type: r.club_section.club_types?.name ?? null,
-        club_id: r.club_section.clubs?.club_id ?? null,
-        club_name: r.club_section.clubs?.name ?? null,
-        local_field: r.club_section.clubs?.local_fields?.name ?? null,
-        local_field_id: r.club_section.clubs?.local_field_id ?? null,
-        month: r.month,
-        year: r.year,
-        total_points: r.total_points,
-        notified: r.notified,
-        created_at: r.created_at,
-      };
-    });
+    const signer = signingOncePerPhoto(this.fileStorage);
+    const items = await Promise.all(
+      rows.map(async (r) => {
+        const fullName =
+          `${r.users.name ?? ''} ${r.users.paternal_last_name ?? ''}`.trim();
+        return {
+          member_of_month_id: r.member_of_month_id,
+          user_id: r.user_id,
+          user_name: fullName || null,
+          user_image: await signMemberPhoto(signer, r.users.user_image),
+          club_section_id: r.club_section_id,
+          section_name: r.club_section.club_types?.name ?? null,
+          club_type: r.club_section.club_types?.name ?? null,
+          club_id: r.club_section.clubs?.club_id ?? null,
+          club_name: r.club_section.clubs?.name ?? null,
+          local_field: r.club_section.clubs?.local_fields?.name ?? null,
+          local_field_id: r.club_section.clubs?.local_field_id ?? null,
+          month: r.month,
+          year: r.year,
+          total_points: r.total_points,
+          notified: r.notified,
+          created_at: r.created_at,
+        };
+      }),
+    );
 
     return { total, page, limit, items };
   }

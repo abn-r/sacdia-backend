@@ -25,6 +25,22 @@ const loadPresigner = lazyModule(
     require('@aws-sdk/s3-request-presigner') as typeof import('@aws-sdk/s3-request-presigner'),
 );
 
+/**
+ * Public catalog assets, served through the CDN. Member photos stay out on
+ * purpose: they must not outlive their deletion in a shared cache.
+ */
+const CDN_CACHED_ALIASES: ReadonlySet<StorageBucketAlias> = new Set([
+  StorageBucketAlias.HONORS_IMAGES,
+  StorageBucketAlias.HONORS_PDF,
+  StorageBucketAlias.CLASSES_DOCUMENTS,
+  StorageBucketAlias.ACHIEVEMENTS_BADGES,
+]);
+
+/** The key is never reused, so its content cannot change. */
+const IMMUTABLE_CACHE_CONTROL = 'public, max-age=31536000, immutable';
+/** The key can be overwritten (badges), so caches must check back soon. */
+const OVERWRITABLE_CACHE_CONTROL = 'public, max-age=3600';
+
 type R2BucketConfig = {
   bucket: string;
   publicBaseUrl: string;
@@ -50,6 +66,7 @@ export class R2FileStorageService implements FileStorageService {
     const normalizedKey = this.normalizeKey(key);
     const objectKey = this.toObjectKey(config.keyPrefix, normalizedKey);
     const overwrite = options.overwrite ?? false;
+    const cacheControl = this.resolveCacheControl(bucketAlias, overwrite);
 
     if (!overwrite) {
       await this.assertKeyDoesNotExist(config.bucket, objectKey);
@@ -62,6 +79,7 @@ export class R2FileStorageService implements FileStorageService {
           Key: objectKey,
           Body: buffer,
           ContentType: options.contentType,
+          ...(cacheControl ? { CacheControl: cacheControl } : {}),
         }),
       );
     } catch (error) {
@@ -590,6 +608,14 @@ export class R2FileStorageService implements FileStorageService {
     }
   }
 
+  private resolveCacheControl(
+    bucketAlias: StorageBucketAlias,
+    overwrite: boolean,
+  ): string | undefined {
+    if (!CDN_CACHED_ALIASES.has(bucketAlias)) return undefined;
+    return overwrite ? OVERWRITABLE_CACHE_CONTROL : IMMUTABLE_CACHE_CONTROL;
+  }
+
   private async assertKeyDoesNotExist(bucket: string, key: string) {
     try {
       await this.getClient().send(
@@ -659,7 +685,7 @@ export class R2FileStorageService implements FileStorageService {
           bucket: this.getRequiredEnv('R2_BUCKET_USER_PROFILES'),
           publicBaseUrl: this.getRequiredEnv('R2_PUBLIC_URL_USER_PROFILES'),
           keyPrefix: this.getOptionalEnv('R2_KEY_PREFIX_USER_PROFILES'),
-          isPublic: true,
+          isPublic: false,
         };
       case StorageBucketAlias.HONORS_IMAGES:
         return {

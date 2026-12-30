@@ -60,6 +60,7 @@ import {
   summarizeHonorRequirements,
   type HonorRequirementNode,
 } from '../honors/honor-requirement-progress';
+import { signMemberPhoto } from '../common/services/member-photo';
 
 // ─── Status constants ─────────────────────────────────────────────────────────
 //
@@ -2076,21 +2077,8 @@ export class EvidenceReviewService {
       paternal_last_name?: string | null;
     } | null,
   ): Promise<string | null> {
-    if (!user?.user_image || isDeletedAccountSnapshot(user)) return null;
-    try {
-      return await this.fileStorage.getSignedDownloadUrl(
-        StorageBucketAlias.USER_PROFILES,
-        user.user_image,
-        { expiresInSeconds: EvidenceReviewService.SIGNED_FILE_URL_TTL_SECONDS },
-      );
-    } catch (error) {
-      this.logger.warn(
-        `Failed to presign profile photo for userId=${user.user_id}: ${
-          error instanceof Error ? error.message : String(error)
-        }`,
-      );
-      return user.user_image;
-    }
+    if (!user || isDeletedAccountSnapshot(user)) return null;
+    return signMemberPhoto(this.fileStorage, user.user_image);
   }
 
   /** One signed photo URL per distinct member (the queue repeats members). */

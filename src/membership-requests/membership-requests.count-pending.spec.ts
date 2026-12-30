@@ -1,4 +1,5 @@
 import { MembershipRequestsService } from './membership-requests.service';
+import { photoStorageStub } from '../common/testing/member-photo-storage.testing';
 
 function setup(
   candidates: Array<{ user_id: string; club_section_id?: number | null }> = [],
@@ -41,6 +42,7 @@ function setup(
     {} as never,
     {} as never,
     {} as never,
+    photoStorageStub() as never,
   );
   return { service, prisma, consentGate };
 }

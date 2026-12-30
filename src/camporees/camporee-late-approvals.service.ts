@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { Inject, Injectable } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import {
   AppBadRequestException,
@@ -11,6 +11,11 @@ import {
   CamporeeLifecyclePolicy,
   type CamporeeLifecycleContext,
 } from './policies';
+import { withSignedPhoto } from '../common/services/member-photo';
+import {
+  FILE_STORAGE_SERVICE,
+  type FileStorageService,
+} from '../common/services/file-storage.service';
 
 @Injectable()
 export class CamporeeLateApprovalsService {
@@ -18,6 +23,8 @@ export class CamporeeLateApprovalsService {
     private readonly prisma: PrismaService,
     private readonly camporeeLifecyclePolicy: CamporeeLifecyclePolicy,
     private readonly camporeesService: CamporeesService,
+    @Inject(FILE_STORAGE_SERVICE)
+    private readonly fileStorage: FileStorageService,
   ) {}
 
   /**
@@ -217,7 +224,7 @@ export class CamporeeLateApprovalsService {
 
     return {
       clubs: pendingClubs,
-      members: pendingMembers,
+      members: await this.signMembers(pendingMembers),
       payments: pendingPayments,
     };
   }
@@ -282,9 +289,20 @@ export class CamporeeLateApprovalsService {
 
     return {
       clubs: pendingClubs,
-      members: pendingMembers,
+      members: await this.signMembers(pendingMembers),
       payments: pendingPayments,
     };
+  }
+
+  private signMembers<
+    T extends { users?: { user_image?: string | null } | null },
+  >(members: T[]): Promise<T[]> {
+    return Promise.all(
+      members.map(async (member) => ({
+        ...member,
+        users: await withSignedPhoto(this.fileStorage, member.users),
+      })),
+    );
   }
 
   // ============================================================

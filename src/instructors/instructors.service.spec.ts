@@ -185,7 +185,7 @@ describe('InstructorsService', () => {
       expect(fileStorage.getSignedDownloadUrl).toHaveBeenCalledWith(
         StorageBucketAlias.USER_PROFILES,
         'users/u-2.jpg',
-        { expiresInSeconds: 600 },
+        { expiresInSeconds: 900 },
       );
     });
 
