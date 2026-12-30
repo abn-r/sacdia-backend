@@ -1,6 +1,7 @@
 import { MemberOfMonthService } from './member-of-month.service';
 import { ErrorCode } from '../common/errors/error-codes';
 import { operatingTables } from '../reports/operating-sections.testing';
+import { photoStorageStub } from '../common/testing/member-photo-storage.testing';
 
 describe('MemberOfMonthService listForAdmin authorization', () => {
   const mockPrisma = {
@@ -63,6 +64,7 @@ describe('MemberOfMonthService listForAdmin authorization', () => {
       mockAuthorizationContext as any,
       {} as any,
       mockCoordinationService as any,
+      photoStorageStub() as never,
     );
     mockPrisma.member_of_month.count.mockResolvedValue(0);
     mockPrisma.member_of_month.findMany.mockResolvedValue([]);
@@ -274,6 +276,7 @@ describe('MemberOfMonthService notifications (club data recipients)', () => {
       {} as any,
       {} as any,
       {} as any,
+      photoStorageStub() as never,
     );
 
   beforeEach(() => jest.clearAllMocks());
@@ -343,6 +346,7 @@ describe('MemberOfMonthService runEvaluation re-run', () => {
       {} as any,
       mockAchievements as any,
       {} as any,
+      photoStorageStub() as never,
     );
     (service as any).sendMemberOfMonthNotifications = sendSpy;
     return service;
@@ -509,6 +513,7 @@ describe('MemberOfMonthService runEvaluation achievement events', () => {
       {} as any,
       mockAchievements as any,
       {} as any,
+      photoStorageStub() as never,
     );
     (service as any).sendMemberOfMonthNotifications = jest
       .fn()
@@ -613,6 +618,7 @@ describe('MemberOfMonthService notifications skip already-notified winners', () 
       {} as any,
       {} as any,
       {} as any,
+      photoStorageStub() as never,
     );
 
     await (service as any).sendMemberOfMonthNotifications(
@@ -651,6 +657,7 @@ describe('MemberOfMonthService candidate query', () => {
       {} as any,
       {} as any,
       {} as any,
+      photoStorageStub() as never,
     );
 
     await service.runEvaluation(10, 5, 2026);
@@ -694,6 +701,7 @@ describe('MemberOfMonthService evaluateMemberOfMonth universe', () => {
       {} as any,
       {} as any,
       {} as any,
+      photoStorageStub() as never,
     );
     const runSpy = jest.fn().mockResolvedValue({ winners: [] });
     (service as any).runEvaluation = runSpy;
@@ -758,6 +766,7 @@ describe('MemberOfMonthService section directors', () => {
       {} as any,
       {} as any,
       {} as any,
+      photoStorageStub() as never,
     );
 
     await (service as any).assertIsDirector('deputy-1', 5);
@@ -783,6 +792,7 @@ describe('MemberOfMonthService section directors', () => {
       {} as any,
       {} as any,
       {} as any,
+      photoStorageStub() as never,
     );
 
     await expect(
@@ -813,6 +823,7 @@ describe('MemberOfMonthService section directors', () => {
       {} as any,
       {} as any,
       {} as any,
+      photoStorageStub() as never,
     );
 
     await (service as any).sendMemberOfMonthNotifications(
@@ -830,5 +841,65 @@ describe('MemberOfMonthService section directors', () => {
         }),
       }),
     );
+  });
+});
+
+describe('MemberOfMonthService member photos', () => {
+  const entry = {
+    user_id: 'u1',
+    month: 11,
+    year: 2026,
+    total_points: 10,
+    users: { name: 'Ana', paternal_last_name: 'Lopez', user_image: 'u1.jpg' },
+    club_section: { club_types: null, clubs: null },
+  };
+  const prisma = {
+    club_sections: {
+      findUnique: jest
+        .fn()
+        .mockResolvedValue({ club_section_id: 21, main_club_id: 9 }),
+    },
+    member_of_month: {
+      findMany: jest.fn().mockResolvedValue([entry]),
+      count: jest.fn().mockResolvedValue(1),
+    },
+    $queryRaw: jest
+      .fn()
+      .mockResolvedValueOnce([{ year: 2026, month: 11 }])
+      .mockResolvedValueOnce([{ count: 1n }]),
+  };
+  const authorizationContext = {
+    resolveUserAuthorization: jest.fn().mockResolvedValue({
+      authorization: {
+        grants: { global_roles: [{ role_name: 'super-admin' }] },
+      },
+    }),
+  };
+  const service = new MemberOfMonthService(
+    prisma as any,
+    {} as any,
+    {} as any,
+    authorizationContext as any,
+    {} as any,
+    {} as any,
+    photoStorageStub() as never,
+  );
+
+  it('signs the winners of the current month', async () => {
+    const result = await service.getCurrentMemberOfMonth(9, 21);
+
+    expect(result.members?.[0].photo_url).toBe('signed:u1.jpg');
+  });
+
+  it('signs the winners of the history', async () => {
+    const result = await service.getMemberOfMonthHistory(9, 21);
+
+    expect(result.data[0].members[0].photo_url).toBe('signed:u1.jpg');
+  });
+
+  it('signs the photos of the admin list', async () => {
+    const result = await service.listForAdmin('admin-1', {});
+
+    expect(result.items[0].user_image).toBe('signed:u1.jpg');
   });
 });

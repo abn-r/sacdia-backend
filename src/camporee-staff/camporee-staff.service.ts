@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { Inject, Injectable } from '@nestjs/common';
 import {
   AppBadRequestException,
   AppConflictException,
@@ -19,6 +19,11 @@ import {
   CamporeeStaffMemberResponseDto,
   UpdateCamporeeStaffMemberDto,
 } from './dto';
+import { signMemberPhoto } from '../common/services/member-photo';
+import {
+  FILE_STORAGE_SERVICE,
+  type FileStorageService,
+} from '../common/services/file-storage.service';
 
 type CamporeeScope = { type: CamporeeScopeType; camporeeId: number };
 type PrismaLike = Record<string, any>;
@@ -34,6 +39,8 @@ export class CamporeeStaffService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly authorizationContext: AuthorizationContextService,
+    @Inject(FILE_STORAGE_SERVICE)
+    private readonly fileStorage: FileStorageService,
   ) {}
 
   private db(tx?: PrismaLike): PrismaLike {
@@ -47,7 +54,7 @@ export class CamporeeStaffService {
       .trim();
   }
 
-  private mapUser(user: any) {
+  private async mapUser(user: any) {
     if (!user) return null;
     return {
       user_id: user.user_id,
@@ -56,7 +63,7 @@ export class CamporeeStaffService {
       paternal_last_name: user.paternal_last_name ?? null,
       maternal_last_name: user.maternal_last_name ?? null,
       full_name: this.fullName(user),
-      user_image: user.user_image ?? null,
+      user_image: await signMemberPhoto(this.fileStorage, user.user_image),
       active: user.active,
       access_app: user.access_app ?? false,
       access_panel: user.access_panel ?? false,
@@ -73,7 +80,7 @@ export class CamporeeStaffService {
     };
   }
 
-  private mapStaff(row: any): CamporeeStaffMemberResponseDto {
+  private async mapStaff(row: any): Promise<CamporeeStaffMemberResponseDto> {
     return {
       camporee_staff_member_id: row.camporee_staff_member_id,
       local_camporee_id: row.local_camporee_id ?? null,
@@ -84,7 +91,7 @@ export class CamporeeStaffService {
       notes: row.notes ?? null,
       status: row.status,
       active: row.active,
-      user: this.mapUser(row.user),
+      user: await this.mapUser(row.user),
     };
   }
 
@@ -237,7 +244,7 @@ export class CamporeeStaffService {
       ],
     });
 
-    return rows.map((row: any) => this.mapStaff(row));
+    return Promise.all(rows.map((row: any) => this.mapStaff(row)));
   }
 
   async listStaffCandidates(
@@ -283,10 +290,12 @@ export class CamporeeStaffService {
       take: STAFF_CANDIDATE_LIMIT,
     });
 
-    return users.map((user: any) => ({
-      ...this.mapUser(user)!,
-      already_staff_member_id: existingByUserId.get(user.user_id) ?? null,
-    }));
+    return Promise.all(
+      users.map(async (user: any) => ({
+        ...(await this.mapUser(user))!,
+        already_staff_member_id: existingByUserId.get(user.user_id) ?? null,
+      })),
+    );
   }
 
   async addStaffMember(

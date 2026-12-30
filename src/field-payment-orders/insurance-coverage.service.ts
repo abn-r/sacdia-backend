@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { Inject, Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import {
   AppBadRequestException,
@@ -13,6 +13,12 @@ import {
   findYearCovering,
 } from '../common/reference-data/reference-data';
 import { rememberReference } from '../common/reference-data/reference-memory';
+import { signMemberPhoto } from '../common/services/member-photo';
+import { signingOncePerPhoto } from '../common/services/member-photo-signer';
+import {
+  FILE_STORAGE_SERVICE,
+  type FileStorageService,
+} from '../common/services/file-storage.service';
 
 /** Prisma client or interactive transaction client. */
 export type CoverageDb = Prisma.TransactionClient;
@@ -214,7 +220,24 @@ const STATUS_ORDER: Record<PersonInsuranceStatus, number> = {
  */
 @Injectable()
 export class InsuranceCoverageService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    @Inject(FILE_STORAGE_SERVICE)
+    private readonly fileStorage: FileStorageService,
+  ) {}
+
+  /** For responses only: the classifier keeps the stored values. */
+  async signPictures<T extends { picture: string | null }>(
+    people: T[],
+  ): Promise<T[]> {
+    const signer = signingOncePerPhoto(this.fileStorage);
+    return Promise.all(
+      people.map(async (person) => ({
+        ...person,
+        picture: await signMemberPhoto(signer, person.picture),
+      })),
+    );
+  }
 
   // ── Dates / years ─────────────────────────────────────────────────────────
 
@@ -1048,7 +1071,7 @@ export class InsuranceCoverageService {
         uninsured,
       },
       free_coverages_count: freeCoverages.length,
-      people: overviewPeople,
+      people: await this.signPictures(overviewPeople),
     };
   }
 

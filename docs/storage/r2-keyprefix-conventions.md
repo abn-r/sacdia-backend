@@ -15,7 +15,7 @@ The service layer resolves bucket configuration through three env-var groups per
 
 | Alias | `R2_BUCKET_*` env var | `R2_PUBLIC_URL_*` env var | `R2_KEY_PREFIX_*` env var | keyPrefix (dev) | publicBaseUrl path tail (dev) | Public? | URL pattern |
 |---|---|---|---|---|---|---|---|
-| `USER_PROFILES` | `R2_BUCKET_USER_PROFILES` | `R2_PUBLIC_URL_USER_PROFILES` | `R2_KEY_PREFIX_USER_PROFILES` | `user-profiles` | (root — bare domain) | Yes | **bare** |
+| `USER_PROFILES` | `R2_BUCKET_USER_PROFILES` | `R2_PUBLIC_URL_USER_PROFILES` | `R2_KEY_PREFIX_USER_PROFILES` | `user-profiles` | (root — bare domain) | No (signed URLs) | **bare** |
 | `HONORS_IMAGES` | `R2_BUCKET_HONORS_IMAGES` | `R2_PUBLIC_URL_HONORS_IMAGES` | `R2_KEY_PREFIX_HONORS_IMAGES` | `honors` | `/honors` | Yes | **embedded** |
 | `HONORS_PDF` | `R2_BUCKET_HONORS_PDF` | `R2_PUBLIC_URL_HONORS_PDF` | `R2_KEY_PREFIX_HONORS_PDF` | `honors_pdf` | `/honors_pdf` | Yes | **embedded** |
 | `CLASSES_DOCUMENTS` | `R2_BUCKET_CLASSES_DOCUMENTS` | `R2_PUBLIC_URL_CLASSES_DOCUMENTS` | `R2_KEY_PREFIX_CLASSES_DOCUMENTS` | `classes` | `/classes` | Yes | **embedded** |

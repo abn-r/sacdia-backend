@@ -494,7 +494,12 @@ export class InsuranceCoverageTerritoryService {
       },
       year: year ? yearView(year) : null,
       counts,
-      sections: sectionViews,
+      sections: await Promise.all(
+        sectionViews.map(async (view) => ({
+          ...view,
+          people: await this.coverage.signPictures(view.people),
+        })),
+      ),
       free_coverages: free.map((item) => ({
         insurance_assignment_id: item.insurance_assignment_id,
         club_section_id: item.club_section_id,
@@ -712,7 +717,7 @@ export class InsuranceCoverageTerritoryService {
         },
       });
     }
-    return hits;
+    return this.coverage.signPictures(hits);
   }
 
   private territorySql(

@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Inject, Injectable, Logger } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import {
   CreateUnitDto,
@@ -19,6 +19,12 @@ import {
 } from '../common/errors/app.exception';
 import { ErrorCode } from '../common/errors/error-codes';
 import { getScoringWeekPeriod } from '../common/clock/scoring-week';
+import { withSignedPhoto } from '../common/services/member-photo';
+import { signingOncePerPhoto } from '../common/services/member-photo-signer';
+import {
+  FILE_STORAGE_SERVICE,
+  type FileStorageService,
+} from '../common/services/file-storage.service';
 
 interface WeeklyRecordUserResponse {
   user_id: string;
@@ -88,12 +94,16 @@ interface ScoringUnitShape {
   substitute_advisor_id: string | null;
   users_units_captain_idTousers?: ScoringUserShape | null;
   users_units_secretary_idTousers?: ScoringUserShape | null;
+  users_units_advisor_idTousers?: AdvisorShape | null;
+  users_units_as_substitute_advisor?: AdvisorShape | null;
   unit_members: Array<{
     user_id: string;
     active: boolean;
     users: ScoringUserShape;
   }>;
 }
+
+type AdvisorShape = { user_image: string | null };
 
 @Injectable()
 export class UnitsService {
@@ -103,6 +113,8 @@ export class UnitsService {
     private readonly prisma: PrismaService,
     private readonly scoringCategoriesService: ScoringCategoriesService,
     private readonly notificationsService: NotificationsService,
+    @Inject(FILE_STORAGE_SERVICE)
+    private readonly fileStorage: FileStorageService,
   ) {}
 
   private readonly unitInclude = {
@@ -198,7 +210,7 @@ export class UnitsService {
       return [];
     }
 
-    return this.prisma.units.findMany({
+    const units = await this.prisma.units.findMany({
       where: {
         active: true,
         club_section_id: { in: sectionIds },
@@ -206,9 +218,19 @@ export class UnitsService {
       include: this.unitInclude,
       orderBy: { name: 'asc' },
     });
+
+    const signer = signingOncePerPhoto(this.fileStorage);
+    return Promise.all(units.map((unit) => this.signUnit(unit, signer)));
   }
 
   async findOne(unitId: number, clubId?: number) {
+    const unit = await this.signUnit(await this.loadUnit(unitId, clubId));
+
+    return { ...unit, scoring_members: this.buildScoringMembers(unit) };
+  }
+
+  /** The unit with its stored photo values: not for responses. */
+  private async loadUnit(unitId: number, clubId?: number) {
     const unit = await this.prisma.units.findFirst({
       where: {
         unit_id: unitId,
@@ -224,7 +246,7 @@ export class UnitsService {
       throw new AppNotFoundException(ErrorCode.UNIT_NOT_FOUND);
     }
 
-    return { ...unit, scoring_members: this.buildScoringMembers(unit) };
+    return unit;
   }
 
   async create(clubId: number, dto: CreateUnitDto) {
@@ -247,7 +269,7 @@ export class UnitsService {
       dto.club_type_id,
     );
 
-    return this.prisma.units.create({
+    const created = await this.prisma.units.create({
       data: {
         name: dto.name,
         captain_id: dto.captain_id,
@@ -262,10 +284,12 @@ export class UnitsService {
       },
       include: this.unitInclude,
     });
+
+    return this.signUnit(created);
   }
 
   async update(unitId: number, dto: UpdateUnitDto, clubId?: number) {
-    const existing = await this.findOne(unitId, clubId);
+    const existing = await this.loadUnit(unitId, clubId);
 
     if (dto.club_section_id !== undefined || dto.club_type_id !== undefined) {
       const targetClubId = clubId ?? existing.club_sections?.main_club_id;
@@ -298,15 +322,17 @@ export class UnitsService {
       updateData.club_section_id = dto.club_section_id;
     if (dto.active !== undefined) updateData.active = dto.active;
 
-    return this.prisma.units.update({
+    const updated = await this.prisma.units.update({
       where: { unit_id: unitId },
       data: updateData,
       include: this.unitInclude,
     });
+
+    return this.signUnit(updated);
   }
 
   async remove(unitId: number, clubId?: number) {
-    await this.findOne(unitId, clubId);
+    await this.loadUnit(unitId, clubId);
 
     return this.prisma.units.update({
       where: { unit_id: unitId },
@@ -319,7 +345,7 @@ export class UnitsService {
   // ========================================
 
   async addMember(unitId: number, dto: AddUnitMemberDto, clubId?: number) {
-    const unit = await this.findOne(unitId, clubId);
+    const unit = await this.loadUnit(unitId, clubId);
 
     const userExists = await this.prisma.users.findUnique({
       where: { user_id: dto.user_id },
@@ -405,7 +431,7 @@ export class UnitsService {
   }
 
   async removeMember(unitId: number, memberId: number, clubId?: number) {
-    const unit = await this.findOne(unitId, clubId);
+    const unit = await this.loadUnit(unitId, clubId);
 
     const member = await this.prisma.unit_members.findFirst({
       where: { unit_member_id: memberId, unit_id: unitId },
@@ -517,7 +543,7 @@ export class UnitsService {
   }
 
   private async validateScoreEntries(
-    unit: Awaited<ReturnType<typeof this.findOne>>,
+    unit: Awaited<ReturnType<typeof this.loadUnit>>,
     scores?: { category_id: number; points: number }[],
   ): Promise<{
     calculatedPoints: number;
@@ -582,7 +608,7 @@ export class UnitsService {
   }
 
   async findWeeklyRecords(unitId: number, clubId?: number) {
-    const unit = await this.findOne(unitId, clubId);
+    const unit = await this.loadUnit(unitId, clubId);
 
     const memberUserIds = Array.from(this.scoringParticipantIds(unit));
 
@@ -600,8 +626,10 @@ export class UnitsService {
       orderBy: [{ year: 'desc' }, { week: 'asc' }, { user_id: 'asc' }],
     });
 
-    return this.preferUnitSpecificRecords(records, unitId).map((r) =>
-      this.transformWeeklyRecord(r),
+    return this.signRecordUsers(
+      this.preferUnitSpecificRecords(records, unitId).map((r) =>
+        this.transformWeeklyRecord(r),
+      ),
     );
   }
 
@@ -613,7 +641,7 @@ export class UnitsService {
   ) {
     this.assertWeeklyRecordPeriodIsOpen(dto.week, dto.year);
 
-    const unit = await this.findOne(unitId, clubId);
+    const unit = await this.loadUnit(unitId, clubId);
 
     const isMember = this.scoringParticipantIds(unit).has(dto.user_id);
 
@@ -638,7 +666,7 @@ export class UnitsService {
       await this.validateScoreEntries(unit, dto.scores);
 
     // Use transaction for atomic create
-    return this.prisma.$transaction(async (tx) => {
+    const response = await this.prisma.$transaction(async (tx) => {
       const record = await tx.weekly_records.create({
         data: {
           unit_id: unitId,
@@ -677,6 +705,9 @@ export class UnitsService {
       }
       return this.transformWeeklyRecord(created);
     });
+
+    const [signed] = await this.signRecordUsers([response]);
+    return signed;
   }
 
   async bulkUpsertWeeklyRecords(
@@ -687,7 +718,7 @@ export class UnitsService {
   ) {
     this.assertWeeklyRecordPeriodIsOpen(dto.week, dto.year);
 
-    const unit = await this.findOne(unitId, clubId);
+    const unit = await this.loadUnit(unitId, clubId);
     const activeMemberUserIds = this.scoringParticipantIds(unit);
     const seenUserIds = new Set<string>();
 
@@ -723,7 +754,7 @@ export class UnitsService {
       });
     }
 
-    return this.prisma.$transaction(
+    const responses = await this.prisma.$transaction(
       async (tx) => {
         const recordByUserId = new Map<string, { record_id: number }>();
 
@@ -839,6 +870,8 @@ export class UnitsService {
       },
       { timeout: 15_000 },
     );
+
+    return this.signRecordUsers(responses);
   }
 
   async updateWeeklyRecord(
@@ -847,7 +880,7 @@ export class UnitsService {
     dto: UpdateWeeklyRecordDto,
     clubId?: number,
   ) {
-    const unit = await this.findOne(unitId, clubId);
+    const unit = await this.loadUnit(unitId, clubId);
 
     const record = await this.prisma.weekly_records.findFirst({
       where: { record_id: recordId },
@@ -881,7 +914,7 @@ export class UnitsService {
       validatedScores.push(...validated.validatedScores);
     }
 
-    return this.prisma.$transaction(async (tx) => {
+    const response = await this.prisma.$transaction(async (tx) => {
       // Upsert each score entry
       for (const scoreEntry of validatedScores) {
         await tx.weekly_record_scores.upsert({
@@ -925,11 +958,55 @@ export class UnitsService {
 
       return this.transformWeeklyRecord(updated);
     });
+
+    const [signed] = await this.signRecordUsers([response]);
+    return signed;
   }
 
   // ========================================
   // Helpers
   // ========================================
+
+  private async signUnit<T extends ScoringUnitShape>(
+    unit: T,
+    signer = signingOncePerPhoto(this.fileStorage),
+  ): Promise<T> {
+    const [captain, secretary, advisor, substitute, members] =
+      await Promise.all([
+        withSignedPhoto(signer, unit.users_units_captain_idTousers),
+        withSignedPhoto(signer, unit.users_units_secretary_idTousers),
+        withSignedPhoto(signer, unit.users_units_advisor_idTousers),
+        withSignedPhoto(signer, unit.users_units_as_substitute_advisor),
+        Promise.all(
+          unit.unit_members.map(async (member) => ({
+            ...member,
+            users: await withSignedPhoto(signer, member.users),
+          })),
+        ),
+      ]);
+
+    return {
+      ...unit,
+      users_units_captain_idTousers: captain,
+      users_units_secretary_idTousers: secretary,
+      users_units_advisor_idTousers: advisor,
+      users_units_as_substitute_advisor: substitute,
+      unit_members: members,
+    };
+  }
+
+  private async signRecordUsers(
+    records: WeeklyRecordResponse[],
+  ): Promise<WeeklyRecordResponse[]> {
+    const signer = signingOncePerPhoto(this.fileStorage);
+    return Promise.all(
+      records.map(async (record) =>
+        record.users
+          ? { ...record, users: await withSignedPhoto(signer, record.users) }
+          : record,
+      ),
+    );
+  }
 
   /**
    * Users who can receive weekly points in a unit: active members plus the
@@ -1027,7 +1104,7 @@ export class UnitsService {
    * unit → club_section → clubs → local_field_id
    */
   private resolveLocalFieldForUnit(
-    unit: Awaited<ReturnType<typeof this.findOne>>,
+    unit: Awaited<ReturnType<typeof this.loadUnit>>,
   ): number | null {
     const localFieldId = unit.club_sections?.clubs?.local_field_id ?? null;
     return localFieldId;

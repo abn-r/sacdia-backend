@@ -8,10 +8,7 @@ import {
   AppUnauthorizedException,
 } from '../../common/errors/app.exception';
 import { ErrorCode } from '../../common/errors/error-codes';
-import {
-  FILE_STORAGE_SERVICE,
-  StorageBucketAlias,
-} from '../../common/services/file-storage.service';
+import { FILE_STORAGE_SERVICE } from '../../common/services/file-storage.service';
 import type { FileStorageService } from '../../common/services/file-storage.service';
 import { TokenBlacklistService } from '../../common/services/token-blacklist.service';
 import type { OnboardingMode } from '../../common/authorization/onboarding-mode';
@@ -37,6 +34,7 @@ import {
   type SocialProvider,
   type VerifiedIdentity,
 } from './social-sign-in.types';
+import { signMemberPhoto } from '../../common/services/member-photo';
 
 /**
  * Shape of the old `POST /auth/oauth/callback` plus the token fields
@@ -74,7 +72,6 @@ const EMAIL_MAX = 100;
 @Injectable()
 export class SocialSignInService {
   private readonly logger = new Logger(SocialSignInService.name);
-  private static readonly PRIVATE_ASSET_URL_TTL_SECONDS = 300;
   private readonly verifiers: Record<SocialProvider, IdTokenVerifier>;
 
   constructor(
@@ -213,7 +210,7 @@ export class SocialSignInService {
         name: user?.name ?? null,
         paternal_last_name: user?.paternal_last_name ?? null,
         maternal_last_name: user?.maternal_last_name ?? null,
-        avatar: await this.signedAvatar(user?.user_image),
+        avatar: await signMemberPhoto(this.fileStorage, user?.user_image),
         connectedProviders: accounts
           .map((a) => a.providerId)
           .filter((p) => p !== 'credential'),
@@ -307,25 +304,6 @@ export class SocialSignInService {
       this.logger.warn(
         `Apple code exchange failed (sub ${truncateSub(sub)}) — ${error instanceof Error ? error.message : String(error)}`,
       );
-    }
-  }
-
-  private async signedAvatar(
-    value: string | null | undefined,
-  ): Promise<string | null> {
-    if (!value) return null;
-    try {
-      return await this.fileStorage.getSignedDownloadUrl(
-        StorageBucketAlias.USER_PROFILES,
-        value,
-        { expiresInSeconds: SocialSignInService.PRIVATE_ASSET_URL_TTL_SECONDS },
-      );
-    } catch (error) {
-      this.logger.warn(
-        'Failed to sign the profile picture URL; returning the stored value',
-        error,
-      );
-      return value;
     }
   }
 }

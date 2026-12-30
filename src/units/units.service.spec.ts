@@ -4,6 +4,8 @@ import { PrismaService } from '../prisma/prisma.service';
 import { ScoringCategoriesService } from '../scoring-categories/scoring-categories.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { ErrorCode } from '../common/errors/error-codes';
+import { photoStorageStub } from '../common/testing/member-photo-storage.testing';
+import { FILE_STORAGE_SERVICE } from '../common/services/file-storage.service';
 
 describe('UnitsService', () => {
   let service: UnitsService;
@@ -63,6 +65,7 @@ describe('UnitsService', () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         UnitsService,
+        { provide: FILE_STORAGE_SERVICE, useValue: photoStorageStub() },
         { provide: PrismaService, useValue: mockPrismaService },
         {
           provide: ScoringCategoriesService,
@@ -99,7 +102,9 @@ describe('UnitsService', () => {
         club_id: 1,
         club_sections: [{ club_section_id: 10 }],
       };
-      const mockUnits = [{ unit_id: 1, name: 'Falange Norte', active: true }];
+      const mockUnits = [
+        { unit_id: 1, name: 'Falange Norte', active: true, unit_members: [] },
+      ];
 
       mockPrismaService.clubs.findUnique.mockResolvedValue(mockClub);
       mockPrismaService.units.findMany.mockResolvedValue(mockUnits);
@@ -210,7 +215,12 @@ describe('UnitsService', () => {
     };
 
     it('should create a unit', async () => {
-      const mockUnit = { unit_id: 1, ...createDto, active: true };
+      const mockUnit = {
+        unit_id: 1,
+        ...createDto,
+        active: true,
+        unit_members: [],
+      };
 
       mockPrismaService.clubs.findUnique.mockResolvedValue({ club_id: 1 });
       mockPrismaService.club_sections.findUnique.mockResolvedValue({
@@ -1216,6 +1226,43 @@ describe('UnitsService', () => {
         user_image: null,
         unit_role: 'captain',
       });
+    });
+  });
+
+  describe('member photos', () => {
+    it('findOne signs the officers, the members and the scoring list', async () => {
+      const person = (id: string) => ({
+        user_id: id,
+        name: id,
+        paternal_last_name: 'X',
+        maternal_last_name: null,
+        user_image: `${id}.jpg`,
+      });
+      mockPrismaService.units.findFirst.mockResolvedValue({
+        unit_id: 1,
+        captain_id: 'cap',
+        advisor_id: 'adv',
+        users_units_captain_idTousers: person('cap'),
+        users_units_secretary_idTousers: null,
+        users_units_advisor_idTousers: person('adv'),
+        users_units_as_substitute_advisor: null,
+        unit_members: [{ user_id: 'a', active: true, users: person('a') }],
+      });
+
+      const result = await service.findOne(1);
+
+      expect(result.users_units_captain_idTousers?.user_image).toBe(
+        'signed:cap.jpg',
+      );
+      expect(result.users_units_secretary_idTousers).toBeNull();
+      expect(result.users_units_advisor_idTousers?.user_image).toBe(
+        'signed:adv.jpg',
+      );
+      expect(result.unit_members[0].users.user_image).toBe('signed:a.jpg');
+      expect(result.scoring_members.map((m) => m.user_image)).toEqual([
+        'signed:cap.jpg',
+        'signed:a.jpg',
+      ]);
     });
   });
 });

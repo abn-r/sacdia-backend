@@ -22,6 +22,7 @@ import {
 import { decodeMultipartFileName } from '../common/utils/multipart-file-name';
 import { setAuditClubId } from '../audit-logs/audit-request-context';
 import { findSectionReference } from '../common/reference-data/reference-data';
+import { signMemberPhoto } from '../common/services/member-photo';
 
 type InventoryEvidenceRow = {
   inventory_evidence_file_id: number;
@@ -97,7 +98,6 @@ export class InventoryService {
   private readonly logger = new Logger(InventoryService.name);
   private static readonly MAX_EVIDENCE_FILES = 3;
   private static readonly EVIDENCE_URL_TTL_SECONDS = 15 * 60;
-  private static readonly PROFILE_IMAGE_URL_TTL_SECONDS = 15 * 60;
 
   constructor(
     private readonly prisma: PrismaService,
@@ -797,7 +797,10 @@ export class InventoryService {
           user_id: r.users.user_id,
           name: r.users.name,
           paternal_last_name: r.users.paternal_last_name,
-          avatar_url: await this.resolveProfileImageUrl(r.users.user_image),
+          avatar_url: await signMemberPhoto(
+            this.fileStorage,
+            r.users.user_image,
+          ),
         },
         created_at: r.created_at,
       })),
@@ -833,26 +836,6 @@ export class InventoryService {
       .join(' ')
       .trim();
     return fullName || null;
-  }
-
-  private async resolveProfileImageUrl(userImage: string | null | undefined) {
-    if (!userImage) return null;
-
-    try {
-      return await this.fileStorage.getSignedDownloadUrl(
-        StorageBucketAlias.USER_PROFILES,
-        userImage,
-        {
-          expiresInSeconds: InventoryService.PROFILE_IMAGE_URL_TTL_SECONDS,
-        },
-      );
-    } catch (error) {
-      this.logger.warn(
-        'Failed to resolve signed inventory actor avatar URL; returning stored value',
-        error,
-      );
-      return userImage;
-    }
   }
 
   // ========================================

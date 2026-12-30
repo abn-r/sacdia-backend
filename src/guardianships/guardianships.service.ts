@@ -1,4 +1,4 @@
-import { HttpStatus, Injectable } from '@nestjs/common';
+import { Inject, HttpStatus, Injectable } from '@nestjs/common';
 import type { Prisma } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import { ActingForCache } from '../auth/acting-for/acting-for.cache';
@@ -46,6 +46,11 @@ import type {
   ReleasedHistory,
 } from './guardianships.types';
 import { GlobalRole } from '../common/authorization/roles';
+import { withSignedPhoto } from '../common/services/member-photo';
+import {
+  FILE_STORAGE_SERVICE,
+  type FileStorageService,
+} from '../common/services/file-storage.service';
 
 const SUMMARY_SELECT = {
   guardianship_id: true,
@@ -121,6 +126,8 @@ export class GuardianshipsService {
     private readonly legalService: LegalService,
     private readonly actingForCache: ActingForCache,
     private readonly familyFlags: FamilyFeatureFlagsService,
+    @Inject(FILE_STORAGE_SERVICE)
+    private readonly fileStorage: FileStorageService,
   ) {}
 
   /**
@@ -535,7 +542,7 @@ export class GuardianshipsService {
         })
       : rows;
 
-    return visibleRows.map((row) => {
+    const summaries = visibleRows.map((row) => {
       const { dependent } = row;
       const policy = policies.get(dependent.country_id) as CountryAgePolicy;
       const age = dependent.birthday
@@ -595,6 +602,10 @@ export class GuardianshipsService {
         club_membership: memberships.get(dependent.user_id) ?? null,
       } satisfies DependentSummary;
     });
+
+    return Promise.all(
+      summaries.map((summary) => withSignedPhoto(this.fileStorage, summary)),
+    );
   }
 
   /**

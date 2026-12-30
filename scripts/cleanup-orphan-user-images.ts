@@ -2,8 +2,9 @@
  * cleanup-orphan-user-images.ts
  *
  * One-shot script to detect and optionally null-out `users.user_image` rows
- * that point to files no longer present in the Cloudflare R2 public bucket
- * (USER_PROFILES), following the migration from private signed URLs to public CDN.
+ * that point to files no longer present in the USER_PROFILES bucket. The bucket
+ * is private, so its objects are checked with the R2 credentials; photos hosted
+ * elsewhere (Google sign-in) are checked by URL.
  *
  * HOW TO RUN
  * ----------
@@ -15,7 +16,7 @@
  *
  * NOTES
  * -----
- * - Requires DATABASE_URL and R2_PUBLIC_URL_USER_PROFILES in env (loaded from .env).
+ * - Requires DATABASE_URL and the R2_* variables in env (loaded from .env).
  * - In production, also set ALLOW_ORPHAN_CLEANUP_PROD=true or the script aborts.
  * - ERROR class (timeout / 5xx / network) is NEVER nulled — logged for manual review.
  * - Writes full audit log to orphan-cleanup-{timestamp}.json in the project root.
@@ -24,9 +25,13 @@
 import 'dotenv/config';
 
 import { writeFile } from 'node:fs/promises';
+import { ConfigService } from '@nestjs/config';
 import { PrismaClient } from '@prisma/client';
 import { PrismaPg } from '@prisma/adapter-pg';
 import pg from 'pg';
+
+import { StorageBucketAlias } from '../src/common/services/file-storage.service';
+import { R2FileStorageService } from '../src/common/services/r2-file-storage.service';
 
 function createLimiter(concurrency: number) {
   let active = 0;
@@ -93,10 +98,6 @@ function getRequiredEnv(key: string): string {
   return val;
 }
 
-function normalizeBaseUrl(url: string): string {
-  return url.trim().replace(/\/+$/, '');
-}
-
 async function headWithTimeout(url: string): Promise<number | null> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
@@ -110,6 +111,27 @@ async function headWithTimeout(url: string): Promise<number | null> {
     return null; // timeout or network error
   } finally {
     clearTimeout(timer);
+  }
+}
+
+/** 200 or 404 for our own objects; null when the check itself failed. */
+async function checkPhoto(
+  storage: R2FileStorageService,
+  url: string,
+): Promise<number | null> {
+  const key = storage.extractKeyFromPublicUrl(
+    StorageBucketAlias.USER_PROFILES,
+    url,
+  );
+  if (!key) return headWithTimeout(url);
+  try {
+    const info = await storage.getObjectInfo(
+      StorageBucketAlias.USER_PROFILES,
+      key,
+    );
+    return info ? 200 : 404;
+  } catch {
+    return null;
   }
 }
 
@@ -170,9 +192,8 @@ async function main() {
   }
 
   const applyMode = process.argv.includes(APPLY_FLAG);
-  const publicBaseUrl = normalizeBaseUrl(
-    getRequiredEnv('R2_PUBLIC_URL_USER_PROFILES'),
-  );
+  const bucket = getRequiredEnv('R2_BUCKET_USER_PROFILES');
+  const storage = new R2FileStorageService(new ConfigService(process.env));
   const databaseUrl = getRequiredEnv('DATABASE_URL');
 
   console.log('='.repeat(60));
@@ -180,7 +201,7 @@ async function main() {
   console.log('='.repeat(60));
   console.log(`  Mode         : ${applyMode ? 'APPLY (will write to DB)' : 'DRY-RUN (read-only)'}`);
   console.log(`  Environment  : ${nodeEnv}`);
-  console.log(`  Public CDN   : ${publicBaseUrl}`);
+  console.log(`  Bucket       : ${bucket}`);
   console.log(`  Concurrency  : ${CONCURRENCY}`);
   console.log(`  HEAD timeout : ${FETCH_TIMEOUT_MS}ms`);
   console.log('='.repeat(60) + '\n');
@@ -206,8 +227,8 @@ async function main() {
       return;
     }
 
-    // --- 2. HEAD each URL with bounded concurrency ---
-    console.log(`[2/4] Performing HEAD requests (concurrency=${CONCURRENCY})...`);
+    // --- 2. Check each photo with bounded concurrency ---
+    console.log(`[2/4] Checking photos (concurrency=${CONCURRENCY})...`);
 
     const limit = createLimiter(CONCURRENCY);
     const audit: AuditEntry[] = [];
@@ -216,7 +237,7 @@ async function main() {
     const tasks = (rows as Row[]).map((row) =>
       limit(async () => {
         const url = row.user_image;
-        const statusCode = await headWithTimeout(url);
+        const statusCode = await checkPhoto(storage, url);
         const status = classifyStatus(statusCode);
         const entry: AuditEntry = {
           user_id: row.user_id,
@@ -267,7 +288,7 @@ async function main() {
       generatedAt: new Date().toISOString(),
       mode: applyMode ? 'apply' : 'dry-run',
       environment: nodeEnv,
-      publicBaseUrl,
+      bucket,
       summary: {
         total,
         ok: ok.length,

@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { Inject, Injectable } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import {
   AppBadRequestException,
@@ -19,6 +19,11 @@ import {
   findSectionReference,
   findYearCovering,
 } from '../common/reference-data/reference-data';
+import { withSignedPhoto } from '../common/services/member-photo';
+import {
+  FILE_STORAGE_SERVICE,
+  type FileStorageService,
+} from '../common/services/file-storage.service';
 
 type CreateAssignmentParams = {
   clubId: number;
@@ -44,11 +49,17 @@ const ASSIGNABLE_ROLE_NAMES = new Set<string>([
 const MAX_ASSIGNMENTS_PER_CLASS = 3;
 const MAX_ASSIGNMENTS_PER_USER = 2;
 
+type CounselorRow = Record<string, unknown> & {
+  users?: { user_image?: string | null } | null;
+};
+
 @Injectable()
 export class ClassCounselorAssignmentsService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly roleEligibility: ClubRoleEligibilityService,
+    @Inject(FILE_STORAGE_SERVICE)
+    private readonly fileStorage: FileStorageService,
   ) {}
 
   async listAssignments(params: ListAssignmentParams) {
@@ -59,7 +70,9 @@ export class ClassCounselorAssignmentsService {
 
     await this.assertSectionBelongsToClub(clubId, sectionId);
 
-    return (this.prisma as any).class_counselor_assignments.findMany({
+    const rows: CounselorRow[] = await (
+      this.prisma as any
+    ).class_counselor_assignments.findMany({
       where: {
         club_section_id: sectionId,
         ecclesiastical_year_id: ecclesiasticalYearId,
@@ -75,6 +88,8 @@ export class ClassCounselorAssignmentsService {
         { created_at: 'asc' },
       ],
     });
+
+    return Promise.all(rows.map((row) => this.signCounselor(row)));
   }
 
   async createAssignment(params: CreateAssignmentParams) {
@@ -231,7 +246,9 @@ export class ClassCounselorAssignmentsService {
       );
     }
 
-    return (this.prisma as any).class_counselor_assignments.create({
+    const created: CounselorRow = await (
+      this.prisma as any
+    ).class_counselor_assignments.create({
       data: {
         user_id: dto.user_id,
         club_section_id: sectionId,
@@ -248,6 +265,8 @@ export class ClassCounselorAssignmentsService {
       },
       select: this.assignmentSelect(),
     });
+
+    return this.signCounselor(created);
   }
 
   async updateAssignment(
@@ -353,11 +372,15 @@ export class ClassCounselorAssignmentsService {
       updateData.end_date = dto.end_date;
     }
 
-    return (this.prisma as any).class_counselor_assignments.update({
+    const updated: CounselorRow = await (
+      this.prisma as any
+    ).class_counselor_assignments.update({
       where: { assignment_id: assignmentId },
       data: updateData,
       select: this.assignmentSelect(),
     });
+
+    return this.signCounselor(updated);
   }
 
   async removeAssignment(assignmentId: string) {
@@ -374,7 +397,9 @@ export class ClassCounselorAssignmentsService {
       );
     }
 
-    return (this.prisma as any).class_counselor_assignments.update({
+    const removed: CounselorRow = await (
+      this.prisma as any
+    ).class_counselor_assignments.update({
       where: { assignment_id: assignmentId },
       data: {
         active: false,
@@ -383,6 +408,15 @@ export class ClassCounselorAssignmentsService {
       },
       select: this.assignmentSelect(),
     });
+
+    return this.signCounselor(removed);
+  }
+
+  private async signCounselor(row: CounselorRow): Promise<CounselorRow> {
+    return {
+      ...row,
+      users: await withSignedPhoto(this.fileStorage, row.users),
+    };
   }
 
   private async assertSectionBelongsToClub(clubId: number, sectionId: number) {

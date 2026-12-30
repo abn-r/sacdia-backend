@@ -27,6 +27,7 @@ import { decodeMultipartFileName } from '../common/utils/multipart-file-name';
 import { GlobalRole } from '../common/authorization/roles';
 import { businessToday } from '../common/clock/business-today';
 import { findSectionReference } from '../common/reference-data/reference-data';
+import { signMemberPhoto } from '../common/services/member-photo';
 
 type InsuranceMutationInput = {
   insurance_type?: string;
@@ -513,9 +514,9 @@ export class InsuranceService {
     insurance: InsuranceSnapshot | null,
   ) {
     const currentClass = this.extractCurrentClass(member.enrollments);
-    const userImage = await this.resolvePrivateAssetUrl(
-      StorageBucketAlias.USER_PROFILES,
-      member.user_image ?? null,
+    const userImage = await signMemberPhoto(
+      this.fileStorage,
+      member.user_image,
     );
 
     const response: Record<string, any> = {
@@ -541,9 +542,9 @@ export class InsuranceService {
     includeExpiryInfo = false,
   ) {
     const currentClass = this.extractCurrentClass(member.enrollments);
-    const userImage = await this.resolvePrivateAssetUrl(
-      StorageBucketAlias.USER_PROFILES,
-      member.user_image ?? null,
+    const userImage = await signMemberPhoto(
+      this.fileStorage,
+      member.user_image,
     );
 
     const user = {

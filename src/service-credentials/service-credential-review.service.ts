@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { Inject, Injectable, Logger } from '@nestjs/common';
+import { Inject, Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { getAuditCorrelationId } from '../audit-logs/audit-request-context';
 import { CriticalAuditWriterService } from '../audit-logs/critical-audit-writer.service';
@@ -18,7 +18,6 @@ import {
 } from '../common/services/ecclesiastical-year.service';
 import {
   FILE_STORAGE_SERVICE,
-  StorageBucketAlias,
   type FileStorageService,
 } from '../common/services/file-storage.service';
 import { displayName } from '../investiture-requests/investiture-communications.rules';
@@ -49,8 +48,7 @@ import {
   type ServiceCredentialFileKind,
   type ServiceCredentialValidity,
 } from './service-credential-review.rules';
-
-const PHOTO_URL_TTL_SECONDS = 600;
+import { signMemberPhoto } from '../common/services/member-photo';
 
 const PERSON_NAME_SELECT = {
   name: true,
@@ -170,8 +168,6 @@ type Decision = 'APPROVED' | 'REJECTED';
 /** Review of the counselor «constancia» (`/service-credentials/review`). */
 @Injectable()
 export class ServiceCredentialReviewService {
-  private readonly logger = new Logger(ServiceCredentialReviewService.name);
-
   constructor(
     private readonly prisma: PrismaService,
     private readonly scope: ServiceCredentialReviewScopeService,
@@ -625,7 +621,9 @@ export class ServiceCredentialReviewService {
     const [contexts, siblings, photos] = await Promise.all([
       this.clubContexts(userIds, channels),
       this.visibleCredentialsOf(userIds),
-      Promise.all(rows.map((row) => this.signPhoto(row.owner.user_image))),
+      Promise.all(
+        rows.map((row) => signMemberPhoto(this.storage, row.owner.user_image)),
+      ),
     ]);
     const today = this.today();
     const horizon = addDaysToDateOnly(today, SERVICE_CREDENTIAL_EXPIRING_DAYS);
@@ -732,22 +730,6 @@ export class ServiceCredentialReviewService {
       if (role && !context.roles.includes(role)) context.roles.push(role);
     }
     return contexts;
-  }
-
-  private async signPhoto(value: string | null): Promise<string | null> {
-    if (!value) return null;
-    try {
-      return await this.storage.getSignedDownloadUrl(
-        StorageBucketAlias.USER_PROFILES,
-        value,
-        { expiresInSeconds: PHOTO_URL_TTL_SECONDS },
-      );
-    } catch (error) {
-      this.logger.warn(
-        `Failed to sign reviewer photo: ${error instanceof Error ? error.message : String(error)}`,
-      );
-      return null;
-    }
   }
 
   private today(): string {

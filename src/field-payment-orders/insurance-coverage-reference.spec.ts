@@ -1,5 +1,6 @@
 import { InsuranceCoverageService } from './insurance-coverage.service';
 import { applicationClientStub } from '../common/reference-data/reference-memory.testing';
+import { photoStorageStub } from '../common/testing/member-photo-storage.testing';
 
 const delegates = () => ({
   insurance_cycle_configs: {
@@ -13,7 +14,10 @@ describe('InsuranceCoverageService reference reads', () => {
     const app = delegates();
     const tx = delegates();
     const prisma = applicationClientStub(app);
-    const service = new InsuranceCoverageService(prisma);
+    const service = new InsuranceCoverageService(
+      prisma,
+      photoStorageStub() as never,
+    );
 
     await service.findLiveOrderLines(prisma, 2026, ['u']);
     await service.findLiveOrderLines(prisma, 2026, ['u']);

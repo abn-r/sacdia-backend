@@ -5,6 +5,7 @@ jest.mock('../reports/report-visibility-scope', () => ({
 import { resolveReportVisibilityScopeForActor } from '../reports/report-visibility-scope';
 import { ErrorCode } from '../common/errors/error-codes';
 import { MemberOfMonthCoverageService } from './member-of-month-coverage.service';
+import { photoStorageStub } from '../common/testing/member-photo-storage.testing';
 
 const resolveBase = resolveReportVisibilityScopeForActor as jest.Mock;
 
@@ -103,6 +104,7 @@ describe('MemberOfMonthCoverageService', () => {
     authorizationContext as any,
     coordination as any,
     years as any,
+    photoStorageStub() as never,
   );
 
   const NOW = new Date('2027-01-05T18:00:00Z');
@@ -513,6 +515,30 @@ describe('MemberOfMonthCoverageService', () => {
   });
 
   describe('section history', () => {
+    it('signs the winner photos, in the history and in the section rows', async () => {
+      resolveBase.mockResolvedValue({ access: 'all' });
+      prisma.club_sections.findFirst.mockResolvedValue(section(1, ORION));
+      prisma.club_sections.findMany.mockResolvedValue([section(1, ORION)]);
+      prisma.club_sections.count.mockResolvedValue(1);
+      const row = winner(1, 'u1', 30, true, 12);
+      prisma.member_of_month.findMany.mockResolvedValue([
+        { ...row, users: { ...row.users, user_image: 'u1.jpg' } },
+      ]);
+      prisma.member_of_month_evaluations.findMany.mockResolvedValue([]);
+
+      const history = await service.getSectionHistory('super-admin', 1, 3, NOW);
+      const list = await service.listSections(
+        'super-admin',
+        { year: 2026, month: 12 },
+        NOW,
+      );
+
+      expect(
+        history.items.flatMap((item) => item.winners.map((w) => w.image)),
+      ).toContain('signed:u1.jpg');
+      expect(list.items[0].winners[0].image).toBe('signed:u1.jpg');
+    });
+
     it('rejects a section outside the actor scope', async () => {
       resolveBase.mockResolvedValue({ access: 'local_field', localFieldId: 7 });
       prisma.club_sections.findFirst.mockResolvedValue(section(9, ORION));

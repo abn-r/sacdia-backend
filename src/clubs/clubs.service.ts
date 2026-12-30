@@ -22,10 +22,7 @@ import {
   PaginatedResult,
   createPaginatedResult,
 } from '../common/dto/pagination.dto';
-import {
-  FILE_STORAGE_SERVICE,
-  StorageBucketAlias,
-} from '../common/services/file-storage.service';
+import { FILE_STORAGE_SERVICE } from '../common/services/file-storage.service';
 import type { FileStorageService } from '../common/services/file-storage.service';
 import { AuthorizationContextService } from '../common/services/authorization-context.service';
 import { NotificationsService } from '../notifications/notifications.service';
@@ -86,6 +83,7 @@ import {
 } from './club-list-signals.types';
 import type { ResolvedAuthorizationProfile } from '../common/services/authorization-context.service';
 import { businessToday } from '../common/clock/business-today';
+import { signMemberPhoto } from '../common/services/member-photo';
 
 /**
  * How `GET /clubs` scopes the list.
@@ -113,7 +111,6 @@ export type ClubListFilters = {
 @Injectable()
 export class ClubsService {
   private readonly logger = new Logger(ClubsService.name);
-  private static readonly PRIVATE_ASSET_URL_TTL_SECONDS = 300;
   constructor(
     private readonly prisma: PrismaService,
     @Inject(FILE_STORAGE_SERVICE)
@@ -1089,10 +1086,10 @@ export class ClubsService {
         // list as an ordinary adult; the director only sees that it is pending.
         // Frozen people are filtered out above and never reach this point.
         const releasePending = releaseProfile !== undefined;
-        const resolvedUserImage =
-          typeof userFields.user_image === 'string'
-            ? await this.resolvePrivateProfileUrl(userFields.user_image)
-            : userFields.user_image;
+        const resolvedUserImage = await signMemberPhoto(
+          this.fileStorage,
+          userFields.user_image,
+        );
 
         return {
           ...member,
@@ -1911,7 +1908,10 @@ export class ClubsService {
         name: a.users?.name ?? null,
         paternal_last_name: a.users?.paternal_last_name ?? null,
         maternal_last_name: a.users?.maternal_last_name ?? null,
-        user_image: await this.resolvePrivateProfileUrl(a.users?.user_image),
+        user_image: await signMemberPhoto(
+          this.fileStorage,
+          a.users?.user_image,
+        ),
         email: a.users?.email ?? null,
         role_name: a.roles.role_name,
         section_name: clubTypeSectionName(a.club_sections?.club_types?.name),
@@ -2733,28 +2733,6 @@ export class ClubsService {
     }
 
     return role.role_id;
-  }
-
-  private async resolvePrivateProfileUrl(
-    value: string | null | undefined,
-  ): Promise<string | null> {
-    if (!value) return null;
-
-    try {
-      return await this.fileStorage.getSignedDownloadUrl(
-        StorageBucketAlias.USER_PROFILES,
-        value,
-        {
-          expiresInSeconds: ClubsService.PRIVATE_ASSET_URL_TTL_SECONDS,
-        },
-      );
-    } catch (error) {
-      this.logger.warn(
-        'Failed to generate signed URL for club member profile. Returning original value.',
-        error,
-      );
-      return value;
-    }
   }
 
   private emitRealtimeInvalidation(

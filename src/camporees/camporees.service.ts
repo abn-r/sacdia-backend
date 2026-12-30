@@ -56,12 +56,10 @@ import {
   type CamporeePhase,
 } from './policies';
 import { ClubRole, GlobalRole } from '../common/authorization/roles';
+import { withSignedPhoto } from '../common/services/member-photo';
 
-// Module-level concurrency cap for applySignedPrivateUrls fan-out.
-// Phase 1 (USER_PROFILES public bucket) makes the call synchronous, so
-// this limiter is a no-op in practice. Kept as defense-in-depth for
-// future regressions where any other private bucket might re-enter the
-// same code path.
+// Module-level concurrency cap for applySignedPrivateUrls fan-out: every
+// member of a list page needs its own signed photo URL.
 export const PROFILE_URL_LIMITER = pLimit(20);
 
 type CamporeeRegistrationDb = Pick<
@@ -87,7 +85,6 @@ type CamporeeAccessScope =
 @Injectable()
 export class CamporeesService {
   private readonly logger = new Logger(CamporeesService.name);
-  private static readonly PRIVATE_ASSET_URL_TTL_SECONDS = 300;
   private static readonly ELIGIBLE_CAMPOREE_INSURANCE_TYPES = [
     'CAMPOREE',
     'GENERAL_ACTIVITIES',
@@ -3223,40 +3220,10 @@ export class CamporeesService {
   ): Promise<T> {
     if (!member?.users) return member;
 
-    const userImage =
-      typeof member.users.user_image === 'string'
-        ? await this.resolvePrivateProfileUrl(member.users.user_image)
-        : member.users.user_image;
-
     return {
       ...member,
-      users: {
-        ...member.users,
-        user_image: userImage,
-      },
+      users: await withSignedPhoto(this.fileStorage, member.users),
     };
-  }
-
-  private async resolvePrivateProfileUrl(
-    value: string | null | undefined,
-  ): Promise<string | null> {
-    if (!value) return null;
-
-    try {
-      return await this.fileStorage.getSignedDownloadUrl(
-        StorageBucketAlias.USER_PROFILES,
-        value,
-        {
-          expiresInSeconds: CamporeesService.PRIVATE_ASSET_URL_TTL_SECONDS,
-        },
-      );
-    } catch (error) {
-      this.logger.warn(
-        'Failed to generate signed URL for camporee member profile. Returning original value.',
-        error,
-      );
-      return value;
-    }
   }
 
   private applyClubTypeListFilter(
