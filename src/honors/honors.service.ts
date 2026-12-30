@@ -52,6 +52,7 @@ import {
   HONORS_CACHE_NAMESPACE,
 } from '../catalogs/catalog-cache.service';
 import { GuardianNotificationsService } from '../guardianships/guardian-notifications.service';
+import { ClubRole, GlobalRole } from '../common/authorization/roles';
 
 // Cap concurrent presign calls for USERS_HONORS bucket images. A single honor
 // detail request resolves certificate + document + N image URLs. Without the
@@ -62,11 +63,40 @@ export const HONOR_DETAIL_URL_LIMITER = pLimit(20);
 const HONOR_MUTATION_BLOCKED_STATUSES = ['PENDING_REVIEW', 'APPROVED'] as const;
 // Instructor (M1) con el que se arma el bloque `instructor` de las respuestas.
 // Una sola fila trae la foto para firmarla; los listados no (hasta 500 filas).
-// Only the validator's name parts: `mapUserHonorPrivateUrls` turns them into
-// `validated_by_name` and drops the relation, so no other user data leaks.
+// Only the validator's name parts and current roles:
+// `mapUserHonorPrivateUrls` turns them into `validated_by_name`,
+// `validated_by_role_name` and `validated_by_role_label` and drops the
+// relation, so no other user data leaks. Roles here are display only.
+const VALIDATOR_ROLE_SELECT = {
+  select: { role_name: true, description: true },
+} satisfies Prisma.rolesDefaultArgs;
 const USER_HONOR_VALIDATOR_SELECT = {
-  select: { name: true, paternal_last_name: true, maternal_last_name: true },
-} as const;
+  select: {
+    name: true,
+    paternal_last_name: true,
+    maternal_last_name: true,
+    users_roles: {
+      where: { active: true, roles: { active: true } },
+      orderBy: [{ created_at: 'asc' }, { user_role_id: 'asc' }],
+      select: { roles: VALIDATOR_ROLE_SELECT },
+    },
+    club_role_assignments: {
+      // `member` is filtered here, not after `take: 1`, so a newer member
+      // assignment does not hide an older director one.
+      where: {
+        active: true,
+        status: 'active',
+        roles: { active: true, role_name: { not: ClubRole.MEMBER } },
+      },
+      orderBy: [{ start_date: 'desc' }, { assignment_id: 'asc' }],
+      take: 1,
+      select: { roles: VALIDATOR_ROLE_SELECT },
+    },
+  },
+} satisfies Prisma.usersDefaultArgs;
+type UserHonorValidator = Prisma.usersGetPayload<
+  typeof USER_HONOR_VALIDATOR_SELECT
+>;
 const USER_HONOR_INSTRUCTOR_INCLUDE = {
   instructor: { select: instructorUserSelect },
   validator: USER_HONOR_VALIDATOR_SELECT,
@@ -1795,14 +1825,10 @@ export class HonorsService {
       mapped.instructor = toInstructorView(userHonor, photoUrls);
     }
 
-    // Who validated the honor, as a display name only (the app shows it in the
-    // validation history). Only when the row carries the relation.
+    // Who validated the honor, as display name and role only (the app shows
+    // them in the validation history). Only when the row carries the relation.
     if ('validator' in userHonor) {
-      const validator = userHonor.validator as {
-        name?: string | null;
-        paternal_last_name?: string | null;
-        maternal_last_name?: string | null;
-      } | null;
+      const validator = userHonor.validator as UserHonorValidator | null;
       const name = validator
         ? [
             validator.name,
@@ -1813,11 +1839,28 @@ export class HonorsService {
             .filter((part): part is string => Boolean(part))
             .join(' ')
         : '';
+      const role = validator ? this.pickValidatorRole(validator) : null;
       mapped.validated_by_name = name || null;
+      mapped.validated_by_role_name = role?.role_name ?? null;
+      mapped.validated_by_role_label = role?.description?.trim() || null;
       delete mapped.validator;
     }
 
     return mapped as T;
+  }
+
+  /**
+   * Global roles come first: they are the ones that review evidence. The base
+   * `user` and `member` roles say nothing about who validated, so they are
+   * never shown.
+   */
+  private pickValidatorRole(validator: UserHonorValidator) {
+    const globalRole = validator.users_roles?.find(
+      ({ roles }) => roles.role_name !== GlobalRole.USER,
+    )?.roles;
+    // The query already leaves `member` out of the club assignment.
+    const clubRole = validator.club_role_assignments?.[0]?.roles;
+    return globalRole ?? clubRole ?? null;
   }
 
   private async resolvePrivateAssetUrl(

@@ -2021,6 +2021,31 @@ describe('HonorsService', () => {
     });
 
     describe('responses', () => {
+      const roleSelect = {
+        select: { role_name: true, description: true },
+      };
+      const expectedValidatorInclude = {
+        select: {
+          name: true,
+          paternal_last_name: true,
+          maternal_last_name: true,
+          users_roles: {
+            where: { active: true, roles: { active: true } },
+            orderBy: [{ created_at: 'asc' }, { user_role_id: 'asc' }],
+            select: { roles: roleSelect },
+          },
+          club_role_assignments: {
+            where: {
+              active: true,
+              status: 'active',
+              roles: { active: true, role_name: { not: 'member' } },
+            },
+            orderBy: [{ start_date: 'desc' }, { assignment_id: 'asc' }],
+            take: 1,
+            select: { roles: roleSelect },
+          },
+        },
+      };
       const withInstructor = (extra: Record<string, unknown> = {}) => ({
         user_honor_id: 70,
         user_id: 'owner-1',
@@ -2041,7 +2066,7 @@ describe('HonorsService', () => {
         ...extra,
       });
 
-      it('getUserHonors: exposes the validator as validated_by_name only', async () => {
+      it('getUserHonors: exposes the validator name and drops the relation', async () => {
         mockPrismaService.users_honors.findMany.mockResolvedValue([
           withInstructor({
             validation_status: 'APPROVED',
@@ -2066,12 +2091,84 @@ describe('HonorsService', () => {
         expect(pending).not.toHaveProperty('validator');
         const include =
           mockPrismaService.users_honors.findMany.mock.calls[0][0].include;
-        expect(include.validator).toEqual({
-          select: {
-            name: true,
-            paternal_last_name: true,
-            maternal_last_name: true,
-          },
+        expect(include.validator).toEqual(expectedValidatorInclude);
+      });
+
+      const grant = (
+        role_name: string,
+        description = `${role_name} label`,
+      ) => ({
+        roles: { role_name, description },
+      });
+
+      it.each([
+        {
+          label: 'a global role wins over the club role',
+          global: [
+            grant('user'),
+            grant('director-lf', '  Director de campo  '),
+          ],
+          club: [grant('director')],
+          expected: ['director-lf', 'Director de campo'],
+        },
+        {
+          label: 'the club role is used when the only global role is user',
+          global: [grant('user')],
+          club: [grant('director', 'Director de club')],
+          expected: ['director', 'Director de club'],
+        },
+        {
+          // The query leaves `member` out of the club assignment.
+          label: 'the base user role is never shown',
+          global: [grant('user')],
+          club: [],
+          expected: [null, null],
+        },
+        {
+          label: 'a blank description leaves the label null',
+          global: [grant('coordinator', '   ')],
+          club: [],
+          expected: ['coordinator', null],
+        },
+      ])('validator role: $label', async ({ global, club, expected }) => {
+        mockPrismaService.users_honors.findMany.mockResolvedValue([
+          withInstructor({
+            validator: {
+              name: 'Luis',
+              paternal_last_name: 'Gómez',
+              maternal_last_name: null,
+              users_roles: global,
+              club_role_assignments: club,
+            },
+          }),
+        ]);
+        mockPrismaService.honor_instructor_proposals.findMany.mockResolvedValue(
+          [],
+        );
+
+        const [honor] = await service.getUserHonors('owner-1');
+
+        expect([
+          honor.validated_by_role_name,
+          honor.validated_by_role_label,
+        ]).toEqual(expected);
+        expect(honor).not.toHaveProperty('validator');
+      });
+
+      it('getUserHonors: without validator the name and role fields are null', async () => {
+        mockPrismaService.users_honors.findMany.mockResolvedValue([
+          withInstructor({ validator: null }),
+        ]);
+        mockPrismaService.honor_instructor_proposals.findMany.mockResolvedValue(
+          [],
+        );
+
+        const [honor] = await service.getUserHonors('owner-1');
+
+        expect(honor).toMatchObject({
+          validated_by_name: null,
+          validated_by_role_name: null,
+          validated_by_role_label: null,
         });
       });
 
@@ -2137,6 +2234,7 @@ describe('HonorsService', () => {
           mockPrismaService.users_honors.update.mock.calls[0][0].include;
         expect(include.instructor.select).toHaveProperty('user_image');
         expect(include.instructor.select).not.toHaveProperty('email');
+        expect(include.validator).toEqual(expectedValidatorInclude);
       });
 
       describe('instructor_proposal block (B9, D11)', () => {
