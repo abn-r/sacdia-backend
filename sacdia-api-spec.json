@@ -12512,6 +12512,15 @@
             "schema": {
               "type": "number"
             }
+          },
+          {
+            "name": "club_type_id",
+            "required": false,
+            "in": "query",
+            "description": "1=Aventureros, 2=Conquistadores, 3=Guías Mayores. Omítelo para el catálogo completo dentro del alcance.",
+            "schema": {
+              "type": "number"
+            }
           }
         ],
         "responses": {

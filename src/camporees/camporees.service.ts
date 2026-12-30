@@ -322,11 +322,11 @@ export class CamporeesService {
 
   /**
    * Find all local camporees with pagination
-   * @param filters - Filter by active status
+   * @param filters - Filter by active status and included club type
    * @param pagination - Pagination parameters
    */
   async findAll(
-    filters?: { active?: boolean },
+    filters?: { active?: boolean; clubTypeId?: number },
     pagination?: PaginationDto,
     authorization?: AuthorizationSnapshot,
   ): Promise<PaginatedResult<any>> {
@@ -336,6 +336,7 @@ export class CamporeesService {
       where.active = filters.active;
     }
 
+    this.applyClubTypeListFilter(where, filters?.clubTypeId);
     this.applyCamporeeScope(where, authorization);
 
     const [data, total] = await Promise.all([
@@ -3223,6 +3224,18 @@ export class CamporeesService {
       ...member,
       users: await withSignedPhoto(this.fileStorage, member.users),
     };
+  }
+
+  private applyClubTypeListFilter(
+    where: Record<string, unknown>,
+    clubTypeId?: number,
+  ) {
+    if (clubTypeId === undefined) return;
+
+    if (clubTypeId === 1) where.includes_adventurers = true;
+    else if (clubTypeId === 2) where.includes_pathfinders = true;
+    else if (clubTypeId === 3) where.includes_master_guides = true;
+    else where.local_camporee_id = { in: [] };
   }
 
   private applyCamporeeScope(
