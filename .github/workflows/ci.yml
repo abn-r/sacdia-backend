@@ -426,6 +426,7 @@ jobs:
           retention-days: 7
 
   # ==========================================
-  # DEPLOY — Backend deploys to Render.com (auto-deploy from main branch)
+  # DEPLOY — Backend deploys to Render.com (auto-deploy from development)
   # ==========================================
-  # No manual deploy step needed — Render watches the repo directly.
+  # No manual deploy step needed — Render watches the repo and deploys once every
+  # check on the commit passes.
