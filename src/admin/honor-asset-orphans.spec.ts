@@ -17,28 +17,48 @@ describe('findOrphanHonorAssets', () => {
   it('returns unreferenced uploads older than a day', () => {
     const old = object('honors/admin-uploads/a.png', hoursAgo(30));
 
-    expect(findOrphanHonorAssets([old], new Set(), now)).toEqual([old]);
+    expect(findOrphanHonorAssets([old], [], now)).toEqual([old]);
   });
 
   it('keeps uploads an honor references', () => {
     const saved = object('honors/admin-uploads/b.png', hoursAgo(300));
 
-    expect(findOrphanHonorAssets([saved], new Set([saved.key]), now)).toEqual(
-      [],
-    );
+    expect(
+      findOrphanHonorAssets(
+        [saved],
+        [`https://pub-abc.r2.dev/${saved.key}`],
+        now,
+      ),
+    ).toEqual([]);
+  });
+
+  it.each([
+    'https://pub-abc.r2.dev/honors/admin-uploads/b.png',
+    'https://cdn.example.org/honors/admin-uploads/b.png',
+    'honors/admin-uploads/b.png',
+  ])('recognizes a reference whatever its public domain: %s', (stored) => {
+    const saved = object('honors/admin-uploads/b.png', hoursAgo(300));
+
+    expect(findOrphanHonorAssets([saved], [null, stored], now)).toEqual([]);
+  });
+
+  it('never returns objects outside the admin uploads prefix', () => {
+    const imported = object('honors/adventurers/e.png', hoursAgo(300));
+
+    expect(findOrphanHonorAssets([imported], [], now)).toEqual([]);
   });
 
   it('keeps recent uploads, whose form may still be open', () => {
     const recent = object('honors/admin-uploads/c.png', hoursAgo(2));
 
-    expect(findOrphanHonorAssets([recent], new Set(), now)).toEqual([]);
+    expect(findOrphanHonorAssets([recent], [], now)).toEqual([]);
   });
 
   it('keeps objects without a modification date', () => {
     expect(
       findOrphanHonorAssets(
         [object('honors/admin-uploads/d.png', null)],
-        new Set(),
+        [],
         now,
       ),
     ).toEqual([]);
