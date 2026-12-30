@@ -2,7 +2,7 @@
 # https://render.com/docs/blueprint-spec
 #
 # Mirrors the live Render service "API Sacdia" (Free plan, branch development,
-# autoDeploy on).
+# auto-deploy after CI checks pass).
 #
 # The Free plan does NOT support preDeployCommand, so `prisma migrate deploy`
 # runs at the END of the build. That means a migration is applied while the
@@ -21,7 +21,7 @@ services:
     region: oregon
     plan: free
     branch: development
-    autoDeploy: true
+    autoDeployTrigger: checksPass
     buildCommand: corepack pnpm install --frozen-lockfile && NODE_OPTIONS=--max-old-space-size=4096 corepack pnpm run build && corepack pnpm exec prisma migrate deploy
     startCommand: node --max-old-space-size=320 --max-semi-space-size=2 dist/src/main.js
     healthCheckPath: /api/v1/health
