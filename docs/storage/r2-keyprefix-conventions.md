@@ -1,6 +1,6 @@
 # R2 Storage — Key-Prefix and Public URL Conventions
 
-Last updated: **2026-04-23**
+Last updated: **2026-12-29**
 
 This document describes the naming conventions for Cloudflare R2 bucket environment
 variables, the two URL construction patterns that currently coexist in the codebase,
@@ -24,7 +24,7 @@ The service layer resolves bucket configuration through three env-var groups per
 | `USERS_HONORS_CERT` | `R2_BUCKET_USERS_HONORS_CERT` | `R2_PUBLIC_URL_USERS_HONORS_CERT` | `R2_KEY_PREFIX_USERS_HONORS_CERT` | `users_honors_cert` | `/secure-documents/users_honors_cert` | No | **embedded** |
 | `ACHIEVEMENTS_BADGES` | `R2_BUCKET_ACHIEVEMENTS_BADGES` | `R2_PUBLIC_URL_ACHIEVEMENTS_BADGES` | `R2_KEY_PREFIX_ACHIEVEMENTS_BADGES` (default `achievements/badges`) | (unset in dev — falls back to default `achievements/badges`) | (unset — no public URL configured) | Yes | **bare** (no path in URL) |
 | `EVIDENCE_FILES` | `R2_BUCKET_EVIDENCE_FILES` | `R2_PUBLIC_URL_EVIDENCE_FILES` | `R2_KEY_PREFIX_EVIDENCE_FILES` | (none — empty) | `/secure-documents` | No | **embedded-only-path** (no keyPrefix to embed; URL path acts as namespace) |
-| `INSURANCE_EVIDENCE` | `R2_BUCKET_INSURANCE_EVIDENCE` | `R2_PUBLIC_URL_INSURANCE_EVIDENCE` | `R2_KEY_PREFIX_INSURANCE_EVIDENCE` | `public-files` | `/static-assets` | No | **mismatched** (keyPrefix != urlPath — see anomalies) |
+| `INSURANCE_EVIDENCE` | `R2_BUCKET_INSURANCE_EVIDENCE` | `R2_PUBLIC_URL_INSURANCE_EVIDENCE` | `R2_KEY_PREFIX_INSURANCE_EVIDENCE` | `public-files` | `/secure-documents` | No | **mismatched** (keyPrefix != urlPath — see anomalies) |
 | `CLASS_EVIDENCE` | (shares `R2_BUCKET_EVIDENCE_FILES`) | (shares `R2_PUBLIC_URL_EVIDENCE_FILES`) | `R2_KEY_PREFIX_CLASS_EVIDENCE` (default `class-evidence`) | `class-evidence` | (unset — no public URL configured) | No | **signed-URL-only** (no publicBaseUrl) |
 | `RESOURCES_FILES` | `R2_BUCKET_RESOURCES_FILES` | `R2_PUBLIC_URL_RESOURCES_FILES` | `R2_KEY_PREFIX_RESOURCES_FILES` (default `resources`) | (none — empty) | (root — bare domain, no path) | No | **bare** (no prefix, no path) |
 | `DATA_EXPORTS` | `R2_BUCKET_DATA_EXPORTS` | `R2_PUBLIC_URL_DATA_EXPORTS` | `R2_KEY_PREFIX_DATA_EXPORTS` (default `data-exports`) | (none — empty) | (unset — no public URL configured) | No | **signed-URL-only** (no publicBaseUrl) |
@@ -55,13 +55,13 @@ bare-domain migration on the affected buckets.
 **What the env shows (dev):**
 ```
 R2_KEY_PREFIX_INSURANCE_EVIDENCE = public-files
-R2_PUBLIC_URL_INSURANCE_EVIDENCE = https://<host>/static-assets
+R2_PUBLIC_URL_INSURANCE_EVIDENCE = https://<host>/secure-documents
 ```
 
 **What the runtime does:**
 
-`isKeyPrefixInPublicBaseUrl("https://<host>/static-assets", "public-files")` returns
-`false` because the URL path tail (`static-assets`) is not equal to, does not end with,
+`isKeyPrefixInPublicBaseUrl("https://<host>/secure-documents", "public-files")` returns
+`false` because the URL path tail (`secure-documents`) is not equal to, does not end with,
 and does not start with the keyPrefix (`public-files`).
 
 Since the check returns `false`, `buildPublicUrl` falls through to the bare-domain branch
@@ -69,20 +69,23 @@ and appends `objectKey` (which already carries the `public-files/` prefix) direc
 the base URL path. The constructed CDN URL becomes:
 
 ```
-https://<host>/static-assets/public-files/<filename>
+https://<host>/secure-documents/public-files/<filename>
 ```
 
 **Risk:** If the actual R2 key for objects in this bucket is `public-files/<filename>`,
-the CDN URL segment `/static-assets/public-files/<filename>` will only resolve correctly
-if the Cloudflare R2 public bucket is configured to serve from `/static-assets` with the
+the CDN URL segment `/secure-documents/public-files/<filename>` will only resolve correctly
+if the Cloudflare R2 public bucket is configured to serve from `/secure-documents` with the
 key path starting at `public-files/` — i.e. the R2 public domain root maps to a URL
-prefix of `/static-assets`. This is non-standard and likely a misconfiguration.
+prefix of `/secure-documents`. This is non-standard and likely a misconfiguration.
 
-**Action required:** Verify the intended R2 public domain setup for INSURANCE_EVIDENCE.
-Either:
+**Updated 2026-12-29:** development stores these files in the private `secure-documents`
+bucket. They must never go in the public catalog bucket served by `cdn.sacdia.com`. Check
+the value of `R2_BUCKET_INSURANCE_EVIDENCE` in staging and production.
+
+**If the URL is ever used**, either:
 - Change `R2_PUBLIC_URL_INSURANCE_EVIDENCE` to the bare domain and let `keyPrefix =
   public-files` drive the path (bare pattern), OR
-- Change `R2_KEY_PREFIX_INSURANCE_EVIDENCE` to `static-assets` so keyPrefix matches the
+- Change `R2_KEY_PREFIX_INSURANCE_EVIDENCE` to `secure-documents` so keyPrefix matches the
   URL path segment (embedded pattern).
 
 Note: `INSURANCE_EVIDENCE` is `isPublic: false` in `getBucketConfig`, so CDN URL
@@ -180,18 +183,18 @@ is invisible to clients but requires branching logic on the server.
 ### 2c. Mismatched prefix/URL pattern (anomaly — INSURANCE_EVIDENCE)
 
 ```
-R2_PUBLIC_URL_INSURANCE_EVIDENCE = https://pub-xyz.r2.dev/static-assets
+R2_PUBLIC_URL_INSURANCE_EVIDENCE = https://pub-xyz.r2.dev/secure-documents
 R2_KEY_PREFIX_INSURANCE_EVIDENCE = public-files
 ```
 
 Object key stored in DB: `public-files/doc-uuid.pdf`
 
-`isKeyPrefixInPublicBaseUrl` returns `false` (path tail `static-assets` != `public-files`).
+`isKeyPrefixInPublicBaseUrl` returns `false` (path tail `secure-documents` != `public-files`).
 The service falls through to the bare-domain branch and appends `objectKey` unchanged:
 
-URL constructed: `https://pub-xyz.r2.dev/static-assets/public-files/doc-uuid.pdf`
+URL constructed: `https://pub-xyz.r2.dev/secure-documents/public-files/doc-uuid.pdf`
 
-This URL is only valid if the R2 public domain is configured such that `/static-assets`
+This URL is only valid if the R2 public domain is configured such that `/secure-documents`
 maps to the bucket root and the actual key `public-files/doc-uuid.pdf` is accessible under
 that path. This is an unusual configuration and is flagged as a potential misconfiguration
 in section 1b. As of 2026-04-23, INSURANCE_EVIDENCE is `isPublic: false`, so this code
@@ -229,7 +232,7 @@ isKeyPrefixInPublicBaseUrl("https://pub.r2.dev/honors", "honors")              �
 isKeyPrefixInPublicBaseUrl("https://pub.r2.dev/secure-docs/activities", "activities") → true
 isKeyPrefixInPublicBaseUrl("https://pub-xxx.r2.dev", "user-profiles")          → false
 isKeyPrefixInPublicBaseUrl("https://pub.r2.dev", "")                           → false
-isKeyPrefixInPublicBaseUrl("https://pub.r2.dev/static-assets", "public-files") → false (INSURANCE_EVIDENCE mismatch)
+isKeyPrefixInPublicBaseUrl("https://pub.r2.dev/secure-documents", "public-files") → false (INSURANCE_EVIDENCE mismatch)
 ```
 
 `buildPublicUrl` uses this result to decide whether to strip the prefix from `objectKey`
@@ -400,8 +403,8 @@ ordering matters.
 
 | Script | Purpose |
 |---|---|
-| `scripts/migrate-storage-urls-to-r2.ts` | Rewrites legacy Supabase and old R2 storage URLs in the DB to current `R2_PUBLIC_URL_*` + `R2_KEY_PREFIX_*` form. Supports `--only table1,table2` and `--limit N`. |
-| `scripts/cleanup-orphan-user-images.ts` | HEAD-checks all `users.user_image` URLs and nulls out rows that return 404. Requires `ALLOW_ORPHAN_CLEANUP_PROD=true` in production. Writes audit log. |
+| `scripts/migrate-storage-urls-to-r2.ts` | Rewrites legacy Supabase and old R2 storage URLs in the DB to current `R2_PUBLIC_URL_*` + `R2_KEY_PREFIX_*` form. Covers `users`, `activities`, `honors`, `master_honors`, `classes` and `users_honors`. Supports `--only table1,table2` and `--limit N`. |
+| `scripts/cleanup-orphan-user-images.ts` | Checks all `users.user_image` photos (our objects with the R2 credentials, external URLs by HEAD) and nulls out rows whose file is missing. Requires `ALLOW_ORPHAN_CLEANUP_PROD=true` in production. Writes audit log. |
 | `scripts/restore-orphan-cleanup-dev-seed.ts` | Recovery for dev seed rows incorrectly nulled by the orphan cleanup (2026-04-23 incident). Reconstructs corrected URLs, HEAD-verifies each, and restores restorable rows. Restricted to `NODE_ENV=development`. |
 | `scripts/verify-fcm-migration.ts` | Validates FCM token migration state. Not storage-related but follows the same bootstrap pattern. |
 

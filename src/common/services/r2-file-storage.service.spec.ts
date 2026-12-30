@@ -180,6 +180,56 @@ describe('R2FileStorageService', () => {
     });
   });
 
+  describe('upload — Cache-Control', () => {
+    const uploadedCacheControl = async (
+      alias: StorageBucketAlias,
+      overwrite: boolean,
+    ) => {
+      if (!overwrite) {
+        mockS3Send.mockRejectedValueOnce({
+          name: 'NotFound',
+          $metadata: { httpStatusCode: 404 },
+        });
+      }
+      mockS3Send.mockResolvedValueOnce({});
+      await service.upload(alias, 'file.png', Buffer.from('x'), {
+        contentType: 'image/png',
+        overwrite,
+      });
+      const command = mockS3Send.mock.calls
+        .map(([sent]: [unknown]) => sent)
+        .find((sent) => sent instanceof PutObjectCommand) as PutObjectCommand;
+      return command.input.CacheControl;
+    };
+
+    it.each([
+      StorageBucketAlias.HONORS_IMAGES,
+      StorageBucketAlias.HONORS_PDF,
+      StorageBucketAlias.CLASSES_DOCUMENTS,
+    ])('marks a write-once %s object as immutable', async (alias) => {
+      expect(await uploadedCacheControl(alias, false)).toBe(
+        'public, max-age=31536000, immutable',
+      );
+    });
+
+    it('keeps an overwritable badge short-lived, never immutable', async () => {
+      expect(
+        await uploadedCacheControl(
+          StorageBucketAlias.ACHIEVEMENTS_BADGES,
+          true,
+        ),
+      ).toBe('public, max-age=3600');
+    });
+
+    it.each([
+      StorageBucketAlias.USER_PROFILES,
+      StorageBucketAlias.EVIDENCE_FILES,
+      StorageBucketAlias.MONTHLY_REPORTS,
+    ])('sends no Cache-Control for %s', async (alias) => {
+      expect(await uploadedCacheControl(alias, true)).toBeUndefined();
+    });
+  });
+
   describe('getSignedDownloadUrl — private member photos', () => {
     beforeEach(() => {
       mockGetSignedUrl.mockReset();
@@ -223,6 +273,21 @@ describe('R2FileStorageService', () => {
         ),
       ).toBe(google);
       expect(mockGetSignedUrl).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('getSignedDownloadUrl — public bucket behind the CDN domain', () => {
+    it('maps a stored r2.dev URL to the configured CDN host', async () => {
+      const svc = await buildService({
+        R2_PUBLIC_URL_HONORS_PDF: 'https://cdn.example.org/honors_pdf',
+      });
+
+      const url = await svc.getSignedDownloadUrl(
+        StorageBucketAlias.HONORS_PDF,
+        'https://pub-zzz.r2.dev/honors_pdf/nudos.pdf',
+      );
+
+      expect(url).toBe('https://cdn.example.org/honors_pdf/nudos.pdf');
     });
   });
 

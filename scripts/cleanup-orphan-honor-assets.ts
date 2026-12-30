@@ -24,6 +24,9 @@
  * - Needs DATABASE_URL and the R2 variables of both honors buckets (.env).
  * - In production, also set ALLOW_ORPHAN_CLEANUP_PROD=true or the script aborts.
  * - Deleting from R2 cannot be undone. Run the dry-run first.
+ * - Only the honors of DATABASE_URL count as references. When environments share
+ *   a bucket (development and staging do), files used only by the other one are
+ *   listed as orphans: do not use --apply there.
  */
 
 import 'dotenv/config';
@@ -134,18 +137,11 @@ async function main() {
 
     const orphansByBucket = new Map<StorageBucketAlias, StoredObject[]>();
     for (const bucket of BUCKETS) {
-      const referenced = new Set(
-        urls
-          .map((url) =>
-            url ? storage.extractKeyFromPublicUrl(bucket, url) : null,
-          )
-          .filter((key): key is string => key !== null),
-      );
       const objects = await storage.listObjects(
         bucket,
         HONOR_ASSET_UPLOAD_PREFIX,
       );
-      const orphans = findOrphanHonorAssets(objects, referenced, now);
+      const orphans = findOrphanHonorAssets(objects, urls, now);
       orphansByBucket.set(bucket, orphans);
 
       const bytes = orphans.reduce((total, item) => total + item.size, 0);
