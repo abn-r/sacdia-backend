@@ -121,7 +121,9 @@ const baseline = {
     'effectiveWhere|allowlist|1|3affa23bfc46',
   'honors/honor-validation-workflow.service.ts':
     'effectiveWhere|T08|2|908850caceca',
-  'honors/honors.service.ts': 'effectiveWhere|T08|2|61643760d639',
+  // Third site: the honor validator's club role, shown next to their name in
+  // the member's history; display only, grants no authority.
+  'honors/honors.service.ts': 'effectiveWhere|T08|3|8e921a38868a',
   'honors/master-honors-evaluator.service.ts':
     'effectiveWhere|T08|2|637369e238ef',
   'honors/master-honors.service.ts': 'effectiveWhere|T08|2|2741ba22d4d7',
