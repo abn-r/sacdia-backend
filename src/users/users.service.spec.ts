@@ -1849,6 +1849,17 @@ describe('UsersService', () => {
   // ============================================================
 
   describe('calculateAge', () => {
+    beforeEach(() => {
+      jest.useFakeTimers({
+        now: new Date('2026-03-20T18:00:00Z'),
+        advanceTimers: true,
+      });
+    });
+
+    afterEach(() => {
+      jest.useRealTimers();
+    });
+
     it('TC-CA01 - returns null when user is not found', async () => {
       mockPrismaService.users.findUnique.mockResolvedValue(null);
 
@@ -1866,8 +1877,7 @@ describe('UsersService', () => {
     });
 
     it('TC-CA03 - returns correct age when birthday already passed this year', async () => {
-      // Use a fixed birthday well in the past so birthday has already passed
-      // relative to today (2026-03-20). Born 2000-01-01 → 26 years old.
+      // Born 2000-01-01, clock fixed at 2026-03-20 → 26 years old.
       mockPrismaService.users.findUnique.mockResolvedValue({
         birthday: new Date('2000-01-01'),
       });
