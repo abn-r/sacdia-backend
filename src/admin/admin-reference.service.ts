@@ -1509,6 +1509,9 @@ export class AdminReferenceService {
         _count: {
           select: { honors: true },
         },
+        translations: {
+          select: { locale: true, name: true, description: true },
+        },
       },
     };
 

@@ -290,6 +290,30 @@ describe('AdminReferenceService', () => {
         }),
       );
     });
+
+    // The panel edits what this list returns: without the translations, saving
+    // the form would overwrite the stored ones.
+    it.each([undefined, 'natur'])(
+      'should include the translations (search: %s)',
+      async (search) => {
+        prismaMock.honors_categories.findMany.mockResolvedValue([]);
+        prismaMock.honors_categories.count.mockResolvedValue(0);
+
+        await service.listHonorCategories({
+          search,
+        } as unknown as Parameters<typeof service.listHonorCategories>[0]);
+
+        expect(prismaMock.honors_categories.findMany).toHaveBeenCalledWith(
+          expect.objectContaining({
+            include: expect.objectContaining({
+              translations: {
+                select: { locale: true, name: true, description: true },
+              },
+            }),
+          }),
+        );
+      },
+    );
   });
 
   describe('getHonorCategory', () => {
