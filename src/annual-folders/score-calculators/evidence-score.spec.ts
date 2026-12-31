@@ -52,4 +52,73 @@ describe('EvidenceScoreService.calc', () => {
     const result = await svc.calc(42, 5);
     expect(result).toBe(0);
   });
+
+  it('reads the section evaluations of the club annual folders of the year', async () => {
+    prisma.$queryRaw.mockResolvedValueOnce([{ validated: 1n, rejected: 0n }]);
+    await svc.calc(42, 5);
+    const [strings, ...values] = prisma.$queryRaw.mock.calls[0] as [
+      TemplateStringsArray,
+      ...unknown[],
+    ];
+    const sql = strings.join('?');
+    expect(sql).toContain('FROM annual_folder_section_evaluations e');
+    expect(sql).toContain('ce.ecclesiastical_year_id');
+    expect(sql).not.toContain('folders_section_records');
+    expect(values).toEqual([42, 5]);
+  });
+});
+
+describe('EvidenceScoreService: PREAPPROVED_LF counts as validated', () => {
+  it('the validated filter includes PREAPPROVED_LF and CLOSED_YEAR rows the field validated, and pending leaves PREAPPROVED_LF out', async () => {
+    const prisma = {
+      $queryRaw: jest
+        .fn()
+        .mockResolvedValueOnce([{ validated: 1n, rejected: 0n, pending: 0n }]),
+    };
+    const svc = new EvidenceScoreService(prisma as unknown as PrismaService);
+    await svc.counts(42, 5);
+    const [strings] = prisma.$queryRaw.mock.calls[0] as [TemplateStringsArray];
+    const sql = strings.join('?').replace(/\s+/g, ' ');
+
+    const validated = sql.slice(0, sql.indexOf('AS validated'));
+    expect(validated).toContain(
+      "'VALIDATED'::annual_folder_section_status_enum",
+    );
+    expect(validated).toContain(
+      "'PREAPPROVED_LF'::annual_folder_section_status_enum",
+    );
+    expect(validated).toMatch(/CLOSED_YEAR.*lf_approved_at IS NOT NULL/);
+
+    const pending = sql.slice(
+      sql.indexOf('AS rejected'),
+      sql.indexOf('AS pending'),
+    );
+    expect(pending).not.toContain('PREAPPROVED_LF');
+  });
+});
+
+describe('EvidenceScoreService.counts', () => {
+  it('returns validated, rejected and pending as numbers', async () => {
+    const prisma = {
+      $queryRaw: jest
+        .fn()
+        .mockResolvedValueOnce([{ validated: 4n, rejected: 1n, pending: 7n }]),
+    };
+    const svc = new EvidenceScoreService(prisma as unknown as PrismaService);
+    await expect(svc.counts(42, 5)).resolves.toEqual({
+      validated: 4,
+      rejected: 1,
+      pending: 7,
+    });
+  });
+
+  it('returns zeros when the query returns no row', async () => {
+    const prisma = { $queryRaw: jest.fn().mockResolvedValueOnce([]) };
+    const svc = new EvidenceScoreService(prisma as unknown as PrismaService);
+    await expect(svc.counts(42, 5)).resolves.toEqual({
+      validated: 0,
+      rejected: 0,
+      pending: 0,
+    });
+  });
 });

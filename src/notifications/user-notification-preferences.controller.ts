@@ -6,12 +6,12 @@ import {
   Delete,
   Body,
   Param,
-  ParseUUIDPipe,
   UseGuards,
   HttpCode,
   HttpStatus,
   Request,
 } from '@nestjs/common';
+import { ParseUuidParamPipe } from '../common/pipes/parse-uuid-param.pipe';
 import {
   ApiTags,
   ApiOperation,
@@ -20,6 +20,7 @@ import {
   ApiParam,
 } from '@nestjs/swagger';
 import { JwtAuthGuard } from '../common/guards/jwt-auth.guard';
+import { SkipPermissions } from '../common/decorators/skip-permissions.decorator';
 import { NotificationPreferencesService } from './notification-preferences.service';
 import { FcmTokensService } from './fcm-tokens.service';
 import {
@@ -29,6 +30,7 @@ import {
 } from './dto/notification-preferences.dto';
 import { MOBILE_NOTIFICATION_CATEGORIES } from './notification-categories.constants';
 import type { MobileNotificationCategory } from './notification-categories.constants';
+import { ActingScope } from '../auth/acting-for/acting-scope.decorator';
 
 /**
  * User-scoped notification preferences and FCM token management.
@@ -42,6 +44,7 @@ import type { MobileNotificationCategory } from './notification-categories.const
 @ApiTags('User Notification Preferences')
 @ApiBearerAuth()
 @UseGuards(JwtAuthGuard)
+@SkipPermissions()
 @Controller('users/me')
 export class UserNotificationPreferencesController {
   constructor(
@@ -61,6 +64,7 @@ export class UserNotificationPreferencesController {
    *
    * Missing rows in DB default to enabled=true (opt-out model).
    */
+  @ActingScope('self:preferences')
   @Get('notification-preferences')
   @ApiOperation({
     summary: 'Get notification preferences for the authenticated user',
@@ -103,6 +107,7 @@ export class UserNotificationPreferencesController {
    * If master and individual categories are both provided, master is applied
    * first, then individual overrides are applied on top.
    */
+  @ActingScope('self:preferences')
   @Patch('notification-preferences')
   @ApiOperation({
     summary: 'Update notification preferences',
@@ -168,6 +173,7 @@ export class UserNotificationPreferencesController {
    * If the token already exists (from another user or inactive), it is
    * re-associated with the current user and re-activated.
    */
+  @ActingScope('push:register')
   @Post('fcm-tokens')
   @HttpCode(HttpStatus.CREATED)
   @ApiOperation({
@@ -196,7 +202,13 @@ export class UserNotificationPreferencesController {
     @Body() dto: RegisterFcmTokenRequestDto,
     @Request() req,
   ) {
-    return this.fcmTokensService.registerToken(req.user.sub, dto);
+    return this.fcmTokensService.registerToken(req.user.sub, dto, {
+      // A child's paired phone: the token is remembered on its device row.
+      linkedDeviceId:
+        req.user.kind === 'linked_device'
+          ? (req.user.linked_device_id ?? null)
+          : null,
+    });
   }
 
   /**
@@ -205,6 +217,7 @@ export class UserNotificationPreferencesController {
    * Unregister a device token by its DB record ID (UUID).
    * The raw FCM token value is never exposed in the URL for security.
    */
+  @ActingScope('push:register')
   @Delete('fcm-tokens/:tokenId')
   @HttpCode(HttpStatus.NO_CONTENT)
   @ApiOperation({
@@ -225,7 +238,7 @@ export class UserNotificationPreferencesController {
   })
   @ApiResponse({ status: 404, description: 'Token not found' })
   async unregisterFcmToken(
-    @Param('tokenId', ParseUUIDPipe) tokenId: string,
+    @Param('tokenId', ParseUuidParamPipe) tokenId: string,
     @Request() req,
   ): Promise<void> {
     await this.fcmTokensService.unregisterTokenById(tokenId, req.user.sub);

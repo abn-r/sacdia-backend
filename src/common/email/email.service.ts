@@ -5,8 +5,12 @@ import {
   EMAIL_JOB_DATA_EXPORT_READY,
   EMAIL_JOB_EMAIL_VERIFICATION,
   EMAIL_JOB_PASSWORD_RESET,
+  EMAIL_JOB_INVITATION,
   EMAIL_JOB_ACCOUNT_DELETION_CONFIRMED,
   EMAIL_JOB_CRON_ALERT,
+  EMAIL_JOB_INVESTITURE_NOTICE,
+  EMAIL_JOB_MAJORITY_RELEASE,
+  type MajorityReleaseEmailKind,
 } from './email.queue';
 import type {
   CronAlertCondition,
@@ -17,7 +21,6 @@ export interface SendDataExportReadyParams {
   userId: string;
   email: string;
   exportId: string;
-  deepLink: string;
   expiresAt: Date;
 }
 
@@ -34,6 +37,12 @@ export interface SendPasswordResetParams {
   resetUrl: string;
 }
 
+export interface SendInvitationParams {
+  email: string;
+  /** Full invitation URL (token embedded) — NEVER pass raw token */
+  invitationUrl: string;
+}
+
 export interface SendAccountDeletionConfirmedParams {
   /** Original email BEFORE anonymization — captured pre-transaction */
   email: string;
@@ -48,6 +57,15 @@ export interface SendCronAlertParams {
   conditionDetail: string;
   recentFailures: CronAlertFailedRun[];
   locale?: string;
+}
+
+export interface SendMajorityReleaseParams {
+  to: string;
+  kind: MajorityReleaseEmailKind;
+  daysLeft?: number;
+  deadlineAt?: Date;
+  /** Notice only: ISO date (YYYY-MM-DD) of the majority. */
+  majorityDate?: string;
 }
 
 /**
@@ -71,7 +89,7 @@ export class EmailService {
   constructor(private readonly queue: EmailQueueProducer) {}
 
   async sendDataExportReady(params: SendDataExportReadyParams): Promise<void> {
-    const { userId, email, exportId, deepLink, expiresAt } = params;
+    const { userId, email, exportId, expiresAt } = params;
     this.logger.log(
       `Enqueuing data export ready email: exportId=${exportId} to=${maskEmail(email)}`,
     );
@@ -79,7 +97,6 @@ export class EmailService {
       to: email,
       userId,
       exportId,
-      deepLink,
       expiresAt: expiresAt.toISOString(),
     });
   }
@@ -102,6 +119,15 @@ export class EmailService {
     await this.queue.enqueue(EMAIL_JOB_PASSWORD_RESET, {
       to: email,
       resetUrl,
+    });
+  }
+
+  async sendInvitation(params: SendInvitationParams): Promise<void> {
+    const { email, invitationUrl } = params;
+    this.logger.log(`Enqueuing admin invitation email: to=${maskEmail(email)}`);
+    await this.queue.enqueue(EMAIL_JOB_INVITATION, {
+      to: email,
+      invitationUrl,
     });
   }
 
@@ -137,5 +163,56 @@ export class EmailService {
       recentFailures,
       locale,
     });
+  }
+
+  /**
+   * Phase 4: notice / released / reminder / frozen mail to a person at
+   * majority. No credentials and no links: the text points to the app. The
+   * address is masked in logs.
+   */
+  async sendMajorityRelease(params: SendMajorityReleaseParams): Promise<void> {
+    const { to, kind, daysLeft, deadlineAt, majorityDate } = params;
+    this.logger.log(
+      `Enqueuing majority release email: kind=${kind} to=${maskEmail(to)}`,
+    );
+    await this.queue.enqueue(EMAIL_JOB_MAJORITY_RELEASE, {
+      to,
+      kind,
+      daysLeft,
+      deadlineAt: deadlineAt?.toISOString(),
+      majorityDate,
+    });
+  }
+
+  async sendInvestitureNotice(params: {
+    dispatchId: string;
+    /** Dispatch kind: 'PRESENTATION' | 'REMINDER' | 'RESULT'. */
+    kind?: string;
+  }): Promise<void> {
+    this.logger.log(
+      `Enqueuing investiture notice: dispatch=${params.dispatchId}`,
+    );
+    await this.queue.enqueue(
+      EMAIL_JOB_INVESTITURE_NOTICE,
+      { dispatchId: params.dispatchId },
+      {
+        required: true,
+        jobId: `investiture-mail-${params.dispatchId}`,
+        // BCR33-N4: the reminder cap (5 provider attempts) is counted per
+        // hand-off by the communications service, so BullMQ must not retry
+        // inside a hand-off. PRESENTATION and RESULT keep the queue default.
+        ...(params.kind === 'REMINDER' ? { attempts: 1 } : {}),
+      },
+    );
+  }
+
+  inspectInvestitureJob(
+    jobId: string,
+  ): Promise<'unsupported' | 'missing' | 'failed' | 'done' | 'busy'> {
+    return this.queue.inspectJob(jobId);
+  }
+
+  retryFailedInvestitureJob(jobId: string): Promise<void> {
+    return this.queue.retryFailedJob(jobId);
   }
 }

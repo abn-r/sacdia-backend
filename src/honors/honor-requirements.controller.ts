@@ -7,12 +7,13 @@ import {
   Param,
   Body,
   ParseIntPipe,
-  ParseUUIDPipe,
   UseGuards,
   UseInterceptors,
   UploadedFile,
 } from '@nestjs/common';
+import { ParseUuidParamPipe } from '../common/pipes/parse-uuid-param.pipe';
 import { FileInterceptor } from '@nestjs/platform-express';
+import { DEFAULT_UPLOAD_OPTIONS } from '../common/constants/upload-limits.constants';
 import {
   ApiTags,
   ApiOperation,
@@ -38,8 +39,10 @@ import {
 } from '../common/pipes/file-validation.pipe';
 import {
   AuthorizationResource,
+  Public,
   RequirePermissions,
 } from '../common/decorators';
+import { ActingScope } from '../auth/acting-for/acting-scope.decorator';
 
 // ========================================
 // CATÁLOGO DE REQUISITOS DE HONORES (Público)
@@ -47,6 +50,10 @@ import {
 
 @ApiTags('honors')
 @Controller('honors')
+// @Public exime del guard JWT global; OptionalJwtAuthGuard puebla req.user
+// cuando llega token. Las rutas con @UseGuards(JwtAuthGuard) locales siguen
+// exigiendo auth (el guard local ignora @Public).
+@Public()
 @UseGuards(OptionalJwtAuthGuard)
 export class HonorRequirementsController {
   constructor(
@@ -91,6 +98,7 @@ export class UserHonorRequirementsController {
   ) {}
 
   @Get(':honorId/requirements/progress')
+  @ActingScope('self:read')
   @AuthorizationResource({ type: 'user', ownerParam: 'userId' })
   @RequirePermissions('user_honors:read')
   @ApiOperation({
@@ -106,7 +114,7 @@ export class UserHonorRequirementsController {
   })
   @ApiResponse({ status: 404, description: 'Usuario no inscrito en el honor' })
   async getUserProgress(
-    @Param('userId', ParseUUIDPipe) userId: string,
+    @Param('userId', ParseUuidParamPipe) userId: string,
     @Param('honorId', ParseIntPipe) honorId: number,
   ) {
     const data = await this.honorRequirementsService.getUserProgress(
@@ -117,6 +125,7 @@ export class UserHonorRequirementsController {
   }
 
   @Patch(':honorId/requirements/progress/batch')
+  @ActingScope('honors:write')
   @AuthorizationResource({ type: 'user', ownerParam: 'userId' })
   @RequirePermissions('user_honors:submit')
   @ApiOperation({
@@ -137,7 +146,7 @@ export class UserHonorRequirementsController {
   })
   @ApiResponse({ status: 404, description: 'Usuario no inscrito en el honor' })
   async bulkUpdateProgress(
-    @Param('userId', ParseUUIDPipe) userId: string,
+    @Param('userId', ParseUuidParamPipe) userId: string,
     @Param('honorId', ParseIntPipe) honorId: number,
     @Body() dto: BulkUpdateRequirementProgressDto,
   ) {
@@ -150,6 +159,7 @@ export class UserHonorRequirementsController {
   }
 
   @Patch(':honorId/requirements/:requirementId/progress')
+  @ActingScope('honors:write')
   @AuthorizationResource({ type: 'user', ownerParam: 'userId' })
   @RequirePermissions('user_honors:submit')
   @ApiOperation({
@@ -168,7 +178,7 @@ export class UserHonorRequirementsController {
   })
   @ApiResponse({ status: 404, description: 'Usuario no inscrito en el honor' })
   async updateProgress(
-    @Param('userId', ParseUUIDPipe) userId: string,
+    @Param('userId', ParseUuidParamPipe) userId: string,
     @Param('honorId', ParseIntPipe) honorId: number,
     @Param('requirementId', ParseIntPipe) _requirementId: number,
     @Body() dto: UpdateRequirementProgressDto,
@@ -182,9 +192,10 @@ export class UserHonorRequirementsController {
   }
 
   @Post(':honorId/requirements/:requirementId/evidence/upload')
+  @ActingScope('honors:write')
   @AuthorizationResource({ type: 'user', ownerParam: 'userId' })
   @RequirePermissions('user_honors:create')
-  @UseInterceptors(FileInterceptor('file'))
+  @UseInterceptors(FileInterceptor('file', DEFAULT_UPLOAD_OPTIONS))
   @ApiOperation({
     summary: 'Subir evidencia (imagen o archivo) para un requisito',
   })
@@ -193,10 +204,13 @@ export class UserHonorRequirementsController {
   @ApiParam({ name: 'requirementId', type: Number })
   @ApiResponse({ status: 201, description: 'Evidencia subida' })
   @ApiResponse({ status: 401, description: 'Missing or invalid JWT' })
-  @ApiResponse({ status: 403, description: 'Insufficient permissions — requires user_honors:create' })
+  @ApiResponse({
+    status: 403,
+    description: 'Insufficient permissions — requires user_honors:create',
+  })
   @ApiResponse({ status: 404, description: 'Usuario no inscrito en el honor' })
   async uploadEvidence(
-    @Param('userId', ParseUUIDPipe) userId: string,
+    @Param('userId', ParseUuidParamPipe) userId: string,
     @Param('honorId', ParseIntPipe) honorId: number,
     @Param('requirementId', ParseIntPipe) requirementId: number,
     @UploadedFile(
@@ -221,6 +235,7 @@ export class UserHonorRequirementsController {
   }
 
   @Post(':honorId/requirements/:requirementId/evidence/link')
+  @ActingScope('honors:write')
   @AuthorizationResource({ type: 'user', ownerParam: 'userId' })
   @RequirePermissions('user_honors:create')
   @ApiOperation({ summary: 'Agregar enlace como evidencia para un requisito' })
@@ -229,10 +244,13 @@ export class UserHonorRequirementsController {
   @ApiParam({ name: 'requirementId', type: Number })
   @ApiResponse({ status: 201, description: 'Enlace de evidencia agregado' })
   @ApiResponse({ status: 401, description: 'Missing or invalid JWT' })
-  @ApiResponse({ status: 403, description: 'Insufficient permissions — requires user_honors:create' })
+  @ApiResponse({
+    status: 403,
+    description: 'Insufficient permissions — requires user_honors:create',
+  })
   @ApiResponse({ status: 404, description: 'Usuario no inscrito en el honor' })
   async addEvidenceLink(
-    @Param('userId', ParseUUIDPipe) userId: string,
+    @Param('userId', ParseUuidParamPipe) userId: string,
     @Param('honorId', ParseIntPipe) honorId: number,
     @Param('requirementId', ParseIntPipe) requirementId: number,
     @Body() dto: CreateEvidenceLinkDto,
@@ -247,18 +265,25 @@ export class UserHonorRequirementsController {
   }
 
   @Get(':honorId/requirements/:requirementId/evidence')
+  @ActingScope('self:read')
   @AuthorizationResource({ type: 'user', ownerParam: 'userId' })
   @RequirePermissions('user_honors:read')
   @ApiOperation({ summary: 'Listar evidencias de un requisito' })
   @ApiParam({ name: 'userId', type: String })
   @ApiParam({ name: 'honorId', type: Number })
   @ApiParam({ name: 'requirementId', type: Number })
-  @ApiResponse({ status: 200, description: 'Lista de evidencias del requisito' })
+  @ApiResponse({
+    status: 200,
+    description: 'Lista de evidencias del requisito',
+  })
   @ApiResponse({ status: 401, description: 'Missing or invalid JWT' })
-  @ApiResponse({ status: 403, description: 'Insufficient permissions — requires user_honors:read' })
+  @ApiResponse({
+    status: 403,
+    description: 'Insufficient permissions — requires user_honors:read',
+  })
   @ApiResponse({ status: 404, description: 'Usuario no inscrito en el honor' })
   async getEvidences(
-    @Param('userId', ParseUUIDPipe) userId: string,
+    @Param('userId', ParseUuidParamPipe) userId: string,
     @Param('honorId', ParseIntPipe) honorId: number,
     @Param('requirementId', ParseIntPipe) requirementId: number,
   ) {
@@ -271,6 +296,7 @@ export class UserHonorRequirementsController {
   }
 
   @Delete(':honorId/requirements/:requirementId/evidence/:evidenceId')
+  @ActingScope('honors:write')
   @AuthorizationResource({ type: 'user', ownerParam: 'userId' })
   @RequirePermissions('user_honors:delete')
   @ApiOperation({ summary: 'Eliminar una evidencia de un requisito' })
@@ -280,10 +306,13 @@ export class UserHonorRequirementsController {
   @ApiParam({ name: 'evidenceId', type: Number })
   @ApiResponse({ status: 200, description: 'Evidencia eliminada' })
   @ApiResponse({ status: 401, description: 'Missing or invalid JWT' })
-  @ApiResponse({ status: 403, description: 'Insufficient permissions — requires user_honors:delete' })
+  @ApiResponse({
+    status: 403,
+    description: 'Insufficient permissions — requires user_honors:delete',
+  })
   @ApiResponse({ status: 404, description: 'Evidencia no encontrada' })
   async deleteEvidence(
-    @Param('userId', ParseUUIDPipe) userId: string,
+    @Param('userId', ParseUuidParamPipe) userId: string,
     @Param('honorId', ParseIntPipe) honorId: number,
     @Param('requirementId', ParseIntPipe) requirementId: number,
     @Param('evidenceId', ParseIntPipe) evidenceId: number,

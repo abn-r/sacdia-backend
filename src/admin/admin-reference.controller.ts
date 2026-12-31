@@ -7,15 +7,20 @@ import {
   HttpStatus,
   Param,
   ParseIntPipe,
-  ParseUUIDPipe,
   Patch,
   Post,
   Query,
   Req,
   UseGuards,
 } from '@nestjs/common';
+import { ParseUuidParamPipe } from '../common/pipes/parse-uuid-param.pipe';
 import type { Request as ExpressRequest } from 'express';
-import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
+import {
+  ApiBearerAuth,
+  ApiOkResponse,
+  ApiOperation,
+  ApiTags,
+} from '@nestjs/swagger';
 import {
   AuthorizationResource,
   RequirePermissions,
@@ -38,6 +43,7 @@ import {
   CreateHonorCategoryDto,
   HonorCategoryListQueryDto,
   CreateMedicineDto,
+  CatalogsSummaryDto,
   CreateRelationshipTypeDto,
   UpdateActivityTypeDto,
   UpdateAllergyDto,
@@ -49,11 +55,14 @@ import {
   UpdateMedicineDto,
   UpdateRelationshipTypeDto,
 } from './dto';
+import { GlobalRole } from '../common/authorization/roles';
+import { canChangeCatalogStatus } from './catalog-status.policy';
+import { filterBySearch } from '../common/search/accent-insensitive';
 
 @ApiTags('admin-reference')
 @ApiBearerAuth()
 @UseGuards(JwtAuthGuard, GlobalRolesGuard, PermissionsGuard)
-@GlobalRoles('admin', 'super-admin')
+@GlobalRoles(GlobalRole.ADMIN, GlobalRole.SUPER_ADMIN)
 @AuthorizationResource({ type: 'global' })
 @Controller('admin')
 export class AdminReferenceController {
@@ -83,6 +92,19 @@ export class AdminReferenceController {
     return { status: 'success', message: 'Caché de catálogos invalidado' };
   }
 
+  @Get('catalogs/summary')
+  @RequirePermissions('catalogs:read')
+  @ApiOperation({
+    summary: 'Active and inactive row counts for every admin catalog',
+    description:
+      'One entry per catalog slug managed by the panel. certifications counts certification definitions (certifications.active).',
+  })
+  @ApiOkResponse({ type: CatalogsSummaryDto })
+  async getCatalogsSummary() {
+    const data = await this.referenceService.getCatalogsSummary();
+    return { status: 'success', data };
+  }
+
   // ========================================
   // ACTIVITY TYPES
   // ========================================
@@ -90,8 +112,12 @@ export class AdminReferenceController {
   @Get('activity-types')
   @RequirePermissions('catalogs:read')
   @ApiOperation({ summary: 'List activity types for admin management' })
-  async listActivityTypes() {
-    const data = await this.referenceService.listActivityTypes();
+  async listActivityTypes(@Query('search') search?: string) {
+    const data = filterBySearch(
+      await this.referenceService.listActivityTypes(),
+      search,
+      (item) => [item.name],
+    );
     return { status: 'success', data };
   }
 
@@ -121,6 +147,7 @@ export class AdminReferenceController {
       activityTypeId,
       dto,
       this.getActorId(req),
+      canChangeCatalogStatus(req, { deletePermission: 'catalogs:delete' }),
     );
     return { status: 'success', data };
   }
@@ -142,8 +169,12 @@ export class AdminReferenceController {
   @Get('relationship-types')
   @RequirePermissions('catalogs:read')
   @ApiOperation({ summary: 'List relationship types for admin management' })
-  async listRelationshipTypes() {
-    const data = await this.referenceService.listRelationshipTypes();
+  async listRelationshipTypes(@Query('search') search?: string) {
+    const data = filterBySearch(
+      await this.referenceService.listRelationshipTypes(),
+      search,
+      (item) => [item.name],
+    );
     return { status: 'success', data };
   }
 
@@ -165,7 +196,7 @@ export class AdminReferenceController {
   @RequirePermissions('catalogs:update')
   @ApiOperation({ summary: 'Update relationship type' })
   async updateRelationshipType(
-    @Param('relationshipTypeId', ParseUUIDPipe) relationshipTypeId: string,
+    @Param('relationshipTypeId', ParseUuidParamPipe) relationshipTypeId: string,
     @Body() dto: UpdateRelationshipTypeDto,
     @Req() req: ExpressRequest & { user: { sub: string } },
   ) {
@@ -173,6 +204,7 @@ export class AdminReferenceController {
       relationshipTypeId,
       dto,
       this.getActorId(req),
+      canChangeCatalogStatus(req, { deletePermission: 'catalogs:delete' }),
     );
     return { status: 'success', data };
   }
@@ -181,7 +213,7 @@ export class AdminReferenceController {
   @RequirePermissions('catalogs:delete')
   @ApiOperation({ summary: 'Soft delete relationship type' })
   async deleteRelationshipType(
-    @Param('relationshipTypeId', ParseUUIDPipe) relationshipTypeId: string,
+    @Param('relationshipTypeId', ParseUuidParamPipe) relationshipTypeId: string,
     @Req() req: ExpressRequest & { user: { sub: string } },
   ) {
     const data = await this.referenceService.deleteRelationshipType(
@@ -194,8 +226,12 @@ export class AdminReferenceController {
   @Get('allergies')
   @RequirePermissions('catalogs:read')
   @ApiOperation({ summary: 'List allergies for admin management' })
-  async listAllergies() {
-    const data = await this.referenceService.listAllergies();
+  async listAllergies(@Query('search') search?: string) {
+    const data = filterBySearch(
+      await this.referenceService.listAllergies(),
+      search,
+      (item) => [item.name],
+    );
     return { status: 'success', data };
   }
 
@@ -225,6 +261,7 @@ export class AdminReferenceController {
       allergyId,
       dto,
       this.getActorId(req),
+      canChangeCatalogStatus(req, { deletePermission: 'catalogs:delete' }),
     );
     return { status: 'success', data };
   }
@@ -246,8 +283,12 @@ export class AdminReferenceController {
   @Get('diseases')
   @RequirePermissions('catalogs:read')
   @ApiOperation({ summary: 'List diseases for admin management' })
-  async listDiseases() {
-    const data = await this.referenceService.listDiseases();
+  async listDiseases(@Query('search') search?: string) {
+    const data = filterBySearch(
+      await this.referenceService.listDiseases(),
+      search,
+      (item) => [item.name],
+    );
     return { status: 'success', data };
   }
 
@@ -277,6 +318,7 @@ export class AdminReferenceController {
       diseaseId,
       dto,
       this.getActorId(req),
+      canChangeCatalogStatus(req, { deletePermission: 'catalogs:delete' }),
     );
     return { status: 'success', data };
   }
@@ -298,13 +340,17 @@ export class AdminReferenceController {
   @Get('club-ideals')
   @RequirePermissions('catalogs:read')
   @ApiOperation({ summary: 'List club ideals for admin' })
-  async listClubIdeals() {
-    const data = await this.referenceService.listClubIdeals();
+  async listClubIdeals(@Query('search') search?: string) {
+    const data = filterBySearch(
+      await this.referenceService.listClubIdeals(),
+      search,
+      (item) => [item.name, item.ideal],
+    );
     return { status: 'success', data };
   }
 
   @Post('club-ideals')
-  @GlobalRoles('super-admin')
+  @GlobalRoles(GlobalRole.SUPER_ADMIN)
   @RequirePermissions('catalogs:create')
   @ApiOperation({ summary: 'Create club ideal (super-admin only)' })
   async createClubIdeal(
@@ -332,12 +378,16 @@ export class AdminReferenceController {
       clubIdealId,
       dto,
       this.getActorId(req),
+      canChangeCatalogStatus(req, {
+        deletePermission: 'catalogs:delete',
+        superAdminOnly: true,
+      }),
     );
     return { status: 'success', data };
   }
 
   @Delete('club-ideals/:clubIdealId')
-  @GlobalRoles('super-admin')
+  @GlobalRoles(GlobalRole.SUPER_ADMIN)
   @RequirePermissions('catalogs:delete')
   @ApiOperation({ summary: 'Soft delete club ideal (super-admin only)' })
   async deleteClubIdeal(
@@ -358,13 +408,17 @@ export class AdminReferenceController {
   @Get('club-types')
   @RequirePermissions('catalogs:read')
   @ApiOperation({ summary: 'List all club types for admin management' })
-  async listClubTypes() {
-    const data = await this.referenceService.listClubTypes();
+  async listClubTypes(@Query('search') search?: string) {
+    const data = filterBySearch(
+      await this.referenceService.listClubTypes(),
+      search,
+      (item) => [item.name],
+    );
     return { status: 'success', data };
   }
 
   @Post('club-types')
-  @GlobalRoles('super-admin')
+  @GlobalRoles(GlobalRole.SUPER_ADMIN)
   @RequirePermissions('catalogs:create')
   @ApiOperation({ summary: 'Create club type (super-admin only)' })
   async createClubType(
@@ -392,12 +446,16 @@ export class AdminReferenceController {
       clubTypeId,
       dto,
       this.getActorId(req),
+      canChangeCatalogStatus(req, {
+        deletePermission: 'catalogs:delete',
+        superAdminOnly: true,
+      }),
     );
     return { status: 'success', data };
   }
 
   @Delete('club-types/:clubTypeId')
-  @GlobalRoles('super-admin')
+  @GlobalRoles(GlobalRole.SUPER_ADMIN)
   @RequirePermissions('catalogs:delete')
   @ApiOperation({ summary: 'Soft delete club type (super-admin only)' })
   async deleteClubType(
@@ -453,6 +511,9 @@ export class AdminReferenceController {
       id,
       dto,
       this.getActorId(req),
+      canChangeCatalogStatus(req, {
+        deletePermission: 'honor_categories:delete',
+      }),
     );
     return { status: 'success', data };
   }
@@ -474,8 +535,12 @@ export class AdminReferenceController {
   @Get('medicines')
   @RequirePermissions('catalogs:read')
   @ApiOperation({ summary: 'List medicines for admin management' })
-  async listMedicines() {
-    const data = await this.referenceService.listMedicines();
+  async listMedicines(@Query('search') search?: string) {
+    const data = filterBySearch(
+      await this.referenceService.listMedicines(),
+      search,
+      (item) => [item.name],
+    );
     return { status: 'success', data };
   }
 
@@ -505,6 +570,7 @@ export class AdminReferenceController {
       medicineId,
       dto,
       this.getActorId(req),
+      canChangeCatalogStatus(req, { deletePermission: 'catalogs:delete' }),
     );
     return { status: 'success', data };
   }
@@ -532,6 +598,7 @@ export class AdminReferenceController {
   }
 
   @Post('ecclesiastical-years')
+  @GlobalRoles(GlobalRole.SUPER_ADMIN)
   @RequirePermissions('ecclesiastical_years:create')
   @ApiOperation({ summary: 'Create ecclesiastical year' })
   async createEcclesiasticalYear(
@@ -557,11 +624,16 @@ export class AdminReferenceController {
       yearId,
       dto,
       this.getActorId(req),
+      canChangeCatalogStatus(req, {
+        deletePermission: 'ecclesiastical_years:delete',
+        superAdminOnly: true,
+      }),
     );
     return { status: 'success', data };
   }
 
   @Delete('ecclesiastical-years/:yearId')
+  @GlobalRoles(GlobalRole.SUPER_ADMIN)
   @RequirePermissions('ecclesiastical_years:delete')
   @ApiOperation({ summary: 'Soft delete ecclesiastical year' })
   async deleteEcclesiasticalYear(

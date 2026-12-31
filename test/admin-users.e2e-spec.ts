@@ -14,10 +14,13 @@ import {
 import { PrismaService } from '../src/prisma/prisma.service';
 import {
   buildAuthorizationSnapshot,
+  createBearerToken,
   createTestJwtService,
+  useE2ePermissionsPassthrough,
 } from './helpers/rbac-test-helpers';
 
 describe('Admin Users Detail E2E', () => {
+  useE2ePermissionsPassthrough();
   let app: INestApplication;
   let prisma: PrismaService;
   let jwtService: JwtService;
@@ -27,21 +30,12 @@ describe('Admin Users Detail E2E', () => {
     data: Awaited<ReturnType<AdminUsersService['getUserById']>>;
   };
 
-  type UsersFindUniqueResult = Awaited<
-    ReturnType<PrismaService['users']['findUnique']>
-  >;
-  type UsersFindFirstResult = Awaited<
-    ReturnType<PrismaService['users']['findFirst']>
-  >;
-  type EcclesiasticalYearFindFirstResult = Awaited<
-    ReturnType<PrismaService['ecclesiastical_years']['findFirst']>
-  >;
   type EnrollmentsFindManyResult = Awaited<
     ReturnType<PrismaService['enrollments']['findMany']>
   >;
 
   const makeToken = (sub: string, email: string) =>
-    jwtService.sign({ sub, email });
+    createBearerToken(jwtService, sub, email);
   const mockThrottlerGuard = {
     canActivate: jest.fn().mockReturnValue(true),
   };
@@ -183,15 +177,6 @@ describe('Admin Users Detail E2E', () => {
         relationship_type_id: 4,
       },
     ],
-    legal_representative: {
-      id: 41,
-      representative_user_id: null,
-      relationship_type_id: 8,
-      name: 'Carlos',
-      paternal_last_name: 'Tutor',
-      maternal_last_name: 'Perez',
-      phone: '555-2222',
-    },
     users_allergies: [
       {
         allergy_id: 1,
@@ -252,12 +237,8 @@ describe('Admin Users Detail E2E', () => {
   });
 
   function mockScopedDetailLookup() {
-    jest
-      .spyOn(prisma.users, 'findUnique')
-      .mockResolvedValue(actorRecord as unknown as UsersFindUniqueResult);
-    jest
-      .spyOn(prisma.users, 'findFirst')
-      .mockResolvedValue(userDetailRecord as unknown as UsersFindFirstResult);
+    jest.spyOn(prisma.users, 'findUnique').mockResolvedValue(actorRecord);
+    jest.spyOn(prisma.users, 'findFirst').mockResolvedValue(userDetailRecord);
     jest
       .spyOn(prisma.ecclesiastical_years, 'findFirst')
       .mockResolvedValue(null);
@@ -287,7 +268,7 @@ describe('Admin Users Detail E2E', () => {
       medicines: [{ medicine_id: 3, name: 'Salbutamol' }],
     });
     expect(body.data.emergency_contacts).toBeNull();
-    expect(body.data.legal_representative).toBeNull();
+    expect(body.data).not.toHaveProperty('legal_representative');
     expect(body.data.post_registration).toBeNull();
   });
 
@@ -312,15 +293,7 @@ describe('Admin Users Detail E2E', () => {
       medicines: [{ medicine_id: 3, name: 'Salbutamol' }],
     });
     expect(body.data.emergency_contacts).toHaveLength(1);
-    expect(body.data.legal_representative).toEqual({
-      id: 41,
-      representative_user_id: null,
-      relationship_type_id: 8,
-      name: 'Carlos',
-      paternal_last_name: 'Tutor',
-      maternal_last_name: 'Perez',
-      phone: '555-2222',
-    });
+    expect(body.data).not.toHaveProperty('legal_representative');
     expect(body.data.post_registration).toEqual({
       complete: false,
       profile_picture_complete: true,
@@ -346,7 +319,7 @@ describe('Admin Users Detail E2E', () => {
 
     expect(body.data.health).toBeNull();
     expect(body.data.emergency_contacts).toBeNull();
-    expect(body.data.legal_representative).toBeNull();
+    expect(body.data).not.toHaveProperty('legal_representative');
     expect(body.data.post_registration).toBeNull();
   });
 
@@ -356,12 +329,10 @@ describe('Admin Users Detail E2E', () => {
     mockScopedDetailLookup();
     jest.spyOn(prisma.ecclesiastical_years, 'findFirst').mockResolvedValue({
       year_id: 2026,
-    } as EcclesiasticalYearFindFirstResult);
+    });
     jest
       .spyOn(prisma.enrollments, 'findMany')
-      .mockResolvedValue([
-        buildEnrollmentCandidate(9001),
-      ] as unknown as EnrollmentsFindManyResult);
+      .mockResolvedValue([buildEnrollmentCandidate(9001)] as unknown);
     jest
       .spyOn(AuthorizationContextService.prototype, 'resolveUserAuthorization')
       .mockResolvedValue(buildResolvedAuthorization(['users:read_detail']));
@@ -369,7 +340,7 @@ describe('Admin Users Detail E2E', () => {
     jest.spyOn(prisma.users, 'findFirst').mockResolvedValue({
       ...userDetailRecord,
       enrollments: [buildTrajectoryEnrollment()],
-    } as unknown as UsersFindFirstResult);
+    });
 
     const response = await request(getHttpServer())
       .get('/api/v1/admin/users/user-1')
@@ -421,7 +392,7 @@ describe('Admin Users Detail E2E', () => {
     jest.spyOn(prisma.users, 'findFirst').mockResolvedValue({
       ...userDetailRecord,
       enrollments: [buildTrajectoryEnrollment()],
-    } as unknown as UsersFindFirstResult);
+    });
     const findYearSpy = jest.spyOn(prisma.ecclesiastical_years, 'findFirst');
     const findEnrollmentsSpy = jest.spyOn(prisma.enrollments, 'findMany');
 
@@ -461,16 +432,16 @@ describe('Admin Users Detail E2E', () => {
     jest.spyOn(prisma.users, 'findFirst').mockResolvedValue({
       ...userDetailRecord,
       enrollments: [buildTrajectoryEnrollment()],
-    } as unknown as UsersFindFirstResult);
+    });
     jest.spyOn(prisma.ecclesiastical_years, 'findFirst').mockResolvedValue({
       year_id: 2026,
-    } as EcclesiasticalYearFindFirstResult);
+    });
     jest
       .spyOn(prisma.enrollments, 'findMany')
       .mockResolvedValue([
         buildEnrollmentCandidate(9001),
         buildEnrollmentCandidate(9002),
-      ] as unknown as EnrollmentsFindManyResult);
+      ] as unknown);
 
     const response = await request(getHttpServer())
       .get('/api/v1/admin/users/user-1')

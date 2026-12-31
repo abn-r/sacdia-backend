@@ -7,13 +7,15 @@ import {
   Delete,
   Param,
   Body,
+  Req,
   UseGuards,
   UseInterceptors,
   UploadedFile,
   ParseIntPipe,
-  ParseUUIDPipe,
 } from '@nestjs/common';
+import { ParseUuidParamPipe } from '../common/pipes/parse-uuid-param.pipe';
 import { FileInterceptor } from '@nestjs/platform-express';
+import { DEFAULT_UPLOAD_OPTIONS } from '../common/constants/upload-limits.constants';
 import {
   FileValidationPipe,
   ALLOWED_MIME_TYPES,
@@ -29,6 +31,7 @@ import {
 import { UsersService } from './users.service';
 import { UpdateUserDto } from './dto/update-user.dto';
 import {
+  SeverityLevel,
   UpdateUserAllergiesDto,
   UpdateUserDiseasesDto,
   UpdateUserMedicinesDto,
@@ -39,6 +42,10 @@ import {
   SensitiveUserSubresource,
 } from '../common/decorators';
 import { JwtAuthGuard, PermissionsGuard } from '../common/guards';
+import { ActingScope } from '../auth/acting-for/acting-scope.decorator';
+import type { AuthPrincipal } from '../auth/acting-for/auth-principal';
+import { canReadUserDetail } from '../common/authorization/permission-requirements';
+import type { ResolvedAuthorizationProfile } from '../common/services/authorization-context.service';
 
 @ApiTags('users')
 @Controller('users')
@@ -48,107 +55,219 @@ export class UsersController {
   constructor(private readonly usersService: UsersService) {}
 
   @Get(':userId')
+  @ActingScope('self:read')
   @RequirePermissions('users:read_detail')
   @AuthorizationResource({ type: 'user', ownerParam: 'userId' })
-  @ApiOperation({ summary: 'Obtener información de un usuario' })
+  @ApiOperation({
+    summary: 'Obtener información de un usuario',
+    description:
+      'Quien lee a un miembro de su sección sin users:read_detail (instructor) recibe la ficha básica: sin email, birthday, baptism, baptism_date ni blood.',
+  })
   @ApiResponse({ status: 200, description: 'Usuario encontrado' })
   @ApiResponse({ status: 404, description: 'Usuario no encontrado' })
-  async findOne(@Param('userId', ParseUUIDPipe) userId: string) {
-    return this.usersService.findOne(userId);
+  async findOne(
+    @Param('userId', ParseUuidParamPipe) userId: string,
+    @Req()
+    req?: {
+      user?: AuthPrincipal;
+      // Set by PermissionsGuard for non-owners only.
+      authorizationProfile?: ResolvedAuthorizationProfile;
+    },
+  ) {
+    const profile = req?.authorizationProfile;
+    return this.usersService.findOne(userId, {
+      withoutHealth: req?.user?.kind === 'linked_device',
+      basicOnly: profile !== undefined && !canReadUserDetail(profile),
+    });
   }
 
   @Get(':userId/allergies')
+  @ActingScope('health:read')
   @SensitiveUserSubresource('health', 'read')
   @ApiOperation({ summary: 'Obtener alergias activas del usuario' })
-  @ApiResponse({ status: 200, description: 'Alergias obtenidas' })
+  @ApiResponse({
+    status: 200,
+    description: 'Alergias obtenidas',
+    schema: {
+      example: {
+        status: 'success',
+        data: [
+          { allergy_id: 1, name: 'Polen', severity: SeverityLevel.leve },
+          { allergy_id: 3, name: 'Penicilina', severity: SeverityLevel.alta },
+        ],
+      },
+    },
+  })
   @ApiResponse({ status: 404, description: 'Usuario no encontrado' })
-  async getAllergies(@Param('userId', ParseUUIDPipe) userId: string) {
+  async getAllergies(@Param('userId', ParseUuidParamPipe) userId: string) {
     return this.usersService.getAllergies(userId);
   }
 
   @Get(':userId/diseases')
+  @ActingScope('health:read')
   @SensitiveUserSubresource('health', 'read')
   @ApiOperation({ summary: 'Obtener enfermedades activas del usuario' })
-  @ApiResponse({ status: 200, description: 'Enfermedades obtenidas' })
+  @ApiResponse({
+    status: 200,
+    description: 'Enfermedades obtenidas',
+    schema: {
+      example: {
+        status: 'success',
+        data: [
+          { disease_id: 2, name: 'Asma', since_year: 2015 },
+          { disease_id: 5, name: 'Diabetes', since_year: null },
+        ],
+      },
+    },
+  })
   @ApiResponse({ status: 404, description: 'Usuario no encontrado' })
-  async getDiseases(@Param('userId', ParseUUIDPipe) userId: string) {
+  async getDiseases(@Param('userId', ParseUuidParamPipe) userId: string) {
     return this.usersService.getDiseases(userId);
   }
 
   @Get(':userId/medicines')
+  @ActingScope('health:read')
   @SensitiveUserSubresource('health', 'read')
   @ApiOperation({ summary: 'Obtener medicamentos activos del usuario' })
-  @ApiResponse({ status: 200, description: 'Medicamentos obtenidos' })
+  @ApiResponse({
+    status: 200,
+    description: 'Medicamentos obtenidos',
+    schema: {
+      example: {
+        status: 'success',
+        data: [
+          { medicine_id: 3, name: 'Ibuprofeno', dose: '5 mg cada 8 hs' },
+          { medicine_id: 7, name: 'Paracetamol', dose: null },
+        ],
+      },
+    },
+  })
   @ApiResponse({ status: 404, description: 'Usuario no encontrado' })
-  async getMedicines(@Param('userId', ParseUUIDPipe) userId: string) {
+  async getMedicines(@Param('userId', ParseUuidParamPipe) userId: string) {
     return this.usersService.getMedicines(userId);
   }
 
   @Patch(':userId')
+  @ActingScope('profile:write')
   @RequirePermissions('users:update_profile')
   @AuthorizationResource({ type: 'user', ownerParam: 'userId' })
   @ApiOperation({ summary: 'Actualizar información personal del usuario' })
   @ApiResponse({ status: 200, description: 'Usuario actualizado' })
   @ApiResponse({ status: 404, description: 'Usuario no encontrado' })
+  @ApiResponse({
+    status: 422,
+    description:
+      'USER_SELF_ACCOUNT_BELOW_MINIMUM_AGE: self-edit birthday below the country minimum age',
+  })
   async update(
-    @Param('userId', ParseUUIDPipe) userId: string,
+    @Param('userId', ParseUuidParamPipe) userId: string,
     @Body() updateUserDto: UpdateUserDto,
+    @Req() req: { user?: AuthPrincipal },
   ) {
-    return this.usersService.update(userId, updateUserDto);
+    return this.usersService.update(userId, updateUserDto, req.user);
   }
 
   @Put(':userId/allergies')
+  @ActingScope('profile:write')
   @SensitiveUserSubresource('health', 'update')
   @ApiOperation({
     summary: 'Guardar alergias del usuario',
     description:
-      'Reemplaza el conjunto de alergias activas del usuario en users_allergies',
+      'Reemplaza el conjunto de alergias activas del usuario en users_allergies. ' +
+      'El payload legacy { allergy_ids: [] } es rechazado con HTTP 400.',
   })
-  @ApiResponse({ status: 200, description: 'Alergias actualizadas' })
+  @ApiBody({ type: UpdateUserAllergiesDto })
+  @ApiResponse({
+    status: 200,
+    description: 'Alergias actualizadas',
+    schema: {
+      example: {
+        status: 'success',
+        data: [{ allergy_id: 1, name: 'Polen', severity: SeverityLevel.alta }],
+        message: 'Alergias actualizadas exitosamente',
+      },
+    },
+  })
+  @ApiResponse({
+    status: 400,
+    description: 'Payload inválido o alergia no existe',
+  })
   @ApiResponse({ status: 404, description: 'Usuario no encontrado' })
-  @ApiResponse({ status: 400, description: 'Alergia inválida' })
   async updateAllergies(
-    @Param('userId', ParseUUIDPipe) userId: string,
+    @Param('userId', ParseUuidParamPipe) userId: string,
     @Body() dto: UpdateUserAllergiesDto,
   ) {
     return this.usersService.updateAllergies(userId, dto);
   }
 
   @Put(':userId/diseases')
+  @ActingScope('profile:write')
   @SensitiveUserSubresource('health', 'update')
   @ApiOperation({
     summary: 'Guardar enfermedades del usuario',
     description:
-      'Reemplaza el conjunto de enfermedades activas del usuario en users_diseases',
+      'Reemplaza el conjunto de enfermedades activas del usuario en users_diseases. ' +
+      'El payload legacy { disease_ids: [] } es rechazado con HTTP 400.',
   })
-  @ApiResponse({ status: 200, description: 'Enfermedades actualizadas' })
+  @ApiBody({ type: UpdateUserDiseasesDto })
+  @ApiResponse({
+    status: 200,
+    description: 'Enfermedades actualizadas',
+    schema: {
+      example: {
+        status: 'success',
+        data: [{ disease_id: 5, name: 'Asma', since_year: 2018 }],
+        message: 'Enfermedades actualizadas exitosamente',
+      },
+    },
+  })
+  @ApiResponse({
+    status: 400,
+    description: 'Payload inválido o enfermedad no existe',
+  })
   @ApiResponse({ status: 404, description: 'Usuario no encontrado' })
-  @ApiResponse({ status: 400, description: 'Enfermedad inválida' })
   async updateDiseases(
-    @Param('userId', ParseUUIDPipe) userId: string,
+    @Param('userId', ParseUuidParamPipe) userId: string,
     @Body() dto: UpdateUserDiseasesDto,
   ) {
     return this.usersService.updateDiseases(userId, dto);
   }
 
   @Put(':userId/medicines')
+  @ActingScope('profile:write')
   @SensitiveUserSubresource('health', 'update')
   @ApiOperation({
     summary: 'Guardar medicamentos del usuario',
     description:
-      'Reemplaza el conjunto de medicamentos activos del usuario en users_medicines',
+      'Reemplaza el conjunto de medicamentos activos del usuario en users_medicines. ' +
+      'El payload legacy { medicine_ids: [] } es rechazado con HTTP 400.',
   })
-  @ApiResponse({ status: 200, description: 'Medicamentos actualizados' })
+  @ApiBody({ type: UpdateUserMedicinesDto })
+  @ApiResponse({
+    status: 200,
+    description: 'Medicamentos actualizados',
+    schema: {
+      example: {
+        status: 'success',
+        data: [{ medicine_id: 7, name: 'Ibuprofeno', dose: '5 mg cada 8 hs' }],
+        message: 'Medicamentos actualizados exitosamente',
+      },
+    },
+  })
+  @ApiResponse({
+    status: 400,
+    description: 'Payload inválido o medicamento no existe',
+  })
   @ApiResponse({ status: 404, description: 'Usuario no encontrado' })
-  @ApiResponse({ status: 400, description: 'Medicamento inválido' })
   async updateMedicines(
-    @Param('userId', ParseUUIDPipe) userId: string,
+    @Param('userId', ParseUuidParamPipe) userId: string,
     @Body() dto: UpdateUserMedicinesDto,
   ) {
     return this.usersService.updateMedicines(userId, dto);
   }
 
   @Delete(':userId/allergies/:allergyId')
+  @ActingScope('profile:write')
   @SensitiveUserSubresource('health', 'update')
   @ApiOperation({
     summary: 'Eliminar alergia del usuario (borrado lógico)',
@@ -161,13 +280,14 @@ export class UsersController {
     description: 'Alergia no encontrada en el usuario',
   })
   async removeAllergy(
-    @Param('userId', ParseUUIDPipe) userId: string,
+    @Param('userId', ParseUuidParamPipe) userId: string,
     @Param('allergyId', ParseIntPipe) allergyId: number,
   ) {
     return this.usersService.removeAllergy(userId, allergyId);
   }
 
   @Delete(':userId/diseases/:diseaseId')
+  @ActingScope('profile:write')
   @SensitiveUserSubresource('health', 'update')
   @ApiOperation({
     summary: 'Eliminar enfermedad del usuario (borrado lógico)',
@@ -180,13 +300,14 @@ export class UsersController {
     description: 'Enfermedad no encontrada en el usuario',
   })
   async removeDisease(
-    @Param('userId', ParseUUIDPipe) userId: string,
+    @Param('userId', ParseUuidParamPipe) userId: string,
     @Param('diseaseId', ParseIntPipe) diseaseId: number,
   ) {
     return this.usersService.removeDisease(userId, diseaseId);
   }
 
   @Delete(':userId/medicines/:medicineId')
+  @ActingScope('profile:write')
   @SensitiveUserSubresource('health', 'update')
   @ApiOperation({
     summary: 'Eliminar medicamento del usuario (borrado lógico)',
@@ -199,16 +320,17 @@ export class UsersController {
     description: 'Medicamento no encontrado en el usuario',
   })
   async removeMedicine(
-    @Param('userId', ParseUUIDPipe) userId: string,
+    @Param('userId', ParseUuidParamPipe) userId: string,
     @Param('medicineId', ParseIntPipe) medicineId: number,
   ) {
     return this.usersService.removeMedicine(userId, medicineId);
   }
 
   @Post(':userId/profile-picture')
+  @ActingScope('profile:write')
   @RequirePermissions('users:update_profile')
   @AuthorizationResource({ type: 'user', ownerParam: 'userId' })
-  @UseInterceptors(FileInterceptor('file'))
+  @UseInterceptors(FileInterceptor('file', DEFAULT_UPLOAD_OPTIONS))
   @ApiConsumes('multipart/form-data')
   @ApiOperation({ summary: 'Subir foto de perfil' })
   @ApiBody({
@@ -225,7 +347,7 @@ export class UsersController {
   @ApiResponse({ status: 201, description: 'Foto subida exitosamente' })
   @ApiResponse({ status: 400, description: 'Formato o tamaño inválido' })
   async uploadProfilePicture(
-    @Param('userId', ParseUUIDPipe) userId: string,
+    @Param('userId', ParseUuidParamPipe) userId: string,
     @UploadedFile(
       new FileValidationPipe({
         allowedMimeTypes: ALLOWED_MIME_TYPES.IMAGES,
@@ -237,54 +359,29 @@ export class UsersController {
   }
 
   @Delete(':userId/profile-picture')
+  @ActingScope('profile:write')
   @RequirePermissions('users:update_profile')
   @AuthorizationResource({ type: 'user', ownerParam: 'userId' })
   @ApiOperation({ summary: 'Eliminar foto de perfil' })
   @ApiResponse({ status: 200, description: 'Foto eliminada' })
   @ApiResponse({ status: 404, description: 'Usuario sin foto de perfil' })
-  async deleteProfilePicture(@Param('userId', ParseUUIDPipe) userId: string) {
+  async deleteProfilePicture(
+    @Param('userId', ParseUuidParamPipe) userId: string,
+  ) {
     return this.usersService.deleteProfilePicture(userId);
   }
 
   @Get(':userId/age')
+  @ActingScope('self:read')
   @RequirePermissions('users:read_detail')
   @AuthorizationResource({ type: 'user', ownerParam: 'userId' })
   @ApiOperation({ summary: 'Calcular edad del usuario' })
   @ApiResponse({ status: 200, description: 'Edad calculada' })
-  async getAge(@Param('userId', ParseUUIDPipe) userId: string) {
+  async getAge(@Param('userId', ParseUuidParamPipe) userId: string) {
     const age = await this.usersService.calculateAge(userId);
     return {
       status: 'success',
       data: { age },
-    };
-  }
-
-  @Get(':userId/requires-legal-representative')
-  @RequirePermissions('users:read_detail')
-  @AuthorizationResource({ type: 'user', ownerParam: 'userId' })
-  @ApiOperation({
-    summary: 'Verificar si el usuario requiere representante legal',
-  })
-  @ApiResponse({
-    status: 200,
-    description: 'Si requiere (edad < 18) o no',
-  })
-  async requiresLegalRepresentative(
-    @Param('userId', ParseUUIDPipe) userId: string,
-  ) {
-    const age = await this.usersService.calculateAge(userId);
-    const required =
-      await this.usersService.requiresLegalRepresentative(userId);
-
-    return {
-      status: 'success',
-      data: {
-        required,
-        userAge: age,
-        reason: required
-          ? 'Usuario es menor de 18 años'
-          : 'Usuario es mayor de edad',
-      },
     };
   }
 }

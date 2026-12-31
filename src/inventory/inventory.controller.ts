@@ -10,6 +10,8 @@ import {
   ParseIntPipe,
   UseGuards,
   Req,
+  UploadedFile,
+  UseInterceptors,
 } from '@nestjs/common';
 import {
   ApiTags,
@@ -18,8 +20,15 @@ import {
   ApiBearerAuth,
   ApiQuery,
   ApiParam,
+  ApiConsumes,
+  ApiBody,
 } from '@nestjs/swagger';
+import { FileInterceptor } from '@nestjs/platform-express';
+import 'multer';
 import { InventoryService } from './inventory.service';
+import { InventorySummaryService } from './inventory-summary.service';
+import { InventorySummaryQueryDto } from './dto/inventory-summary.query.dto';
+import type { ResolvedAuthorizationProfile } from '../common/services/authorization-context.service';
 import { CreateItemDto } from './dto/create-item.dto';
 import { UpdateItemDto } from './dto/update-item.dto';
 import {
@@ -27,13 +36,92 @@ import {
   RequirePermissions,
 } from '../common/decorators';
 import { JwtAuthGuard, PermissionsGuard } from '../common/guards';
+import {
+  ALLOWED_MIME_TYPES,
+  FileValidationPipe,
+} from '../common/pipes/file-validation.pipe';
+import { Audit } from '../common/decorators/audit.decorator';
 
 @ApiTags('inventory')
 @ApiBearerAuth()
 @UseGuards(JwtAuthGuard, PermissionsGuard)
 @Controller('inventory')
 export class InventoryController {
-  constructor(private readonly inventoryService: InventoryService) {}
+  constructor(
+    private readonly inventoryService: InventoryService,
+    private readonly summaryService: InventorySummaryService,
+  ) {}
+
+  // ========================================
+  // TERRITORY READ MODELS (panel «Inventario de clubes»)
+  // ========================================
+
+  @Get('summary')
+  @RequirePermissions('inventory:read')
+  @AuthorizationResource({
+    type: 'global',
+    bind: [
+      {
+        kind: 'local_field',
+        source: 'query',
+        field: 'local_field_id',
+        optional: true,
+      },
+    ],
+  })
+  @ApiOperation({
+    summary: 'Resumen del inventario de los clubes del territorio del actor',
+    description:
+      'Una fila por club activo con secciones activas: artículos, piezas, regulares, malos, valor estimado (suma de valor por pieza x cantidad) y último cambio (historial). `attention` = al menos un artículo malo o tres regulares.',
+  })
+  @ApiQuery({
+    name: 'local_field_id',
+    required: false,
+    description: 'Acota a un Campo Local dentro del territorio del actor',
+  })
+  @ApiResponse({ status: 200, description: 'Resumen por club' })
+  @ApiResponse({
+    status: 403,
+    description:
+      'INVENTORY_TERRITORY_REQUIRED (rol de club, sin territorio), ADMIN_USER_SCOPE_MISSING o Campo Local fuera del territorio',
+  })
+  async getSummary(
+    @Query() query: InventorySummaryQueryDto,
+    @Req() req: { authorizationProfile: ResolvedAuthorizationProfile },
+  ) {
+    const data = await this.summaryService.getSummary(
+      req.authorizationProfile,
+      query.local_field_id,
+    );
+    return { status: 'success', data };
+  }
+
+  @Get('clubs/:clubId/overview')
+  @RequirePermissions('inventory:read')
+  @AuthorizationResource({ type: 'club', clubIdParam: 'clubId' })
+  @ApiOperation({
+    summary: 'Inventario completo de un club agrupado por sección',
+    description:
+      'Vista territorial (Campo Local, unión, división y administración). Cada artículo tiene la forma de la lista por sección más `last_change_at`. `viewer` indica lo que el actor puede hacer por territorio.',
+  })
+  @ApiParam({ name: 'clubId', description: 'ID del club', example: 3 })
+  @ApiResponse({ status: 200, description: 'Inventario del club' })
+  @ApiResponse({
+    status: 403,
+    description:
+      'INVENTORY_TERRITORY_REQUIRED (rol de club) o club fuera del territorio',
+  })
+  @ApiResponse({ status: 404, description: 'Club no encontrado' })
+  async getClubOverview(
+    @Param('clubId', ParseIntPipe) clubId: number,
+    @Req() req: { authorizationProfile: ResolvedAuthorizationProfile },
+  ) {
+    const data = await this.summaryService.getClubOverview(
+      req.authorizationProfile,
+      clubId,
+    );
+    return { status: 'success', data };
+  }
 
   // ========================================
   // INVENTORY ITEMS
@@ -48,14 +136,15 @@ export class InventoryController {
     instanceTypeField: 'instanceType',
   })
   @ApiOperation({
-    summary: 'Listar items del inventario de un club',
+    summary: 'Listar items del inventario de una instancia de club',
     description:
       'Obtiene todos los items de inventario de una instancia específica de club (Aventureros, Conquistadores, o Guías Mayores)',
   })
   @ApiParam({
     name: 'clubId',
-    description: 'ID de la instancia del club',
-    example: 5,
+    description:
+      'ID de la instancia/sección del club (`club_sections.club_section_id`). El nombre del parámetro se conserva por compatibilidad.',
+    example: 10,
   })
   @ApiQuery({
     name: 'instanceType',
@@ -77,25 +166,15 @@ export class InventoryController {
   @ApiResponse({ status: 400, description: 'Tipo de instancia inválido' })
   @ApiResponse({ status: 401, description: 'No autenticado' })
   async findAllByClub(
-    @Param('clubId', ParseIntPipe) clubId: number,
+    @Param('clubId', ParseIntPipe) clubSectionId: number,
     @Query('instanceType') instanceType: 'adv' | 'pathf' | 'mg',
     @Query('category', new ParseIntPipe({ optional: true }))
     categoryId?: number,
-    @Req() req?: any,
   ) {
-    // PermissionsGuard sets req.authorization after resolving the user profile.
-    // For regular club members, effective.scope.club holds their active section.
-    // For admins / club-managers (canManageClub bypass), scope.club may be null —
-    // in that case we pass null so the service falls back to the broad club filter.
-    const userSectionId: number | null =
-      (req?.authorization?.effective?.scope?.club?.section?.club_section_id as
-        | number
-        | undefined) ?? null;
-
+    void instanceType;
     const result = await this.inventoryService.findAllByClub(
-      clubId,
+      clubSectionId,
       categoryId,
-      userSectionId,
     );
     return {
       status: 'success',
@@ -156,12 +235,14 @@ export class InventoryController {
   }
 
   @Post('clubs/:clubId/inventory')
+  @Audit({ clubParamIsSection: true })
   @RequirePermissions('inventory:create')
   @AuthorizationResource({
     type: 'inventory_instance',
     idParam: 'clubId',
     instanceTypeSource: 'body',
     instanceTypeField: 'instanceType',
+    territoryAlsoRequires: ['inventory:create'],
   })
   @ApiOperation({
     summary: 'Agregar nuevo item al inventario',
@@ -170,8 +251,9 @@ export class InventoryController {
   })
   @ApiParam({
     name: 'clubId',
-    description: 'ID de la instancia del club',
-    example: 5,
+    description:
+      'ID de la instancia/sección del club (`club_sections.club_section_id`). El nombre del parámetro se conserva por compatibilidad.',
+    example: 10,
   })
   @ApiResponse({ status: 201, description: 'Item creado exitosamente' })
   @ApiResponse({ status: 400, description: 'Datos inválidos' })
@@ -181,11 +263,15 @@ export class InventoryController {
     description: 'No tiene permisos para agregar items',
   })
   async create(
-    @Param('clubId', ParseIntPipe) clubId: number,
+    @Param('clubId', ParseIntPipe) clubSectionId: number,
     @Body() dto: CreateItemDto,
     @Req() req: any,
   ) {
-    const data = await this.inventoryService.create(clubId, dto, req.user.sub);
+    const data = await this.inventoryService.create(
+      clubSectionId,
+      dto,
+      req.user.sub,
+    );
     return {
       status: 'success',
       data,
@@ -194,7 +280,11 @@ export class InventoryController {
 
   @Patch('inventory/:id')
   @RequirePermissions('inventory:update')
-  @AuthorizationResource({ type: 'inventory_item', idParam: 'id' })
+  @AuthorizationResource({
+    type: 'inventory_item',
+    idParam: 'id',
+    territoryAlsoRequires: ['inventory:update'],
+  })
   @ApiOperation({
     summary: 'Actualizar un item del inventario',
     description:
@@ -223,9 +313,74 @@ export class InventoryController {
     };
   }
 
+  @Post('inventory/:id/evidences')
+  @RequirePermissions('inventory:update')
+  @AuthorizationResource({
+    type: 'inventory_item',
+    idParam: 'id',
+    territoryAlsoRequires: ['inventory:update'],
+  })
+  @UseInterceptors(
+    FileInterceptor('file', { limits: { fileSize: 5 * 1024 * 1024 } }),
+  )
+  @ApiConsumes('multipart/form-data')
+  @ApiOperation({
+    summary: 'Subir foto de evidencia de un item de inventario',
+    description:
+      'Agrega una foto de evidencia al item. Máximo 3 fotos activas por item.',
+  })
+  @ApiParam({
+    name: 'id',
+    description: 'ID del item de inventario',
+    example: 1,
+  })
+  @ApiBody({
+    schema: {
+      type: 'object',
+      required: ['file'],
+      properties: {
+        file: {
+          type: 'string',
+          format: 'binary',
+          description: 'Foto del artículo (JPEG, PNG o WebP, máximo 5MB)',
+        },
+      },
+    },
+  })
+  @ApiResponse({ status: 201, description: 'Evidencia subida exitosamente' })
+  @ApiResponse({
+    status: 400,
+    description: 'Archivo inválido o límite excedido',
+  })
+  @ApiResponse({ status: 404, description: 'Item no encontrado' })
+  async uploadEvidence(
+    @Param('id', ParseIntPipe) id: number,
+    @UploadedFile(
+      new FileValidationPipe({
+        allowedMimeTypes: ALLOWED_MIME_TYPES.IMAGES,
+      }),
+    )
+    file: Express.Multer.File,
+    @Req() req: any,
+  ) {
+    const data = await this.inventoryService.uploadEvidence(
+      id,
+      req.user.sub,
+      file,
+    );
+    return {
+      status: 'success',
+      data,
+    };
+  }
+
   @Delete('inventory/:id')
   @RequirePermissions('inventory:delete')
-  @AuthorizationResource({ type: 'inventory_item', idParam: 'id' })
+  @AuthorizationResource({
+    type: 'inventory_item',
+    idParam: 'id',
+    territoryAlsoRequires: ['inventory:delete'],
+  })
   @ApiOperation({
     summary: 'Eliminar un item del inventario',
     description:

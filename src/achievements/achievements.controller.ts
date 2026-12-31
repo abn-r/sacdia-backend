@@ -18,7 +18,9 @@ import {
   ApiTags,
 } from '@nestjs/swagger';
 import { JwtAuthGuard } from '../common/guards';
+import { SkipPermissions } from '../common/decorators/skip-permissions.decorator';
 import { AchievementsService } from './achievements.service';
+import { ActingScope } from '../auth/acting-for/acting-scope.decorator';
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -42,7 +44,7 @@ function maskSecretAchievement<
     name: '???',
     description: '???',
     badge_image_key: null,
-  } as T;
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -52,6 +54,7 @@ function maskSecretAchievement<
 @ApiTags('Achievements')
 @ApiBearerAuth()
 @UseGuards(JwtAuthGuard)
+@SkipPermissions()
 @Controller('achievements')
 export class AchievementsController {
   constructor(private readonly achievementsService: AchievementsService) {}
@@ -65,6 +68,7 @@ export class AchievementsController {
    * Returns the authenticated user's achievements grouped by category,
    * including a progress summary.
    */
+  @ActingScope('achievements:read')
   @Get('me')
   @ApiOperation({
     summary: "Get current user's achievements with progress",
@@ -84,10 +88,12 @@ export class AchievementsController {
    * GET /api/v1/achievements/categories
    * Returns all active achievement categories.
    */
+  @ActingScope('achievements:read')
   @Get('categories')
   @ApiOperation({
     summary: 'List active achievement categories',
-    description: 'Returns all active achievement categories ordered by display_order.',
+    description:
+      'Returns all active achievement categories ordered by display_order.',
   })
   @ApiResponse({ status: 200, description: 'List of active categories' })
   @ApiResponse({ status: 401, description: 'Missing or invalid JWT' })
@@ -104,6 +110,7 @@ export class AchievementsController {
    * Returns all active achievements grouped by category.
    * Secret achievements not yet completed by the user are masked (name = "???").
    */
+  @ActingScope('achievements:read')
   @Get()
   @ApiOperation({
     summary: 'List all active achievements grouped by category',
@@ -192,6 +199,7 @@ export class AchievementsController {
    * Returns achievement detail + user's progress.
    * Secret achievements not yet completed are masked.
    */
+  @ActingScope('member:read')
   @Get(':achievementId')
   @ApiOperation({
     summary: 'Get achievement detail with user progress',

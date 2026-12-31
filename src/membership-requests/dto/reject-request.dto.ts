@@ -1,14 +1,13 @@
-import { IsOptional, IsString, MaxLength } from 'class-validator';
-import { ApiPropertyOptional } from '@nestjs/swagger';
+import { ApiProperty } from '@nestjs/swagger';
+import { ReviewReason } from '../../common/validation/review-reason.decorator';
 
 export class RejectRequestDto {
-  @ApiPropertyOptional({
+  @ApiProperty({
     description: 'Motivo del rechazo',
     example: 'No se pudo verificar la identidad del solicitante',
+    minLength: 5,
     maxLength: 500,
   })
-  @IsOptional()
-  @IsString()
-  @MaxLength(500)
-  reason?: string;
+  @ReviewReason()
+  declare reason: string;
 }

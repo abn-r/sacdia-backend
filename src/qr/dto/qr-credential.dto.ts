@@ -28,13 +28,46 @@ export class QrMemberViewDto {
   @ApiPropertyOptional({ nullable: true })
   section_name!: string | null;
 
-  @ApiPropertyOptional({ nullable: true, description: 'Most recent active class enrollment name' })
+  @ApiPropertyOptional({
+    nullable: true,
+    description: 'Local field that owns the credential club',
+  })
+  local_field_name!: string | null;
+
+  @ApiPropertyOptional({
+    nullable: true,
+    description: 'Union that owns the local field',
+  })
+  union_name!: string | null;
+
+  @ApiPropertyOptional({
+    nullable: true,
+    description:
+      'Calendar year of the current ecclesiastical year. This is the credential vigencia. Present on GET /qr/me/card.',
+  })
+  ecclesiastical_year!: string | null;
+
+  @ApiPropertyOptional({
+    nullable: true,
+    description: 'Most recent active class enrollment name',
+  })
   current_class?: string | null;
 
-  @ApiPropertyOptional({ nullable: true, description: 'Blood type string (e.g. "O+", "A-")' })
+  @ApiPropertyOptional({
+    nullable: true,
+    description:
+      'Blood type on the printable card (accepted residual) and on staff ' +
+      'validate/scan. Omitted from GET /qr/me.',
+  })
   blood_type?: string | null;
 
-  @ApiPropertyOptional({ nullable: true, type: QrEmergencyContactDto })
+  @ApiPropertyOptional({
+    nullable: true,
+    type: QrEmergencyContactDto,
+    description:
+      'Primary emergency contact. Only on POST /qr/validate and /qr/scan. ' +
+      'Never on /qr/me, /qr/me/card, or the PDF.',
+  })
   emergency_contact?: QrEmergencyContactDto | null;
 }
 
@@ -50,13 +83,6 @@ export class QrMeResponseDto {
 
   @ApiProperty({ type: QrMemberViewDto })
   member!: QrMemberViewDto;
-
-  @ApiProperty({
-    description: 'Canonical authorization snapshot resolved by backend.',
-    type: 'object',
-    additionalProperties: true,
-  })
-  authorization!: unknown;
 }
 
 export class QrCardVisualDto {

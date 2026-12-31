@@ -2,21 +2,44 @@ import { Injectable, Logger } from '@nestjs/common';
 import { AppInternalServerErrorException } from '../errors/app.exception';
 import { ErrorCode } from '../errors/error-codes';
 import { ConfigService } from '@nestjs/config';
-import {
-  DeleteObjectsCommand,
-  GetObjectCommand,
-  HeadObjectCommand,
-  PutObjectCommand,
-  S3Client,
-} from '@aws-sdk/client-s3';
-import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
+import type { S3Client } from '@aws-sdk/client-s3';
+import { lazyModule } from '../utils/lazy-module';
 import {
   FileStorageService,
+  SignedUploadResult,
+  SignedUploadUrlOptions,
   SignedUrlOptions,
   StorageBucketAlias,
+  StoredObjectInfo,
   UploadFileOptions,
   UploadedFileResult,
 } from './file-storage.service';
+
+// The AWS SDK (client-s3 + presigner + smithy) costs ~16 MiB RSS on load and is
+// only needed on the first storage operation, so it is required lazily.
+const loadS3 = lazyModule(
+  () => require('@aws-sdk/client-s3') as typeof import('@aws-sdk/client-s3'),
+);
+const loadPresigner = lazyModule(
+  () =>
+    require('@aws-sdk/s3-request-presigner') as typeof import('@aws-sdk/s3-request-presigner'),
+);
+
+/**
+ * Public catalog assets, served through the CDN. Member photos stay out on
+ * purpose: they must not outlive their deletion in a shared cache.
+ */
+const CDN_CACHED_ALIASES: ReadonlySet<StorageBucketAlias> = new Set([
+  StorageBucketAlias.HONORS_IMAGES,
+  StorageBucketAlias.HONORS_PDF,
+  StorageBucketAlias.CLASSES_DOCUMENTS,
+  StorageBucketAlias.ACHIEVEMENTS_BADGES,
+]);
+
+/** The key is never reused, so its content cannot change. */
+const IMMUTABLE_CACHE_CONTROL = 'public, max-age=31536000, immutable';
+/** The key can be overwritten (badges), so caches must check back soon. */
+const OVERWRITABLE_CACHE_CONTROL = 'public, max-age=3600';
 
 type R2BucketConfig = {
   bucket: string;
@@ -43,6 +66,7 @@ export class R2FileStorageService implements FileStorageService {
     const normalizedKey = this.normalizeKey(key);
     const objectKey = this.toObjectKey(config.keyPrefix, normalizedKey);
     const overwrite = options.overwrite ?? false;
+    const cacheControl = this.resolveCacheControl(bucketAlias, overwrite);
 
     if (!overwrite) {
       await this.assertKeyDoesNotExist(config.bucket, objectKey);
@@ -50,11 +74,12 @@ export class R2FileStorageService implements FileStorageService {
 
     try {
       await this.getClient().send(
-        new PutObjectCommand({
+        new (loadS3().PutObjectCommand)({
           Bucket: config.bucket,
           Key: objectKey,
           Body: buffer,
           ContentType: options.contentType,
+          ...(cacheControl ? { CacheControl: cacheControl } : {}),
         }),
       );
     } catch (error) {
@@ -78,6 +103,43 @@ export class R2FileStorageService implements FileStorageService {
     };
   }
 
+  /**
+   * Lists every object under `relativePrefix` (relative to the bucket's key
+   * prefix). Returned keys are full object keys, ready for `deleteMany`. Only
+   * for maintenance scripts; not part of FileStorageService.
+   */
+  async listObjects(
+    bucketAlias: StorageBucketAlias,
+    relativePrefix: string,
+  ): Promise<{ key: string; lastModified: Date | null; size: number }[]> {
+    const config = this.getBucketConfig(bucketAlias);
+    const prefix = this.toObjectKey(config.keyPrefix, relativePrefix);
+    const objects: { key: string; lastModified: Date | null; size: number }[] =
+      [];
+    let continuationToken: string | undefined;
+    do {
+      const response = await this.getClient().send(
+        new (loadS3().ListObjectsV2Command)({
+          Bucket: config.bucket,
+          Prefix: prefix,
+          ContinuationToken: continuationToken,
+        }),
+      );
+      for (const item of response.Contents ?? []) {
+        if (!item.Key) continue;
+        objects.push({
+          key: item.Key,
+          lastModified: item.LastModified ?? null,
+          size: item.Size ?? 0,
+        });
+      }
+      continuationToken = response.IsTruncated
+        ? response.NextContinuationToken
+        : undefined;
+    } while (continuationToken);
+    return objects;
+  }
+
   async deleteMany(
     bucketAlias: StorageBucketAlias,
     keys: string[],
@@ -91,7 +153,7 @@ export class R2FileStorageService implements FileStorageService {
 
     try {
       const response = await this.getClient().send(
-        new DeleteObjectsCommand({
+        new (loadS3().DeleteObjectsCommand)({
           Bucket: bucket,
           Delete: {
             Objects: normalizedKeys.map((key) => ({ Key: key })),
@@ -148,6 +210,71 @@ export class R2FileStorageService implements FileStorageService {
     return this.toObjectKey(keyPrefix, relativeKey);
   }
 
+  isOwnedReference(bucketAlias: StorageBucketAlias, value: string): boolean {
+    const input = typeof value === 'string' ? value.trim() : '';
+    if (!input || input.length > 2048) return false;
+
+    const config = this.getBucketConfig(bucketAlias);
+
+    if (this.looksLikeUrl(input)) {
+      const parsed = this.parseUrl(input);
+      if (!parsed || parsed.username || parsed.password) return false;
+      const host = parsed.hostname.toLowerCase();
+
+      let publicHost: string | null;
+      try {
+        publicHost = new URL(config.publicBaseUrl).hostname.toLowerCase();
+      } catch {
+        publicHost = null;
+      }
+      if (publicHost && host === publicHost) {
+        return this.extractKeyFromPublicUrl(bucketAlias, input) !== null;
+      }
+
+      const accountId = this.configService.get<string>('R2_ACCOUNT_ID');
+      if (
+        accountId &&
+        host === `${accountId}.r2.cloudflarestorage.com`.toLowerCase()
+      ) {
+        const path = this.safeDecode(parsed.pathname).replace(/^\/+/, '');
+        const bucketPrefix = `${config.bucket}/`;
+        if (!path.startsWith(bucketPrefix)) return false;
+        const key = path.slice(bucketPrefix.length);
+        return (
+          key.length > 0 &&
+          this.isSafeKey(key) &&
+          this.hasKeyPrefix(config.keyPrefix, key)
+        );
+      }
+      return false;
+    }
+
+    const key = this.normalizeKey(input);
+    if (!this.isSafeKey(key)) return false;
+    const hasPrefix = config.keyPrefix.trim().replace(/^\/+|\/+$/g, '') !== '';
+    // Unprefixed buckets store bare file names: require an extension so free
+    // text is not mistaken for a key.
+    return hasPrefix
+      ? this.hasKeyPrefix(config.keyPrefix, key)
+      : /\.[A-Za-z0-9]{2,5}$/.test(key);
+  }
+
+  private isSafeKey(key: string): boolean {
+    return (
+      key.length > 0 &&
+      !key.split('/').some((segment) => segment === '..' || segment === '.') &&
+      /^[\p{L}\p{N}_\-./ %()+,=@]+$/u.test(key)
+    );
+  }
+
+  private safeDecode(value: string): string {
+    try {
+      return decodeURIComponent(value);
+    } catch {
+      return value;
+    }
+  }
+
   async getSignedDownloadUrl(
     bucketAlias: StorageBucketAlias,
     keyOrPublicUrl: string,
@@ -178,9 +305,9 @@ export class R2FileStorageService implements FileStorageService {
       options?.expiresInSeconds,
     );
     try {
-      return await getSignedUrl(
+      return await loadPresigner().getSignedUrl(
         this.getClient(),
-        new GetObjectCommand({
+        new (loadS3().GetObjectCommand)({
           Bucket: config.bucket,
           Key: objectKey,
         }),
@@ -192,6 +319,185 @@ export class R2FileStorageService implements FileStorageService {
         error instanceof Error ? error.stack : String(error),
       );
       throw new AppInternalServerErrorException(ErrorCode.R2_SIGNED_URL_FAILED);
+    }
+  }
+
+  async getSignedUploadUrl(
+    bucketAlias: StorageBucketAlias,
+    key: string,
+    options: SignedUploadUrlOptions,
+  ): Promise<SignedUploadResult> {
+    const config = this.getBucketConfig(bucketAlias);
+    const normalizedKey = this.normalizeKey(key);
+    const objectKey = this.toObjectKey(config.keyPrefix, normalizedKey);
+    const expiresIn = this.resolveSignedUrlExpiration(options.expiresInSeconds);
+
+    try {
+      const url = await loadPresigner().getSignedUrl(
+        this.getClient(),
+        new (loadS3().PutObjectCommand)({
+          Bucket: config.bucket,
+          Key: objectKey,
+          ContentType: options.contentType,
+          ...(options.contentLength != null && {
+            ContentLength: options.contentLength,
+          }),
+        }),
+        { expiresIn },
+      );
+
+      return { url, key: objectKey, expiresInSeconds: expiresIn };
+    } catch (error) {
+      this.logger.error(
+        `Error generating signed PUT URL for R2 bucket=${config.bucket} key=${objectKey}`,
+        error instanceof Error ? error.stack : String(error),
+      );
+      throw new AppInternalServerErrorException(ErrorCode.R2_SIGNED_URL_FAILED);
+    }
+  }
+
+  async getObjectPrefix(
+    bucketAlias: StorageBucketAlias,
+    key: string,
+    byteCount: number,
+  ): Promise<Buffer | null> {
+    const config = this.getBucketConfig(bucketAlias);
+    const normalizedKey = this.normalizeKey(key);
+    const objectKey = this.hasKeyPrefix(config.keyPrefix, normalizedKey)
+      ? normalizedKey
+      : this.toObjectKey(config.keyPrefix, normalizedKey);
+    const length = Math.max(1, Math.min(Math.floor(byteCount), 256));
+
+    try {
+      const response = await this.getClient().send(
+        new (loadS3().GetObjectCommand)({
+          Bucket: config.bucket,
+          Key: objectKey,
+          Range: `bytes=0-${length - 1}`,
+        }),
+      );
+      if (!response.Body) {
+        return null;
+      }
+      const bytes = await response.Body.transformToByteArray();
+      return Buffer.from(bytes);
+    } catch (error) {
+      if (this.isNotFoundError(error)) return null;
+      this.logger.error(
+        `Error range-reading R2 bucket=${config.bucket} key=${objectKey}`,
+        error instanceof Error ? error.stack : String(error),
+      );
+      throw new AppInternalServerErrorException(ErrorCode.R2_VALIDATION_FAILED);
+    }
+  }
+
+  async getObject(
+    bucketAlias: StorageBucketAlias,
+    key: string,
+    maxBytes: number,
+  ): Promise<Buffer | null> {
+    const config = this.getBucketConfig(bucketAlias);
+    const normalizedKey = this.normalizeKey(key);
+    const objectKey = this.hasKeyPrefix(config.keyPrefix, normalizedKey)
+      ? normalizedKey
+      : this.toObjectKey(config.keyPrefix, normalizedKey);
+    const ceiling = Math.max(1, Math.floor(maxBytes));
+
+    try {
+      const response = await this.getClient().send(
+        new (loadS3().GetObjectCommand)({
+          Bucket: config.bucket,
+          Key: objectKey,
+        }),
+      );
+      if (!response.Body) {
+        return null;
+      }
+      const declared = response.ContentLength ?? 0;
+      if (declared > ceiling) {
+        throw new AppInternalServerErrorException(
+          ErrorCode.R2_VALIDATION_FAILED,
+        );
+      }
+      const bytes = await response.Body.transformToByteArray();
+      if (bytes.byteLength > ceiling) {
+        throw new AppInternalServerErrorException(
+          ErrorCode.R2_VALIDATION_FAILED,
+        );
+      }
+      return Buffer.from(bytes);
+    } catch (error) {
+      if (error instanceof AppInternalServerErrorException) {
+        throw error;
+      }
+      if (this.isNotFoundError(error)) return null;
+      this.logger.error(
+        `Error reading R2 bucket=${config.bucket}`,
+        error instanceof Error ? error.stack : String(error),
+      );
+      throw new AppInternalServerErrorException(ErrorCode.R2_VALIDATION_FAILED);
+    }
+  }
+
+  async copyObject(
+    bucketAlias: StorageBucketAlias,
+    sourceKey: string,
+    destinationKey: string,
+  ): Promise<{ key: string }> {
+    const config = this.getBucketConfig(bucketAlias);
+    const source = this.resolveStoredKey(config, sourceKey);
+    const destination = this.resolveStoredKey(config, destinationKey);
+
+    try {
+      await this.getClient().send(
+        new (loadS3().CopyObjectCommand)({
+          Bucket: config.bucket,
+          CopySource: `${config.bucket}/${source
+            .split('/')
+            .map((segment) => encodeURIComponent(segment))
+            .join('/')}`,
+          Key: destination,
+        }),
+      );
+    } catch (error) {
+      this.logger.error(
+        `Error copying R2 object bucket=${config.bucket}`,
+        error instanceof Error ? error.stack : String(error),
+      );
+      throw new AppInternalServerErrorException(ErrorCode.R2_UPLOAD_FAILED);
+    }
+
+    return { key: destination };
+  }
+
+  async getObjectInfo(
+    bucketAlias: StorageBucketAlias,
+    key: string,
+  ): Promise<StoredObjectInfo | null> {
+    const config = this.getBucketConfig(bucketAlias);
+    const normalizedKey = this.normalizeKey(key);
+    const objectKey = this.hasKeyPrefix(config.keyPrefix, normalizedKey)
+      ? normalizedKey
+      : this.toObjectKey(config.keyPrefix, normalizedKey);
+
+    try {
+      const response = await this.getClient().send(
+        new (loadS3().HeadObjectCommand)({
+          Bucket: config.bucket,
+          Key: objectKey,
+        }),
+      );
+      return {
+        size: response.ContentLength ?? 0,
+        contentType: response.ContentType ?? null,
+      };
+    } catch (error) {
+      if (this.isNotFoundError(error)) return null;
+      this.logger.error(
+        `Error HEAD-checking R2 bucket=${config.bucket} key=${objectKey}`,
+        error instanceof Error ? error.stack : String(error),
+      );
+      throw new AppInternalServerErrorException(ErrorCode.R2_VALIDATION_FAILED);
     }
   }
 
@@ -302,10 +608,18 @@ export class R2FileStorageService implements FileStorageService {
     }
   }
 
+  private resolveCacheControl(
+    bucketAlias: StorageBucketAlias,
+    overwrite: boolean,
+  ): string | undefined {
+    if (!CDN_CACHED_ALIASES.has(bucketAlias)) return undefined;
+    return overwrite ? OVERWRITABLE_CACHE_CONTROL : IMMUTABLE_CACHE_CONTROL;
+  }
+
   private async assertKeyDoesNotExist(bucket: string, key: string) {
     try {
       await this.getClient().send(
-        new HeadObjectCommand({
+        new (loadS3().HeadObjectCommand)({
           Bucket: bucket,
           Key: key,
         }),
@@ -351,7 +665,7 @@ export class R2FileStorageService implements FileStorageService {
     const secretAccessKey = this.getRequiredEnv('R2_SECRET_ACCESS_KEY');
     const region = this.configService.get<string>('R2_REGION') || 'auto';
 
-    this.s3Client = new S3Client({
+    this.s3Client = new (loadS3().S3Client)({
       region,
       endpoint: `https://${accountId}.r2.cloudflarestorage.com`,
       credentials: {
@@ -371,7 +685,7 @@ export class R2FileStorageService implements FileStorageService {
           bucket: this.getRequiredEnv('R2_BUCKET_USER_PROFILES'),
           publicBaseUrl: this.getRequiredEnv('R2_PUBLIC_URL_USER_PROFILES'),
           keyPrefix: this.getOptionalEnv('R2_KEY_PREFIX_USER_PROFILES'),
-          isPublic: true,
+          isPublic: false,
         };
       case StorageBucketAlias.HONORS_IMAGES:
         return {
@@ -473,9 +787,108 @@ export class R2FileStorageService implements FileStorageService {
           ),
           isPublic: false,
         };
+      case StorageBucketAlias.MONTHLY_REPORTS:
+        return {
+          bucket: this.getRequiredEnv('R2_BUCKET_MONTHLY_REPORTS'),
+          publicBaseUrl: this.getRequiredEnv('R2_PUBLIC_URL_MONTHLY_REPORTS'),
+          keyPrefix: this.getOptionalEnv(
+            'R2_KEY_PREFIX_MONTHLY_REPORTS',
+            'monthly-reports',
+          ),
+          isPublic: false,
+        };
+      case StorageBucketAlias.MATERIALES_COMPROBANTES:
+        return {
+          bucket: this.getRequiredEnv('R2_BUCKET_MATERIALES_COMPROBANTES'),
+          publicBaseUrl: this.getRequiredEnv(
+            'R2_PUBLIC_URL_MATERIALES_COMPROBANTES',
+          ),
+          keyPrefix: this.getOptionalEnv(
+            'R2_KEY_PREFIX_MATERIALES_COMPROBANTES',
+            'materiales/comprobantes',
+          ),
+          isPublic: false,
+        };
+      case StorageBucketAlias.CAMPOREE_PAYMENT_VOUCHERS:
+        return {
+          bucket: this.getRequiredEnv('R2_BUCKET_CAMPOREE_PAYMENT_VOUCHERS'),
+          publicBaseUrl: this.getRequiredEnv(
+            'R2_PUBLIC_URL_CAMPOREE_PAYMENT_VOUCHERS',
+          ),
+          keyPrefix: this.getOptionalEnv(
+            'R2_KEY_PREFIX_CAMPOREE_PAYMENT_VOUCHERS',
+            'camporee-payments',
+          ),
+          isPublic: false,
+        };
+      case StorageBucketAlias.CERTIFICATION_EVIDENCE:
+        return {
+          bucket: this.getRequiredEnv('R2_BUCKET_CERTIFICATION_EVIDENCE'),
+          publicBaseUrl: this.getRequiredEnv(
+            'R2_PUBLIC_URL_CERTIFICATION_EVIDENCE',
+          ),
+          keyPrefix: this.getOptionalEnv(
+            'R2_KEY_PREFIX_CERTIFICATION_EVIDENCE',
+            'certifications/evidence',
+          ),
+          isPublic: false,
+        };
+      case StorageBucketAlias.CERTIFICATE_IMPORTS:
+        return {
+          bucket: this.getRequiredEnv('R2_BUCKET_CERTIFICATE_IMPORTS'),
+          publicBaseUrl: this.getRequiredEnv(
+            'R2_PUBLIC_URL_CERTIFICATE_IMPORTS',
+          ),
+          keyPrefix: this.getOptionalEnv(
+            'R2_KEY_PREFIX_CERTIFICATE_IMPORTS',
+            'certificate-imports',
+          ),
+          isPublic: false,
+        };
+      case StorageBucketAlias.CAMPOREE_EVENT_ATTACHMENTS:
+        return {
+          bucket:
+            this.getOptionalEnv('R2_BUCKET_CAMPOREE_EVENT_ATTACHMENTS') ||
+            this.getRequiredEnv('R2_BUCKET_RESOURCES_FILES'),
+          publicBaseUrl:
+            this.getOptionalEnv('R2_PUBLIC_URL_CAMPOREE_EVENT_ATTACHMENTS') ||
+            this.getRequiredEnv('R2_PUBLIC_URL_RESOURCES_FILES'),
+          keyPrefix: this.getOptionalEnv(
+            'R2_KEY_PREFIX_CAMPOREE_EVENT_ATTACHMENTS',
+            'camporee-events',
+          ),
+          isPublic: false,
+        };
+      case StorageBucketAlias.GUARDIANSHIP_EVIDENCE:
+        return {
+          bucket: this.getRequiredEnv('R2_BUCKET_GUARDIANSHIP_EVIDENCE'),
+          // PRIVATE bucket: nothing is ever served from a public URL, so the
+          // public base URL is optional (only the bucket name is required).
+          publicBaseUrl: this.getOptionalEnv(
+            'R2_PUBLIC_URL_GUARDIANSHIP_EVIDENCE',
+          ),
+          keyPrefix: this.getOptionalEnv(
+            'R2_KEY_PREFIX_GUARDIANSHIP_EVIDENCE',
+            'guardianships/consent',
+          ),
+          isPublic: false,
+        };
+      case StorageBucketAlias.AUDIT_ARCHIVE:
+        return {
+          bucket: this.getRequiredEnv('R2_BUCKET_AUDIT_ARCHIVE'),
+          // PRIVATE bucket: never served from a public URL.
+          publicBaseUrl: this.getOptionalEnv('R2_PUBLIC_URL_AUDIT_ARCHIVE'),
+          keyPrefix: this.getOptionalEnv(
+            'R2_KEY_PREFIX_AUDIT_ARCHIVE',
+            'audit-logs/archive',
+          ),
+          isPublic: false,
+        };
       default:
         throw new AppInternalServerErrorException(
           ErrorCode.R2_VALIDATION_FAILED,
+          undefined,
+          { reason: 'unknown_bucket_alias', bucketAlias },
         );
     }
   }
@@ -486,7 +899,11 @@ export class R2FileStorageService implements FileStorageService {
       this.logger.error(
         `R2 config error: required env var "${name}" is missing or empty`,
       );
-      throw new AppInternalServerErrorException(ErrorCode.R2_VALIDATION_FAILED);
+      throw new AppInternalServerErrorException(
+        ErrorCode.R2_VALIDATION_FAILED,
+        undefined,
+        { reason: 'missing_env', envVar: name },
+      );
     }
     return value;
   }
@@ -501,6 +918,13 @@ export class R2FileStorageService implements FileStorageService {
 
   private normalizeBaseUrl(baseUrl: string) {
     return baseUrl.replace(/\/+$/, '');
+  }
+
+  private resolveStoredKey(config: R2BucketConfig, key: string) {
+    const normalized = this.normalizeKey(key);
+    return this.hasKeyPrefix(config.keyPrefix, normalized)
+      ? normalized
+      : this.toObjectKey(config.keyPrefix, normalized);
   }
 
   private normalizeKey(key: string) {

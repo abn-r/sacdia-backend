@@ -1,8 +1,8 @@
 import { ActivitiesController } from '../../activities/activities.controller';
 import { AdminGeographyController } from '../../admin/admin-geography.controller';
 import { AdminReferenceController } from '../../admin/admin-reference.controller';
+import { UserClassesController } from '../../classes/classes.controller';
 import { UserCertificationsController } from '../../certifications/certifications.controller';
-import { UserFoldersController } from '../../folders/folders.controller';
 import {
   getSensitiveUserSubresourceFallbackPermission,
   type SensitiveUserSubresourceFamily,
@@ -13,6 +13,7 @@ import {
 } from '../decorators/sensitive-user-subresource.decorator';
 import { AUTHORIZATION_RESOURCE_KEY } from '../decorators/authorization-resource.decorator';
 import { PERMISSIONS_KEY } from '../decorators/permissions.decorator';
+import { SKIP_PERMISSIONS_KEY } from '../decorators/skip-permissions.decorator';
 import { CLUB_ROLES_KEY } from '../guards/club-roles.guard';
 import { AdminUsersController } from '../../admin/admin-users.controller';
 import {
@@ -22,11 +23,14 @@ import {
 import { CamporeesController } from '../../camporees/camporees.controller';
 import { FinancesController } from '../../finances/finances.controller';
 import { InventoryController } from '../../inventory/inventory.controller';
+import { InvestitureController } from '../../investiture/investiture.controller';
+import { RankingsController } from '../../annual-folders/rankings.controller';
 import { EmergencyContactsController } from '../../emergency-contacts/emergency-contacts.controller';
-import { LegalRepresentativesController } from '../../legal-representatives/legal-representatives.controller';
 import { NotificationsController } from '../../notifications/notifications.controller';
 import { PostRegistrationController } from '../../post-registration/post-registration.controller';
 import { RbacController } from '../../rbac/rbac.controller';
+import { MemberRankingsController } from '../../rankings/member-rankings/member-rankings.controller';
+import { SectionRankingsController } from '../../rankings/section-rankings/section-rankings.controller';
 import { UsersController } from '../../users/users.controller';
 
 class SensitiveUserSubresourceMetadataFixture {
@@ -42,11 +46,11 @@ class SensitiveUserSubresourceMetadataFixture {
   @SensitiveUserSubresource('emergency_contacts', 'update')
   emergencyContactsUpdate() {}
 
-  @SensitiveUserSubresource('legal_representative', 'read')
-  legalRepresentativeRead() {}
+  @SensitiveUserSubresource('guardianship', 'read')
+  guardianshipRead() {}
 
-  @SensitiveUserSubresource('legal_representative', 'update')
-  legalRepresentativeUpdate() {}
+  @SensitiveUserSubresource('guardianship', 'update')
+  guardianshipUpdate() {}
 
   @SensitiveUserSubresource('post_registration', 'read')
   postRegistrationRead() {}
@@ -56,6 +60,30 @@ class SensitiveUserSubresourceMetadataFixture {
 }
 
 describe('Permissions metadata', () => {
+  it('marks admin overdue expiration as a global permission resource', () => {
+    expect(
+      Reflect.getMetadata(
+        PERMISSIONS_KEY,
+        InvestitureController.prototype.expireOverdueEnrollments,
+      ),
+    ).toEqual({ permissions: ['catalogs:update'], mode: 'all' });
+    expect(
+      Reflect.getMetadata(
+        AUTHORIZATION_RESOURCE_KEY,
+        InvestitureController.prototype.expireOverdueEnrollments,
+      ),
+    ).toEqual({ type: 'global' });
+  });
+
+  it('marks the legacy lock release as session-only (exact super-admin in the service)', () => {
+    expect(
+      Reflect.getMetadata(
+        SKIP_PERMISSIONS_KEY,
+        InvestitureController.prototype.releaseLegacyLocks,
+      ),
+    ).toBe(true);
+  });
+
   it('marks admin users listing with users:read', () => {
     expect(
       Reflect.getMetadata(
@@ -75,6 +103,24 @@ describe('Permissions metadata', () => {
         UsersController.prototype.findOne,
       ),
     ).toEqual({ type: 'user', ownerParam: 'userId' });
+  });
+
+  it('marks class progress write routes as owner-aware active assignment resources', () => {
+    for (const handler of [
+      UserClassesController.prototype.updateProgress,
+      UserClassesController.prototype.submitSection,
+      UserClassesController.prototype.uploadSectionFile,
+      UserClassesController.prototype.deleteSectionFile,
+    ]) {
+      expect(Reflect.getMetadata(PERMISSIONS_KEY, handler)).toEqual({
+        permissions: ['classes:submit_progress'],
+        mode: 'all',
+      });
+      expect(Reflect.getMetadata(AUTHORIZATION_RESOURCE_KEY, handler)).toEqual({
+        type: 'active_assignment',
+        ownerParam: 'userId',
+      });
+    }
   });
 
   it('marks user health read routes as owner-aware health reads', () => {
@@ -262,19 +308,6 @@ describe('Permissions metadata', () => {
         UsersController.prototype.getAge,
       ),
     ).toEqual({ type: 'user', ownerParam: 'userId' });
-
-    expect(
-      Reflect.getMetadata(
-        PERMISSIONS_KEY,
-        UsersController.prototype.requiresLegalRepresentative,
-      ),
-    ).toEqual({ permissions: ['users:read_detail'], mode: 'all' });
-    expect(
-      Reflect.getMetadata(
-        AUTHORIZATION_RESOURCE_KEY,
-        UsersController.prototype.requiresLegalRepresentative,
-      ),
-    ).toEqual({ type: 'user', ownerParam: 'userId' });
   });
 
   it.each([
@@ -299,15 +332,14 @@ describe('Permissions metadata', () => {
       { family: 'emergency_contacts', mode: 'update' },
     ],
     [
-      SensitiveUserSubresourceMetadataFixture.prototype.legalRepresentativeRead,
-      'legal_representative:read',
-      { family: 'legal_representative', mode: 'read' },
+      SensitiveUserSubresourceMetadataFixture.prototype.guardianshipRead,
+      'guardianship:read',
+      { family: 'guardianship', mode: 'read' },
     ],
     [
-      SensitiveUserSubresourceMetadataFixture.prototype
-        .legalRepresentativeUpdate,
-      'legal_representative:update',
-      { family: 'legal_representative', mode: 'update' },
+      SensitiveUserSubresourceMetadataFixture.prototype.guardianshipUpdate,
+      'guardianship:update',
+      { family: 'guardianship', mode: 'update' },
     ],
     [
       SensitiveUserSubresourceMetadataFixture.prototype.postRegistrationRead,
@@ -433,84 +465,6 @@ describe('Permissions metadata', () => {
     ).toEqual({ family: 'emergency_contacts', mode: 'update' });
   });
 
-  it('marks legal representative routes as owner-aware sensitive user resources', () => {
-    expect(
-      Reflect.getMetadata(
-        PERMISSIONS_KEY,
-        LegalRepresentativesController.prototype.findOne,
-      ),
-    ).toEqual({ permissions: ['legal_representative:read'], mode: 'all' });
-    expect(
-      Reflect.getMetadata(
-        AUTHORIZATION_RESOURCE_KEY,
-        LegalRepresentativesController.prototype.findOne,
-      ),
-    ).toEqual({ type: 'user', ownerParam: 'userId' });
-    expect(
-      Reflect.getMetadata(
-        SENSITIVE_USER_SUBRESOURCE_KEY,
-        LegalRepresentativesController.prototype.findOne,
-      ),
-    ).toEqual({ family: 'legal_representative', mode: 'read' });
-
-    expect(
-      Reflect.getMetadata(
-        PERMISSIONS_KEY,
-        LegalRepresentativesController.prototype.create,
-      ),
-    ).toEqual({ permissions: ['legal_representative:update'], mode: 'all' });
-    expect(
-      Reflect.getMetadata(
-        AUTHORIZATION_RESOURCE_KEY,
-        LegalRepresentativesController.prototype.create,
-      ),
-    ).toEqual({ type: 'user', ownerParam: 'userId' });
-    expect(
-      Reflect.getMetadata(
-        SENSITIVE_USER_SUBRESOURCE_KEY,
-        LegalRepresentativesController.prototype.create,
-      ),
-    ).toEqual({ family: 'legal_representative', mode: 'update' });
-
-    expect(
-      Reflect.getMetadata(
-        PERMISSIONS_KEY,
-        LegalRepresentativesController.prototype.update,
-      ),
-    ).toEqual({ permissions: ['legal_representative:update'], mode: 'all' });
-    expect(
-      Reflect.getMetadata(
-        AUTHORIZATION_RESOURCE_KEY,
-        LegalRepresentativesController.prototype.update,
-      ),
-    ).toEqual({ type: 'user', ownerParam: 'userId' });
-    expect(
-      Reflect.getMetadata(
-        SENSITIVE_USER_SUBRESOURCE_KEY,
-        LegalRepresentativesController.prototype.update,
-      ),
-    ).toEqual({ family: 'legal_representative', mode: 'update' });
-
-    expect(
-      Reflect.getMetadata(
-        PERMISSIONS_KEY,
-        LegalRepresentativesController.prototype.remove,
-      ),
-    ).toEqual({ permissions: ['legal_representative:update'], mode: 'all' });
-    expect(
-      Reflect.getMetadata(
-        AUTHORIZATION_RESOURCE_KEY,
-        LegalRepresentativesController.prototype.remove,
-      ),
-    ).toEqual({ type: 'user', ownerParam: 'userId' });
-    expect(
-      Reflect.getMetadata(
-        SENSITIVE_USER_SUBRESOURCE_KEY,
-        LegalRepresentativesController.prototype.remove,
-      ),
-    ).toEqual({ family: 'legal_representative', mode: 'update' });
-  });
-
   it('marks inventory creation as instance-scoped inventory permission', () => {
     expect(
       Reflect.getMetadata(
@@ -528,6 +482,7 @@ describe('Permissions metadata', () => {
       idParam: 'clubId',
       instanceTypeSource: 'body',
       instanceTypeField: 'instanceType',
+      territoryAlsoRequires: ['inventory:create'],
     });
   });
 
@@ -609,22 +564,7 @@ describe('Permissions metadata', () => {
     ).toEqual({ permissions: ['permissions:read'], mode: 'all' });
   });
 
-  it('marks direct notifications with explicit send permissions', () => {
-    expect(
-      Reflect.getMetadata(
-        PERMISSIONS_KEY,
-        NotificationsController.prototype.sendToUser,
-      ),
-    ).toEqual({ permissions: ['notifications:send'], mode: 'all' });
-  });
-
-  it('marks notification variants with explicit broadcast and club permissions', () => {
-    expect(
-      Reflect.getMetadata(
-        PERMISSIONS_KEY,
-        NotificationsController.prototype.broadcast,
-      ),
-    ).toEqual({ permissions: ['notifications:broadcast'], mode: 'all' });
+  it('marks the club notification send with an explicit club permission', () => {
     expect(
       Reflect.getMetadata(
         PERMISSIONS_KEY,
@@ -764,6 +704,52 @@ describe('Permissions metadata', () => {
     ).toEqual({ type: 'active_assignment' });
   });
 
+  it('marks active section registration routes with camporee-scoped permissions', () => {
+    const getHandler = (
+      CamporeesController.prototype as unknown as Record<string, object>
+    ).getActiveSectionRegistration;
+    const postHandler = (
+      CamporeesController.prototype as unknown as Record<string, object>
+    ).registerActiveSection;
+
+    expect(getHandler).toBeDefined();
+    expect(Reflect.getMetadata(PERMISSIONS_KEY, getHandler)).toEqual({
+      permissions: ['camporees:read'],
+      mode: 'all',
+    });
+    expect(Reflect.getMetadata(AUTHORIZATION_RESOURCE_KEY, getHandler)).toEqual(
+      { type: 'camporee', idParam: 'camporeeId' },
+    );
+
+    expect(postHandler).toBeDefined();
+    expect(Reflect.getMetadata(PERMISSIONS_KEY, postHandler)).toEqual({
+      permissions: ['camporees:register_active_section'],
+      mode: 'all',
+    });
+    expect(
+      Reflect.getMetadata(AUTHORIZATION_RESOURCE_KEY, postHandler),
+    ).toEqual({ type: 'camporee', idParam: 'camporeeId' });
+  });
+
+  it('separates legacy organizer enrollment from contextual director registration', () => {
+    const legacyHandler = CamporeesController.prototype.enrollClub;
+    const contextualHandler =
+      CamporeesController.prototype.registerActiveSection;
+
+    expect(Reflect.getMetadata(PERMISSIONS_KEY, legacyHandler)).toEqual({
+      permissions: ['camporees:register'],
+      mode: 'all',
+    });
+    expect(
+      Reflect.getMetadata(AUTHORIZATION_RESOURCE_KEY, legacyHandler),
+    ).toEqual({ type: 'camporee', idParam: 'camporeeId' });
+
+    expect(Reflect.getMetadata(PERMISSIONS_KEY, contextualHandler)).toEqual({
+      permissions: ['camporees:register_active_section'],
+      mode: 'all',
+    });
+  });
+
   it('marks finance updates as finance-scoped permissions', () => {
     expect(
       Reflect.getMetadata(PERMISSIONS_KEY, FinancesController.prototype.update),
@@ -776,52 +762,47 @@ describe('Permissions metadata', () => {
     ).toEqual({ type: 'finance', idParam: 'financeId' });
   });
 
+  it('marks ranking controllers as active-assignment resources so club role permissions can pass the guard', () => {
+    expect(
+      Reflect.getMetadata(
+        AUTHORIZATION_RESOURCE_KEY,
+        SectionRankingsController,
+      ),
+    ).toEqual({ type: 'active_assignment' });
+    expect(
+      Reflect.getMetadata(AUTHORIZATION_RESOURCE_KEY, MemberRankingsController),
+    ).toEqual({ type: 'active_assignment' });
+  });
+
+  it('marks annual ranking list as active-assignment scoped while keeping detail/recalculate globally scoped', () => {
+    expect(
+      Reflect.getMetadata(AUTHORIZATION_RESOURCE_KEY, RankingsController),
+    ).toEqual({ type: 'global' });
+    expect(
+      Reflect.getMetadata(
+        AUTHORIZATION_RESOURCE_KEY,
+        RankingsController.prototype.getRankings,
+      ),
+    ).toEqual({ type: 'active_assignment' });
+    expect(
+      Reflect.getMetadata(
+        AUTHORIZATION_RESOURCE_KEY,
+        RankingsController.prototype.getRankingForClub,
+      ),
+    ).toBeUndefined();
+    expect(
+      Reflect.getMetadata(
+        AUTHORIZATION_RESOURCE_KEY,
+        RankingsController.prototype.recalculate,
+      ),
+    ).toBeUndefined();
+  });
+
   // ==========================================================================
   // Phase 3 cleanup (`permission-scope-cleanup-phase-3`):
-  // folders + certifications enrollment / progress / abandon endpoints MUST
-  // require `users:update_profile` (replaces the retired `users:update`).
+  // certifications enrollment / progress / abandon endpoints MUST require
+  // `user_certifications:manage` instead of retired broad user permissions.
   // ==========================================================================
-
-  it('marks folder enroll/update/delete as user_folders:manage (Phase 3 cleanup)', () => {
-    expect(
-      Reflect.getMetadata(
-        PERMISSIONS_KEY,
-        UserFoldersController.prototype.enrollUser,
-      ),
-    ).toEqual({ permissions: ['user_folders:manage'], mode: 'all' });
-    expect(
-      Reflect.getMetadata(
-        AUTHORIZATION_RESOURCE_KEY,
-        UserFoldersController.prototype.enrollUser,
-      ),
-    ).toEqual({ type: 'user', ownerParam: 'userId' });
-
-    expect(
-      Reflect.getMetadata(
-        PERMISSIONS_KEY,
-        UserFoldersController.prototype.updateSectionProgress,
-      ),
-    ).toEqual({ permissions: ['user_folders:manage'], mode: 'all' });
-    expect(
-      Reflect.getMetadata(
-        AUTHORIZATION_RESOURCE_KEY,
-        UserFoldersController.prototype.updateSectionProgress,
-      ),
-    ).toEqual({ type: 'user', ownerParam: 'userId' });
-
-    expect(
-      Reflect.getMetadata(
-        PERMISSIONS_KEY,
-        UserFoldersController.prototype.deleteAssignment,
-      ),
-    ).toEqual({ permissions: ['user_folders:manage'], mode: 'all' });
-    expect(
-      Reflect.getMetadata(
-        AUTHORIZATION_RESOURCE_KEY,
-        UserFoldersController.prototype.deleteAssignment,
-      ),
-    ).toEqual({ type: 'user', ownerParam: 'userId' });
-  });
 
   it('marks certification enroll/update/delete as user_certifications:manage (Phase 3 cleanup)', () => {
     expect(
@@ -834,19 +815,6 @@ describe('Permissions metadata', () => {
       Reflect.getMetadata(
         AUTHORIZATION_RESOURCE_KEY,
         UserCertificationsController.prototype.enrollUser,
-      ),
-    ).toEqual({ type: 'user', ownerParam: 'userId' });
-
-    expect(
-      Reflect.getMetadata(
-        PERMISSIONS_KEY,
-        UserCertificationsController.prototype.updateProgress,
-      ),
-    ).toEqual({ permissions: ['user_certifications:manage'], mode: 'all' });
-    expect(
-      Reflect.getMetadata(
-        AUTHORIZATION_RESOURCE_KEY,
-        UserCertificationsController.prototype.updateProgress,
       ),
     ).toEqual({ type: 'user', ownerParam: 'userId' });
 
@@ -868,7 +836,7 @@ describe('Permissions metadata', () => {
     const families: SensitiveUserSubresourceFamily[] = [
       'health',
       'emergency_contacts',
-      'legal_representative',
+      'guardianship',
       'post_registration',
     ];
     for (const family of families) {

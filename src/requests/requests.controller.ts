@@ -5,8 +5,8 @@ import {
   Param,
   Query,
   Body,
+  ParseBoolPipe,
   ParseIntPipe,
-  ParseUUIDPipe,
   UseGuards,
 } from '@nestjs/common';
 import {
@@ -30,6 +30,8 @@ import {
   CurrentUser,
 } from '../common/decorators';
 import { JwtAuthGuard, PermissionsGuard } from '../common/guards';
+import { ParseUuidParamPipe } from '../common/pipes/parse-uuid-param.pipe';
+import { ActingScope } from '../auth/acting-for/acting-scope.decorator';
 
 @ApiTags('requests')
 @Controller('requests')
@@ -65,17 +67,19 @@ export class RequestsController {
   ) {
     return this.requestsService.createTransferRequest(
       user.user_id,
-      dto.from_section_id,
+      dto.from_section_id ?? null,
       dto.to_section_id,
       dto.reason,
     );
   }
 
+  @ActingScope('member:read')
   @Get('transfers')
   @RequirePermissions('requests:read')
   @ApiOperation({
     summary: 'Listar solicitudes de transferencia',
-    description: 'Lista solicitudes de transferencia con filtros opcionales',
+    description:
+      'Sin sectionId lista las solicitudes propias y las de secciones (origen o destino) dentro del alcance del actor: secciones donde aprueba, secciones coordinadas o su territorio. Con sectionId lista las de esa sección (origen o destino) si está dentro del alcance del actor; si no, 403',
   })
   @ApiQuery({
     name: 'status',
@@ -89,27 +93,40 @@ export class RequestsController {
     type: Number,
     description: 'Filtrar por sección (origen o destino)',
   })
+  @ApiQuery({
+    name: 'mine',
+    required: false,
+    type: Boolean,
+    description:
+      'true: solo las solicitudes propias del actor, aunque su alcance cubra otras',
+  })
   @ApiResponse({
     status: 200,
     description: 'Lista de solicitudes de transferencia',
   })
   async getTransferRequests(
+    @CurrentUser() user: { user_id: string },
     @Query('status') status?: string,
     @Query('sectionId', new ParseIntPipe({ optional: true }))
     sectionId?: number,
+    @Query('mine', new ParseBoolPipe({ optional: true }))
+    mine?: boolean,
   ) {
     return this.requestsService.getTransferRequests({
+      userId: user.user_id,
       status,
       sectionId,
+      mine,
     });
   }
 
+  @ActingScope('member:read')
   @Get('transfers/:requestId')
   @RequirePermissions('requests:read')
   @ApiOperation({
     summary: 'Obtener solicitud de transferencia',
     description:
-      'Obtiene una solicitud de transferencia con todas sus relaciones',
+      'Obtiene una solicitud de transferencia con sus relaciones. La ven el solicitante o el personal cuyo alcance cubre la sección de origen o destino',
   })
   @ApiParam({ name: 'requestId', type: String })
   @ApiResponse({
@@ -118,12 +135,13 @@ export class RequestsController {
   })
   @ApiResponse({
     status: 404,
-    description: 'Solicitud no encontrada',
+    description: 'Solicitud no encontrada o fuera del alcance del actor',
   })
   async getTransferRequest(
-    @Param('requestId', ParseUUIDPipe) requestId: string,
+    @Param('requestId', ParseUuidParamPipe) requestId: string,
+    @CurrentUser() user: { user_id: string },
   ) {
-    return this.requestsService.getTransferRequest(requestId);
+    return this.requestsService.getTransferRequest(requestId, user.user_id);
   }
 
   @Post('transfers/:requestId/review')
@@ -140,14 +158,15 @@ export class RequestsController {
   })
   @ApiResponse({
     status: 404,
-    description: 'Solicitud no encontrada',
+    description:
+      'Solicitud no encontrada o la sección destino está fuera del alcance del revisor',
   })
   @ApiResponse({
     status: 409,
     description: 'La solicitud ya fue revisada',
   })
   async reviewTransferRequest(
-    @Param('requestId', ParseUUIDPipe) requestId: string,
+    @Param('requestId', ParseUuidParamPipe) requestId: string,
     @Body() dto: ReviewTransferRequestDto,
     @CurrentUser() user: { user_id: string },
   ) {
@@ -173,7 +192,8 @@ export class RequestsController {
   @ApiResponse({ status: 201, description: 'Solicitud creada' })
   @ApiResponse({
     status: 404,
-    description: 'Sección, usuario o rol no encontrado',
+    description:
+      'Sección (o fuera del alcance del solicitante), usuario o rol no encontrado',
   })
   @ApiResponse({
     status: 409,
@@ -192,12 +212,13 @@ export class RequestsController {
     );
   }
 
+  @ActingScope('member:read')
   @Get('assignments')
   @RequirePermissions('requests:read')
   @ApiOperation({
     summary: 'Listar solicitudes de asignación de rol',
     description:
-      'Lista solicitudes de asignación de rol con filtros opcionales',
+      'Lista las solicitudes propias (como destinatario o solicitante) y las de secciones dentro del alcance del actor: secciones donde aprueba, secciones coordinadas o su territorio. Filtros opcionales',
   })
   @ApiQuery({
     name: 'status',
@@ -216,22 +237,25 @@ export class RequestsController {
     description: 'Lista de solicitudes de asignación',
   })
   async getAssignmentRequests(
+    @CurrentUser() user: { user_id: string },
     @Query('status') status?: string,
     @Query('sectionId', new ParseIntPipe({ optional: true }))
     sectionId?: number,
   ) {
     return this.requestsService.getAssignmentRequests({
+      actorId: user.user_id,
       status,
       sectionId,
     });
   }
 
+  @ActingScope('member:read')
   @Get('assignments/:requestId')
   @RequirePermissions('requests:read')
   @ApiOperation({
     summary: 'Obtener solicitud de asignación de rol',
     description:
-      'Obtiene una solicitud de asignación de rol con todas sus relaciones',
+      'Obtiene una solicitud de asignación de rol con sus relaciones. La ven el destinatario, el solicitante o el personal cuyo alcance cubre la sección',
   })
   @ApiParam({ name: 'requestId', type: String })
   @ApiResponse({
@@ -240,12 +264,13 @@ export class RequestsController {
   })
   @ApiResponse({
     status: 404,
-    description: 'Solicitud no encontrada',
+    description: 'Solicitud no encontrada o fuera del alcance del actor',
   })
   async getAssignmentRequest(
-    @Param('requestId', ParseUUIDPipe) requestId: string,
+    @Param('requestId', ParseUuidParamPipe) requestId: string,
+    @CurrentUser() user: { user_id: string },
   ) {
-    return this.requestsService.getAssignmentRequest(requestId);
+    return this.requestsService.getAssignmentRequest(requestId, user.user_id);
   }
 
   @Post('assignments/:requestId/review')
@@ -262,14 +287,15 @@ export class RequestsController {
   })
   @ApiResponse({
     status: 404,
-    description: 'Solicitud no encontrada',
+    description:
+      'Solicitud no encontrada o la sección está fuera del alcance del revisor',
   })
   @ApiResponse({
     status: 409,
     description: 'La solicitud ya fue revisada o se alcanzó el límite de slots',
   })
   async reviewAssignmentRequest(
-    @Param('requestId', ParseUUIDPipe) requestId: string,
+    @Param('requestId', ParseUuidParamPipe) requestId: string,
     @Body() dto: ReviewAssignmentRequestDto,
     @CurrentUser() user: { user_id: string },
   ) {

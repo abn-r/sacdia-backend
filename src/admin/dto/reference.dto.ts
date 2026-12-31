@@ -6,11 +6,11 @@ import {
   IsNotEmpty,
   IsOptional,
   IsString,
-  MaxLength,
   Min,
   ValidateNested,
   ArrayMaxSize,
 } from 'class-validator';
+import { MaxLengthIfString } from '../../common/validation/max-length-if-string.decorator';
 import { Type } from 'class-transformer';
 import { CatalogTranslationDto } from '../../common/dto/catalog-translation.dto';
 import { ClubIdealTranslationDto } from '../../common/dto/club-ideal-translation.dto';
@@ -19,7 +19,7 @@ export class CreateRelationshipTypeDto {
   @ApiProperty({ example: 'Padre' })
   @IsString()
   @IsNotEmpty()
-  @MaxLength(50)
+  @MaxLengthIfString(50)
   declare name: string;
 
   @ApiPropertyOptional({ example: 'Relación padre-hijo' })
@@ -32,7 +32,10 @@ export class CreateRelationshipTypeDto {
   @IsBoolean()
   active?: boolean;
 
-  @ApiPropertyOptional({ type: [CatalogTranslationDto], description: 'Non-es translations (pt-BR, en, fr).' })
+  @ApiPropertyOptional({
+    type: [CatalogTranslationDto],
+    description: 'Non-es translations (pt-BR, en, fr).',
+  })
   @IsOptional()
   @ValidateNested({ each: true })
   @Type(() => CatalogTranslationDto)
@@ -45,7 +48,7 @@ export class UpdateRelationshipTypeDto {
   @IsOptional()
   @IsString()
   @IsNotEmpty()
-  @MaxLength(50)
+  @MaxLengthIfString(50)
   name?: string;
 
   @ApiPropertyOptional({ example: 'Relación padre-hijo' })
@@ -58,7 +61,10 @@ export class UpdateRelationshipTypeDto {
   @IsBoolean()
   active?: boolean;
 
-  @ApiPropertyOptional({ type: [CatalogTranslationDto], description: 'Non-es translations (pt-BR, en, fr).' })
+  @ApiPropertyOptional({
+    type: [CatalogTranslationDto],
+    description: 'Non-es translations (pt-BR, en, fr).',
+  })
   @IsOptional()
   @ValidateNested({ each: true })
   @Type(() => CatalogTranslationDto)
@@ -70,7 +76,7 @@ export class CreateAllergyDto {
   @ApiProperty({ example: 'Polen' })
   @IsString()
   @IsNotEmpty()
-  @MaxLength(100)
+  @MaxLengthIfString(100)
   declare name: string;
 
   @ApiPropertyOptional({ example: 'Alergia estacional al polen' })
@@ -83,7 +89,10 @@ export class CreateAllergyDto {
   @IsBoolean()
   active?: boolean;
 
-  @ApiPropertyOptional({ type: [CatalogTranslationDto], description: 'Non-es translations (pt-BR, en, fr).' })
+  @ApiPropertyOptional({
+    type: [CatalogTranslationDto],
+    description: 'Non-es translations (pt-BR, en, fr).',
+  })
   @IsOptional()
   @ValidateNested({ each: true })
   @Type(() => CatalogTranslationDto)
@@ -96,7 +105,7 @@ export class UpdateAllergyDto {
   @IsOptional()
   @IsString()
   @IsNotEmpty()
-  @MaxLength(100)
+  @MaxLengthIfString(100)
   name?: string;
 
   @ApiPropertyOptional({ example: 'Alergia estacional al polen' })
@@ -109,7 +118,10 @@ export class UpdateAllergyDto {
   @IsBoolean()
   active?: boolean;
 
-  @ApiPropertyOptional({ type: [CatalogTranslationDto], description: 'Non-es translations (pt-BR, en, fr).' })
+  @ApiPropertyOptional({
+    type: [CatalogTranslationDto],
+    description: 'Non-es translations (pt-BR, en, fr).',
+  })
   @IsOptional()
   @ValidateNested({ each: true })
   @Type(() => CatalogTranslationDto)
@@ -121,7 +133,7 @@ export class CreateDiseaseDto {
   @ApiProperty({ example: 'Asma' })
   @IsString()
   @IsNotEmpty()
-  @MaxLength(100)
+  @MaxLengthIfString(100)
   declare name: string;
 
   @ApiPropertyOptional({ example: 'Enfermedad respiratoria crónica' })
@@ -134,7 +146,10 @@ export class CreateDiseaseDto {
   @IsBoolean()
   active?: boolean;
 
-  @ApiPropertyOptional({ type: [CatalogTranslationDto], description: 'Non-es translations (pt-BR, en, fr).' })
+  @ApiPropertyOptional({
+    type: [CatalogTranslationDto],
+    description: 'Non-es translations (pt-BR, en, fr).',
+  })
   @IsOptional()
   @ValidateNested({ each: true })
   @Type(() => CatalogTranslationDto)
@@ -147,7 +162,7 @@ export class UpdateDiseaseDto {
   @IsOptional()
   @IsString()
   @IsNotEmpty()
-  @MaxLength(100)
+  @MaxLengthIfString(100)
   name?: string;
 
   @ApiPropertyOptional({ example: 'Enfermedad respiratoria crónica' })
@@ -160,7 +175,10 @@ export class UpdateDiseaseDto {
   @IsBoolean()
   active?: boolean;
 
-  @ApiPropertyOptional({ type: [CatalogTranslationDto], description: 'Non-es translations (pt-BR, en, fr).' })
+  @ApiPropertyOptional({
+    type: [CatalogTranslationDto],
+    description: 'Non-es translations (pt-BR, en, fr).',
+  })
   @IsOptional()
   @ValidateNested({ each: true })
   @Type(() => CatalogTranslationDto)
@@ -172,7 +190,7 @@ export class CreateMedicineDto {
   @ApiProperty({ example: 'Ibuprofeno' })
   @IsString()
   @IsNotEmpty()
-  @MaxLength(100)
+  @MaxLengthIfString(100)
   declare name: string;
 
   @ApiPropertyOptional({ example: 'Analgésico antiinflamatorio' })
@@ -185,7 +203,10 @@ export class CreateMedicineDto {
   @IsBoolean()
   active?: boolean;
 
-  @ApiPropertyOptional({ type: [CatalogTranslationDto], description: 'Non-es translations (pt-BR, en, fr).' })
+  @ApiPropertyOptional({
+    type: [CatalogTranslationDto],
+    description: 'Non-es translations (pt-BR, en, fr).',
+  })
   @IsOptional()
   @ValidateNested({ each: true })
   @Type(() => CatalogTranslationDto)
@@ -198,7 +219,7 @@ export class UpdateMedicineDto {
   @IsOptional()
   @IsString()
   @IsNotEmpty()
-  @MaxLength(100)
+  @MaxLengthIfString(100)
   name?: string;
 
   @ApiPropertyOptional({ example: 'Analgésico antiinflamatorio' })
@@ -211,7 +232,10 @@ export class UpdateMedicineDto {
   @IsBoolean()
   active?: boolean;
 
-  @ApiPropertyOptional({ type: [CatalogTranslationDto], description: 'Non-es translations (pt-BR, en, fr).' })
+  @ApiPropertyOptional({
+    type: [CatalogTranslationDto],
+    description: 'Non-es translations (pt-BR, en, fr).',
+  })
   @IsOptional()
   @ValidateNested({ each: true })
   @Type(() => CatalogTranslationDto)
@@ -220,16 +244,21 @@ export class UpdateMedicineDto {
 }
 
 export class CreateActivityTypeDto {
-  @ApiProperty({ example: 'CULTO' })
+  @ApiPropertyOptional({
+    example: 'CULTO',
+    description:
+      'Optional. When omitted it is derived from the name (uppercase, no accents, non-alphanumerics as "_") and made unique with a numeric suffix.',
+  })
+  @IsOptional()
   @IsString()
   @IsNotEmpty()
-  @MaxLength(50)
-  declare code: string;
+  @MaxLengthIfString(50)
+  code?: string;
 
   @ApiProperty({ example: 'Culto de Adoración' })
   @IsString()
   @IsNotEmpty()
-  @MaxLength(100)
+  @MaxLengthIfString(100)
   declare name: string;
 
   @ApiPropertyOptional({ example: 'Servicio de adoración semanal' })
@@ -242,7 +271,11 @@ export class CreateActivityTypeDto {
   @IsBoolean()
   active?: boolean;
 
-  @ApiPropertyOptional({ type: [CatalogTranslationDto], description: 'Non-es translations (pt-BR, en, fr). Note: code is NOT translated.' })
+  @ApiPropertyOptional({
+    type: [CatalogTranslationDto],
+    description:
+      'Non-es translations (pt-BR, en, fr). Note: code is NOT translated.',
+  })
   @IsOptional()
   @ValidateNested({ each: true })
   @Type(() => CatalogTranslationDto)
@@ -255,14 +288,14 @@ export class UpdateActivityTypeDto {
   @IsOptional()
   @IsString()
   @IsNotEmpty()
-  @MaxLength(50)
+  @MaxLengthIfString(50)
   code?: string;
 
   @ApiPropertyOptional({ example: 'Culto de Adoración' })
   @IsOptional()
   @IsString()
   @IsNotEmpty()
-  @MaxLength(100)
+  @MaxLengthIfString(100)
   name?: string;
 
   @ApiPropertyOptional({ example: 'Servicio de adoración semanal' })
@@ -275,7 +308,11 @@ export class UpdateActivityTypeDto {
   @IsBoolean()
   active?: boolean;
 
-  @ApiPropertyOptional({ type: [CatalogTranslationDto], description: 'Non-es translations (pt-BR, en, fr). Note: code is NOT translated.' })
+  @ApiPropertyOptional({
+    type: [CatalogTranslationDto],
+    description:
+      'Non-es translations (pt-BR, en, fr). Note: code is NOT translated.',
+  })
   @IsOptional()
   @ValidateNested({ each: true })
   @Type(() => CatalogTranslationDto)
@@ -321,7 +358,7 @@ export class CreateClubTypeDto {
   @ApiProperty({ example: 'Conquistadores' })
   @IsString()
   @IsNotEmpty()
-  @MaxLength(50)
+  @MaxLengthIfString(50)
   declare name: string;
 
   @ApiPropertyOptional({ example: true })
@@ -329,7 +366,11 @@ export class CreateClubTypeDto {
   @IsBoolean()
   active?: boolean;
 
-  @ApiPropertyOptional({ type: [CatalogTranslationDto], description: 'Non-es translations (pt-BR, en, fr). Only name is translated for club types.' })
+  @ApiPropertyOptional({
+    type: [CatalogTranslationDto],
+    description:
+      'Non-es translations (pt-BR, en, fr). Only name is translated for club types.',
+  })
   @IsOptional()
   @ValidateNested({ each: true })
   @Type(() => CatalogTranslationDto)
@@ -342,7 +383,7 @@ export class UpdateClubTypeDto {
   @IsOptional()
   @IsString()
   @IsNotEmpty()
-  @MaxLength(50)
+  @MaxLengthIfString(50)
   name?: string;
 
   @ApiPropertyOptional({ example: true })
@@ -350,7 +391,11 @@ export class UpdateClubTypeDto {
   @IsBoolean()
   active?: boolean;
 
-  @ApiPropertyOptional({ type: [CatalogTranslationDto], description: 'Non-es translations (pt-BR, en, fr). Only name is translated for club types.' })
+  @ApiPropertyOptional({
+    type: [CatalogTranslationDto],
+    description:
+      'Non-es translations (pt-BR, en, fr). Only name is translated for club types.',
+  })
   @IsOptional()
   @ValidateNested({ each: true })
   @Type(() => CatalogTranslationDto)
@@ -364,7 +409,7 @@ export class CreateClubIdealDto {
   @ApiProperty({ example: 'Ser leal a Dios' })
   @IsString()
   @IsNotEmpty()
-  @MaxLength(50)
+  @MaxLengthIfString(50)
   declare name: string;
 
   @ApiProperty({ example: 1 })
@@ -389,7 +434,10 @@ export class CreateClubIdealDto {
   @IsBoolean()
   active?: boolean;
 
-  @ApiPropertyOptional({ type: [ClubIdealTranslationDto], description: 'Non-es translations (pt-BR, en, fr). Fields: name and ideal.' })
+  @ApiPropertyOptional({
+    type: [ClubIdealTranslationDto],
+    description: 'Non-es translations (pt-BR, en, fr). Fields: name and ideal.',
+  })
   @IsOptional()
   @ValidateNested({ each: true })
   @Type(() => ClubIdealTranslationDto)
@@ -402,7 +450,7 @@ export class UpdateClubIdealDto {
   @IsOptional()
   @IsString()
   @IsNotEmpty()
-  @MaxLength(50)
+  @MaxLengthIfString(50)
   name?: string;
 
   @ApiPropertyOptional({ example: 1 })
@@ -423,10 +471,32 @@ export class UpdateClubIdealDto {
   @IsBoolean()
   active?: boolean;
 
-  @ApiPropertyOptional({ type: [ClubIdealTranslationDto], description: 'Non-es translations (pt-BR, en, fr). Fields: name and ideal.' })
+  @ApiPropertyOptional({
+    type: [ClubIdealTranslationDto],
+    description: 'Non-es translations (pt-BR, en, fr). Fields: name and ideal.',
+  })
   @IsOptional()
   @ValidateNested({ each: true })
   @Type(() => ClubIdealTranslationDto)
   @ArrayMaxSize(3)
   translations?: ClubIdealTranslationDto[];
+}
+
+export class CatalogSummaryItemDto {
+  @ApiProperty({
+    example: 'allergies',
+    description: 'Panel slug of the catalog',
+  })
+  declare catalog: string;
+
+  @ApiProperty({ example: 42, description: 'Rows with active = true' })
+  declare active: number;
+
+  @ApiProperty({ example: 3, description: 'Rows with active = false' })
+  declare inactive: number;
+}
+
+export class CatalogsSummaryDto {
+  @ApiProperty({ type: [CatalogSummaryItemDto] })
+  declare items: CatalogSummaryItemDto[];
 }

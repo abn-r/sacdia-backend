@@ -6,6 +6,8 @@ import {
 } from '../common/errors/app.exception';
 import { ErrorCode } from '../common/errors/error-codes';
 import { PrismaService } from '../prisma/prisma.service';
+import { TokenBlacklistService } from '../common/services/token-blacklist.service';
+import { LinkedDeviceRevocation } from './device/linked-device-revocation';
 import type {
   DeviceType,
   SessionItemDto,
@@ -61,6 +63,9 @@ function parseDeviceName(userAgent: string | null): string | null {
   if (ua.includes('chrome')) return 'Chrome';
   if (ua.includes('safari')) return 'Safari';
   if (ua.includes('mozilla')) return 'Browser';
+  // Flutter's default HttpClient UA ("Dart/3.11 (dart:io)") carries no
+  // platform, so device_type stays 'unknown' but we can still name the client.
+  if (ua.startsWith('dart/')) return 'App SACDIA';
   return null;
 }
 
@@ -78,11 +83,18 @@ function parseDeviceName(userAgent: string | null): string | null {
  * IP masking policy: IPs are returned as-is (stored by BA at login time).
  * Full GeoIP enrichment is a TODO once a provider is selected.
  */
+/** Access JWT lifetime; a revoked sid stays blacklisted this long. */
+const SESSION_JWT_TTL_SECONDS = 28_800;
+
 @Injectable()
 export class SessionsService {
   private readonly logger = new Logger(SessionsService.name);
 
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly deviceRevocation: LinkedDeviceRevocation,
+    private readonly tokenBlacklist: TokenBlacklistService,
+  ) {}
 
   // ---------------------------------------------------------------------------
   // List
@@ -108,8 +120,15 @@ export class SessionsService {
       orderBy: { createdAt: 'desc' },
     });
 
+    // A session is a device session only if a linked_devices row names it.
+    const deviceBySession = await this.deviceSessions(
+      rows.map((row) => row.id),
+    );
+
     const sessions: SessionItemDto[] = rows.map((row) => ({
       session_id: row.id,
+      kind: deviceBySession.has(row.id) ? 'device' : 'user',
+      linked_device_id: deviceBySession.get(row.id) ?? null,
       device_type: parseDeviceType(row.userAgent),
       device_name: parseDeviceName(row.userAgent),
       ip_address: row.ipAddress ?? null,
@@ -177,6 +196,9 @@ export class SessionsService {
     }
 
     await this.prisma.session.delete({ where: { id: sessionId } });
+    await this.blacklistSessions([sessionId], userId);
+    // A paired phone whose session was deleted is unlinked, and says why.
+    await this.deviceRevocation.markMissingSessionsRevoked(userId, userId);
 
     this.logger.log(
       JSON.stringify({
@@ -210,7 +232,16 @@ export class SessionsService {
         ? { userId, id: { not: currentSid }, expiresAt: { gt: now } }
         : { userId, expiresAt: { gt: now } };
 
+    const doomed = await this.prisma.session.findMany({
+      where,
+      select: { id: true },
+    });
     const { count } = await this.prisma.session.deleteMany({ where });
+    await this.blacklistSessions(
+      doomed.map((row) => row.id),
+      userId,
+    );
+    await this.deviceRevocation.markMissingSessionsRevoked(userId, userId);
 
     this.logger.log(
       JSON.stringify({
@@ -222,5 +253,46 @@ export class SessionsService {
     );
 
     return { revoked_count: count };
+  }
+
+  /**
+   * Cut the access JWTs of revoked sessions (they would otherwise live up to
+   * 8 h). Best effort: the session rows are already gone, so a cache outage
+   * must not fail the revoke (the db-session degraded mode covers that case).
+   */
+  private async blacklistSessions(
+    sessionIds: string[],
+    userId: string,
+  ): Promise<void> {
+    await Promise.all(
+      sessionIds.map((sid) =>
+        this.tokenBlacklist
+          .blacklistSession(sid, SESSION_JWT_TTL_SECONDS)
+          .catch((error: unknown) => {
+            this.logger.error(
+              JSON.stringify({
+                event: 'session_blacklist_failed',
+                userId,
+                sessionId: sid,
+                reason: error instanceof Error ? error.message : String(error),
+              }),
+            );
+          }),
+      ),
+    );
+  }
+
+  /** session id -> linked device id, for the sessions that belong to a device. */
+  private async deviceSessions(
+    sessionIds: string[],
+  ): Promise<Map<string, string>> {
+    if (sessionIds.length === 0) return new Map();
+    const devices = await this.prisma.linked_devices.findMany({
+      where: { session_id: { in: sessionIds } },
+      select: { session_id: true, linked_device_id: true },
+    });
+    return new Map(
+      devices.map((device) => [device.session_id, device.linked_device_id]),
+    );
   }
 }

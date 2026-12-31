@@ -1,0 +1,60 @@
+# Render Blueprint — canonical deployment config for sacdia-backend.
+# https://render.com/docs/blueprint-spec
+#
+# Mirrors the live Render service "API Sacdia" (Free plan, branch development,
+# auto-deploy after CI checks pass).
+#
+# The Free plan does NOT support preDeployCommand, so `prisma migrate deploy`
+# runs at the END of the build. That means a migration is applied while the
+# previous release is still serving traffic: every migration must be backwards
+# compatible with the code currently running (expand/contract, no destructive
+# change in the same release). Never replace it with `prisma db push`.
+#
+# Secrets (DATABASE_URL, DATABASE_DIRECT_URL, BETTER_AUTH_SECRET, QR_JWT_SECRET, TOTP_ENCRYPTION_KEY, REDIS_URL, R2_*, etc.) are
+# managed in the Render dashboard — sync: false keeps them out of this file.
+# See .env.example for the full catalog.
+
+services:
+  - type: web
+    name: API Sacdia
+    runtime: node
+    region: oregon
+    plan: free
+    branch: development
+    autoDeployTrigger: checksPass
+    buildCommand: corepack pnpm install --frozen-lockfile && NODE_OPTIONS=--max-old-space-size=4096 corepack pnpm run build && corepack pnpm exec prisma migrate deploy
+    startCommand: node --max-old-space-size=320 --max-semi-space-size=2 dist/src/main.js
+    healthCheckPath: /api/v1/health
+    # SIGTERM -> SIGKILL window (default 30 s). The OCR worker drains its
+    # in-flight job on shutdown and a Vision call can take ~40 s.
+    maxShutdownDelaySeconds: 90
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: TRUST_PROXY_HOPS
+        value: "1"
+      - key: SWAGGER_ENABLED
+        value: "false"
+      - key: AUTH_REJECT_SNAKE_CASE
+        value: "true"
+      - key: ALLOWED_ORIGINS
+        sync: false
+      - key: DATABASE_URL
+        sync: false
+      - key: DATABASE_DIRECT_URL
+        sync: false
+      - key: BETTER_AUTH_SECRET
+        sync: false
+      - key: QR_JWT_SECRET
+        sync: false
+      - key: ADMIN_PROXY_SECRET
+        sync: false
+      - key: TOTP_ENCRYPTION_KEY
+        sync: false
+      - key: REDIS_URL
+        sync: false
+      - key: INVESTITURE_EMAIL_ENABLED
+        value: "false"
+      # Presentation and reminder mail also stays off unless EMAIL_ENABLED=true.
+      # A queued job is skipped (investiture_email_disabled) if either switch
+      # is off before the provider is called. Skipped rows are not flushed later.

@@ -2,10 +2,10 @@ import {
   Controller,
   Get,
   Post,
-  Patch,
   Param,
   Query,
   Body,
+  HttpCode,
   UseGuards,
   Req,
   Res,
@@ -16,16 +16,29 @@ import {
   ApiOperation,
   ApiResponse,
   ApiBearerAuth,
-  ApiQuery,
   ApiParam,
   ApiProduces,
+  ApiQuery,
 } from '@nestjs/swagger';
 import type { Response } from 'express';
 import { QuarterlyReportsService } from './quarterly-reports.service';
 import { QuarterlyReportsPdfService } from './quarterly-reports-pdf.service';
-import { UpdateQuarterlyManualDataDto } from './dto';
-import { RequirePermissions } from '../common/decorators';
-import { JwtAuthGuard, PermissionsGuard } from '../common/guards';
+import { monthlyReportContentDisposition } from '../monthly-reports/monthly-report-download-filename';
+import {
+  GenerateQuarterlyReportDto,
+  ListQuarterlyReportsQueryDto,
+} from './dto';
+import {
+  AuthorizationResource,
+  ExactGlobalRoles,
+  RequirePermissions,
+} from '../common/decorators';
+import {
+  GlobalRolesGuard,
+  JwtAuthGuard,
+  PermissionsGuard,
+} from '../common/guards';
+import { GlobalRole } from '../common/authorization/roles';
 
 @ApiTags('quarterly-reports')
 @ApiBearerAuth()
@@ -43,37 +56,20 @@ export class QuarterlyReportsController {
 
   @Get('admin/quarterly-reports')
   @RequirePermissions('reports:read')
+  @AuthorizationResource({ type: 'active_assignment' })
   @ApiOperation({ summary: 'Listar informes trimestrales (admin)' })
-  @ApiQuery({ name: 'clubId', required: false, type: Number })
-  @ApiQuery({ name: 'year', required: false, type: Number })
-  @ApiQuery({ name: 'quarter', required: false, type: Number })
-  @ApiQuery({
-    name: 'status',
-    required: false,
-    enum: ['draft', 'finalized', 'archived'],
-  })
-  @ApiQuery({ name: 'page', required: false, type: Number })
-  @ApiQuery({ name: 'limit', required: false, type: Number })
   @ApiResponse({
     status: 200,
     description: 'Lista paginada de informes trimestrales',
   })
   async listAdmin(
-    @Query('clubId', new ParseIntPipe({ optional: true })) clubId?: number,
-    @Query('year', new ParseIntPipe({ optional: true })) year?: number,
-    @Query('quarter', new ParseIntPipe({ optional: true })) quarter?: number,
-    @Query('status') status?: string,
-    @Query('page', new ParseIntPipe({ optional: true })) page?: number,
-    @Query('limit', new ParseIntPipe({ optional: true })) limit?: number,
+    @Req() req: any,
+    @Query() query: ListQuarterlyReportsQueryDto,
   ) {
-    const data = await this.quarterlyReportsService.listForAdmin({
-      clubId,
-      year,
-      quarter,
-      status,
-      page,
-      limit,
-    });
+    const data = await this.quarterlyReportsService.listForAdmin(
+      req.user.sub,
+      query,
+    );
     return { status: 'success', data };
   }
 
@@ -83,31 +79,54 @@ export class QuarterlyReportsController {
 
   @Get('admin/quarterly-reports/:id')
   @RequirePermissions('reports:read')
+  @AuthorizationResource({ type: 'active_assignment' })
   @ApiOperation({ summary: 'Obtener informe trimestral por ID (admin)' })
   @ApiParam({ name: 'id', type: 'integer' })
   @ApiResponse({ status: 200, description: 'Informe trimestral' })
   @ApiResponse({ status: 404, description: 'No encontrado' })
-  async getAdmin(@Param('id', ParseIntPipe) id: number) {
+  async getAdmin(@Param('id', ParseIntPipe) id: number, @Req() req: any) {
+    await this.quarterlyReportsService.assertReportVisibleToActor(
+      req.user.sub,
+      id,
+    );
     const data = await this.quarterlyReportsService.getReport(id);
     return { status: 'success', data };
   }
 
   // ========================================
-  // ADMIN: Update manual data
+  // ADMIN: Generate on demand
   // ========================================
 
-  @Patch('admin/quarterly-reports/:id')
+  @Post('admin/quarterly-reports/generate')
+  @HttpCode(200)
   @RequirePermissions('reports:update')
+  @AuthorizationResource({ type: 'active_assignment' })
   @ApiOperation({
-    summary: 'Actualizar datos manuales del informe trimestral (admin)',
+    summary:
+      'Generar el informe trimestral de una sección de club y periodo (admin). Crea el informe si no existe; en borrador se recalcula en vivo, y si el periodo ya pasó la gracia se crea congelado (finalizado). Uno finalizado se devuelve sin cambios',
   })
-  @ApiParam({ name: 'id', type: 'integer' })
-  @ApiResponse({ status: 200, description: 'Datos actualizados' })
-  async updateManualData(
-    @Param('id', ParseIntPipe) id: number,
-    @Body() dto: UpdateQuarterlyManualDataDto,
-  ) {
-    const data = await this.quarterlyReportsService.updateManualData(id, dto);
+  @ApiResponse({
+    status: 200,
+    description: 'Informe trimestral (misma forma que GET por ID)',
+  })
+  @ApiResponse({ status: 400, description: 'Periodo futuro o datos inválidos' })
+  @ApiResponse({ status: 401, description: 'Missing or invalid JWT' })
+  @ApiResponse({
+    status: 403,
+    description:
+      'Sección fuera del alcance del usuario (su club, o una sección donde un rol de club no tiene asignación) o sin reports:update',
+  })
+  @ApiResponse({ status: 404, description: 'Sección no encontrada o inactiva' })
+  async generate(@Body() dto: GenerateQuarterlyReportDto, @Req() req: any) {
+    await this.quarterlyReportsService.assertSectionVisibleToActor(
+      req.user.sub,
+      dto.club_section_id,
+    );
+    const data = await this.quarterlyReportsService.generateOnDemand(
+      dto.club_section_id,
+      dto.ecclesiastical_year_id,
+      dto.quarter,
+    );
     return { status: 'success', data };
   }
 
@@ -116,28 +135,29 @@ export class QuarterlyReportsController {
   // ========================================
 
   @Post('admin/quarterly-reports/:id/regenerate')
+  @UseGuards(GlobalRolesGuard)
+  @ExactGlobalRoles(GlobalRole.SUPER_ADMIN, GlobalRole.ADMIN)
   @RequirePermissions('reports:update')
+  @AuthorizationResource({ type: 'active_assignment' })
   @ApiOperation({
-    summary: 'Regenerar datos calculados del informe trimestral (admin)',
+    summary:
+      'Recalcular el informe (admin global: super-admin y admin). Funciona también sobre uno finalizado y conserva su estado',
   })
   @ApiParam({ name: 'id', type: 'integer' })
-  @ApiResponse({ status: 200, description: 'Informe regenerado' })
-  async regenerate(@Param('id', ParseIntPipe) id: number) {
-    const data = await this.quarterlyReportsService.regenerate(id);
-    return { status: 'success', data };
-  }
-
-  // ========================================
-  // ADMIN: Finalize
-  // ========================================
-
-  @Post('admin/quarterly-reports/:id/finalize')
-  @RequirePermissions('reports:update')
-  @ApiOperation({ summary: 'Finalizar informe trimestral (admin)' })
-  @ApiParam({ name: 'id', type: 'integer' })
-  @ApiResponse({ status: 200, description: 'Informe finalizado' })
-  async finalize(@Param('id', ParseIntPipe) id: number, @Req() req: any) {
-    const data = await this.quarterlyReportsService.finalize(id, req.user.sub);
+  @ApiResponse({ status: 200, description: 'Informe recalculado' })
+  @ApiResponse({
+    status: 403,
+    description: 'Solo super-admin y admin pueden recalcular',
+  })
+  async regenerate(@Param('id', ParseIntPipe) id: number, @Req() req: any) {
+    await this.quarterlyReportsService.assertReportVisibleToActor(
+      req.user.sub,
+      id,
+    );
+    const data = await this.quarterlyReportsService.regenerate(
+      id,
+      req.user.sub,
+    );
     return { status: 'success', data };
   }
 
@@ -147,18 +167,32 @@ export class QuarterlyReportsController {
 
   @Get('admin/quarterly-reports/:id/pdf')
   @RequirePermissions('reports:download')
-  @ApiOperation({ summary: 'Descargar PDF del informe trimestral (admin)' })
+  @AuthorizationResource({ type: 'active_assignment' })
+  @ApiOperation({
+    summary:
+      'Descargar PDF del informe trimestral (admin). Una sección por informe. Nombre: informe-trimestral-{club}-{tipo de la sección}-{trimestre}-{año}.pdf',
+  })
   @ApiParam({ name: 'id', type: 'integer' })
   @ApiProduces('application/pdf')
   @ApiResponse({ status: 200, description: 'PDF del informe trimestral' })
   async downloadPdfAdmin(
     @Param('id', ParseIntPipe) id: number,
+    @Req() req: any,
     @Res() res: Response,
   ) {
-    const buffer = await this.quarterlyReportsPdfService.generatePdf(id);
+    await this.quarterlyReportsService.assertReportVisibleToActor(
+      req.user.sub,
+      id,
+    );
+    const buffer = await this.quarterlyReportsPdfService.generatePdf(
+      id,
+      await this.quarterlyReportsService.computedDataForPdf(id),
+    );
+    const filename =
+      await this.quarterlyReportsPdfService.resolveDownloadFilename(id);
     res.set({
       'Content-Type': 'application/pdf',
-      'Content-Disposition': `attachment; filename="informe-trimestral-${id}.pdf"`,
+      'Content-Disposition': monthlyReportContentDisposition(filename),
       'Content-Length': buffer.length,
     });
     res.end(buffer);
@@ -170,20 +204,45 @@ export class QuarterlyReportsController {
 
   @Get('clubs/:clubId/quarterly-reports')
   @RequirePermissions('reports:read')
+  @AuthorizationResource({
+    type: 'club',
+    clubIdParam: 'clubId',
+    pastorDistrict: true,
+  })
   @ApiOperation({
-    summary: 'Listar informes trimestrales de un club (usuario)',
+    summary:
+      'Listar informes trimestrales de un club (usuario): una fila por sección. Un rol de club ve solo las secciones donde tiene asignación vigente',
   })
   @ApiParam({ name: 'clubId', type: 'integer' })
-  @ApiQuery({ name: 'year', required: false, type: Number })
+  @ApiQuery({
+    name: 'ecclesiasticalYearId',
+    required: false,
+    type: Number,
+    description: 'Solo los trimestres de este año eclesiástico',
+  })
+  @ApiQuery({ name: 'sectionId', required: false, type: Number })
   @ApiResponse({
     status: 200,
-    description: 'Lista de informes trimestrales del club',
+    description: 'Lista de informes trimestrales del club, por sección',
   })
   async listForClub(
     @Param('clubId', ParseIntPipe) clubId: number,
-    @Query('year', new ParseIntPipe({ optional: true })) year?: number,
+    @Req() req: any,
+    @Query('ecclesiasticalYearId', new ParseIntPipe({ optional: true }))
+    ecclesiasticalYearId?: number,
+    @Query('sectionId', new ParseIntPipe({ optional: true }))
+    sectionId?: number,
   ) {
-    const data = await this.quarterlyReportsService.listForClub(clubId, year);
+    const sectionLimit =
+      await this.quarterlyReportsService.assertPeriodicReportsAccess(
+        req.user.sub,
+        { pastorDistrictGrant: req.pastorDistrictGrant === true },
+      );
+    const data = await this.quarterlyReportsService.listForClub(clubId, {
+      ecclesiasticalYearId,
+      sectionId,
+      sectionLimit,
+    });
     return { status: 'success', data };
   }
 
@@ -193,12 +252,35 @@ export class QuarterlyReportsController {
 
   @Get('clubs/:clubId/quarterly-reports/:id')
   @RequirePermissions('reports:read')
+  @AuthorizationResource({
+    type: 'club',
+    clubIdParam: 'clubId',
+    pastorDistrict: true,
+  })
   @ApiOperation({ summary: 'Obtener informe trimestral por ID (usuario)' })
   @ApiParam({ name: 'clubId', type: 'integer' })
   @ApiParam({ name: 'id', type: 'integer' })
   @ApiResponse({ status: 200, description: 'Informe trimestral' })
-  @ApiResponse({ status: 404, description: 'No encontrado' })
-  async getForClub(@Param('id', ParseIntPipe) id: number) {
+  @ApiResponse({
+    status: 404,
+    description:
+      'No encontrado, de otro club o de una sección donde el rol de club no tiene asignación',
+  })
+  async getForClub(
+    @Param('clubId', ParseIntPipe) clubId: number,
+    @Param('id', ParseIntPipe) id: number,
+    @Req() req: any,
+  ) {
+    const sectionLimit =
+      await this.quarterlyReportsService.assertPeriodicReportsAccess(
+        req.user.sub,
+        { pastorDistrictGrant: req.pastorDistrictGrant === true },
+      );
+    await this.quarterlyReportsService.assertReportBelongsToClub(
+      clubId,
+      id,
+      sectionLimit,
+    );
     const data = await this.quarterlyReportsService.getReport(id);
     return { status: 'success', data };
   }
@@ -209,19 +291,44 @@ export class QuarterlyReportsController {
 
   @Get('clubs/:clubId/quarterly-reports/:id/pdf')
   @RequirePermissions('reports:download')
-  @ApiOperation({ summary: 'Descargar PDF del informe trimestral (usuario)' })
+  @AuthorizationResource({
+    type: 'club',
+    clubIdParam: 'clubId',
+    pastorDistrict: true,
+  })
+  @ApiOperation({
+    summary:
+      'Descargar PDF del informe trimestral (usuario). Una sección por informe. Nombre: informe-trimestral-{club}-{tipo de la sección}-{trimestre}-{año}.pdf',
+  })
   @ApiParam({ name: 'clubId', type: 'integer' })
   @ApiParam({ name: 'id', type: 'integer' })
   @ApiProduces('application/pdf')
   @ApiResponse({ status: 200, description: 'PDF del informe trimestral' })
   async downloadPdfUser(
+    @Param('clubId', ParseIntPipe) clubId: number,
     @Param('id', ParseIntPipe) id: number,
+    @Req() req: any,
     @Res() res: Response,
   ) {
-    const buffer = await this.quarterlyReportsPdfService.generatePdf(id);
+    const sectionLimit =
+      await this.quarterlyReportsService.assertPeriodicReportsAccess(
+        req.user.sub,
+        { pastorDistrictGrant: req.pastorDistrictGrant === true },
+      );
+    await this.quarterlyReportsService.assertReportBelongsToClub(
+      clubId,
+      id,
+      sectionLimit,
+    );
+    const buffer = await this.quarterlyReportsPdfService.generatePdf(
+      id,
+      await this.quarterlyReportsService.computedDataForPdf(id),
+    );
+    const filename =
+      await this.quarterlyReportsPdfService.resolveDownloadFilename(id);
     res.set({
       'Content-Type': 'application/pdf',
-      'Content-Disposition': `attachment; filename="informe-trimestral-${id}.pdf"`,
+      'Content-Disposition': monthlyReportContentDisposition(filename),
       'Content-Length': buffer.length,
     });
     res.end(buffer);

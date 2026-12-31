@@ -1,6 +1,8 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { AnnualFoldersService } from '../annual-folders.service';
+import { AuthorizationContextService } from '../../common/services/authorization-context.service';
 import { PrismaService } from '../../prisma/prisma.service';
+import { AppNotFoundException } from '../../common/errors/app.exception';
 import { FILE_STORAGE_SERVICE } from '../../common/services/file-storage.service';
 import { ErrorCode } from '../../common/errors/error-codes';
 
@@ -99,6 +101,18 @@ const mockLFTemplate = {
   modified_at: new Date(),
 };
 
+function mockRankingConfig(maxPoints = 0) {
+  return {
+    annual_ranking_config_id: 'ranking-config-uuid',
+    components: [
+      {
+        component_key: 'annual_evidence_folder',
+        max_points: maxPoints,
+      },
+    ],
+  };
+}
+
 describe('AnnualFoldersService — resolveTemplateForClub (via createFolderForEnrollment)', () => {
   let service: AnnualFoldersService;
 
@@ -110,6 +124,13 @@ describe('AnnualFoldersService — resolveTemplateForClub (via createFolderForEn
     },
     folder_template_sections: {
       findMany: jest.fn(),
+      aggregate: jest.fn(),
+    },
+    annual_ranking_configs: {
+      findFirst: jest.fn(),
+    },
+    local_fields: {
+      findUnique: jest.fn(),
     },
     annual_folder_section_evaluations: {
       createMany: jest.fn(),
@@ -135,6 +156,12 @@ describe('AnnualFoldersService — resolveTemplateForClub (via createFolderForEn
     folder_templates: {
       findFirst: jest.fn(),
     },
+    club_types: {
+      findUnique: jest.fn(),
+    },
+    ecclesiastical_years: {
+      findUnique: jest.fn(),
+    },
     // Simulate $transaction by immediately executing the callback with mockTx.
     $transaction: jest.fn((cb: (tx: typeof mockTx) => Promise<unknown>) =>
       cb(mockTx),
@@ -158,11 +185,20 @@ describe('AnnualFoldersService — resolveTemplateForClub (via createFolderForEn
         AnnualFoldersService,
         { provide: PrismaService, useValue: mockPrismaService },
         { provide: FILE_STORAGE_SERVICE, useValue: mockFileStorageService },
+        { provide: AuthorizationContextService, useValue: {} },
       ],
     }).compile();
 
     service = module.get<AnnualFoldersService>(AnnualFoldersService);
 
+    // Default: labels used by ANNUAL_FOLDER_TEMPLATE_NO_MATCH messages
+    mockPrismaService.club_types.findUnique.mockResolvedValue({
+      name: 'Conquistadores',
+    });
+    mockPrismaService.ecclesiastical_years.findUnique.mockResolvedValue({
+      start_date: new Date('2025-10-01T00:00:00Z'),
+      end_date: new Date('2026-09-30T00:00:00Z'),
+    });
     // Default: no existing folder
     mockPrismaService.annual_folders.findUnique.mockResolvedValue(null);
     // Default: enrollment exists
@@ -179,6 +215,13 @@ describe('AnnualFoldersService — resolveTemplateForClub (via createFolderForEn
     });
     // Default: no template sections (overridden per test)
     mockTx.folder_template_sections.findMany.mockResolvedValue([]);
+    mockTx.folder_template_sections.aggregate.mockResolvedValue({
+      _sum: { max_points: 0 },
+    });
+    mockTx.annual_ranking_configs.findFirst.mockResolvedValue(
+      mockRankingConfig(0),
+    );
+    mockTx.local_fields.findUnique.mockResolvedValue({ union_id: 7 });
     // Default: createMany succeeds
     mockTx.annual_folder_section_evaluations.createMany.mockResolvedValue({
       count: 0,
@@ -248,6 +291,74 @@ describe('AnnualFoldersService — resolveTemplateForClub (via createFolderForEn
     });
   });
 
+  it('describes the missing template with club type name and year label instead of ids', async () => {
+    mockPrismaService.folder_templates.findFirst.mockResolvedValue(null);
+
+    const error = await service
+      .createFolderForEnrollment(ENROLLMENT_ID)
+      .catch((err: unknown) => err);
+
+    expect(error).toBeInstanceOf(AppNotFoundException);
+    expect((error as AppNotFoundException).getResponse().namedArgs).toEqual({
+      clubTypeId: 2,
+      yearId: 1,
+      clubTypeName: 'Conquistadores',
+      yearLabel: '2025-2026',
+    });
+  });
+
+  describe('getTemplateAvailabilityForEnrollment', () => {
+    it('reports the template as available when one resolves for the club', async () => {
+      mockPrismaService.folder_templates.findFirst.mockResolvedValueOnce(
+        mockUnionTemplate,
+      );
+
+      await expect(
+        service.getTemplateAvailabilityForEnrollment(ENROLLMENT_ID),
+      ).resolves.toEqual({
+        template_available: true,
+        club_type_name: 'Conquistadores',
+        year_label: '2025-2026',
+      });
+    });
+
+    it('reports the template as unavailable when neither union nor LF publishes one', async () => {
+      mockPrismaService.folder_templates.findFirst.mockResolvedValue(null);
+
+      await expect(
+        service.getTemplateAvailabilityForEnrollment(ENROLLMENT_ID),
+      ).resolves.toEqual({
+        template_available: false,
+        club_type_name: 'Conquistadores',
+        year_label: '2025-2026',
+      });
+    });
+
+    it('collapses the year label for a calendar ecclesiastical year', async () => {
+      mockPrismaService.ecclesiastical_years.findUnique.mockResolvedValue({
+        start_date: new Date('2026-01-01T00:00:00Z'),
+        end_date: new Date('2026-12-31T00:00:00Z'),
+      });
+      mockPrismaService.folder_templates.findFirst.mockResolvedValue(null);
+
+      await expect(
+        service.getTemplateAvailabilityForEnrollment(ENROLLMENT_ID),
+      ).resolves.toMatchObject({ year_label: '2026' });
+    });
+
+    it('reports the template as unavailable when the enrollment does not exist', async () => {
+      mockPrismaService.club_enrollments.findUnique.mockResolvedValue(null);
+
+      await expect(
+        service.getTemplateAvailabilityForEnrollment(ENROLLMENT_ID),
+      ).resolves.toEqual({
+        template_available: false,
+        club_type_name: null,
+        year_label: null,
+      });
+    });
+  });
+
   // ---------------------------------------------------------------
   // 4. Both exist → union wins (R-C5-2)
   // ---------------------------------------------------------------
@@ -313,6 +424,12 @@ describe('AnnualFoldersService — resolveTemplateForClub (via createFolderForEn
     mockPrismaService.folder_templates.findFirst.mockResolvedValueOnce(
       mockUnionTemplate,
     );
+    mockTx.folder_template_sections.aggregate.mockResolvedValue({
+      _sum: { max_points: 45 },
+    });
+    mockTx.annual_ranking_configs.findFirst.mockResolvedValue(
+      mockRankingConfig(45),
+    );
     mockTx.folder_template_sections.findMany.mockResolvedValue(mockSections);
     mockTx.annual_folder_section_evaluations.createMany.mockResolvedValue({
       count: 3,
@@ -341,6 +458,68 @@ describe('AnnualFoldersService — resolveTemplateForClub (via createFolderForEn
     });
     expect(createManyArg.data[1].max_points).toBe(20);
     expect(createManyArg.data[2].max_points).toBe(15);
+  });
+
+  it('blocks folder creation when template sections do not match ranking annual folder budget', async () => {
+    mockPrismaService.folder_templates.findFirst.mockResolvedValueOnce(
+      mockUnionTemplate,
+    );
+    mockTx.folder_template_sections.aggregate.mockResolvedValue({
+      _sum: { max_points: 45 },
+    });
+    mockTx.annual_ranking_configs.findFirst.mockResolvedValue(
+      mockRankingConfig(60),
+    );
+
+    await expect(
+      service.createFolderForEnrollment(ENROLLMENT_ID),
+    ).rejects.toMatchObject({
+      code: ErrorCode.ANNUAL_FOLDER_TEMPLATE_POINTS_MISMATCH,
+    });
+
+    expect(mockTx.annual_folders.create).not.toHaveBeenCalled();
+    expect(
+      mockTx.annual_folder_section_evaluations.createMany,
+    ).not.toHaveBeenCalled();
+  });
+
+  it('blocks folder creation when no effective ranking config exists', async () => {
+    mockPrismaService.folder_templates.findFirst.mockResolvedValueOnce(
+      mockUnionTemplate,
+    );
+    mockTx.annual_ranking_configs.findFirst.mockResolvedValue(null);
+
+    await expect(
+      service.createFolderForEnrollment(ENROLLMENT_ID),
+    ).rejects.toMatchObject({
+      code: ErrorCode.ANNUAL_FOLDER_TEMPLATE_RANKING_CONFIG_REQUIRED,
+    });
+
+    expect(mockTx.annual_folders.create).not.toHaveBeenCalled();
+  });
+  // ---------------------------------------------------------------
+  // Folder totals start from the template budget
+  // ---------------------------------------------------------------
+  it('stores the template max points on the new folder', async () => {
+    mockPrismaService.folder_templates.findFirst.mockResolvedValueOnce(
+      mockUnionTemplate,
+    );
+    mockTx.folder_template_sections.findMany.mockResolvedValue([
+      { section_id: 'section-a', max_points: 800 },
+      { section_id: 'section-b', max_points: 500 },
+    ]);
+    mockTx.folder_template_sections.aggregate.mockResolvedValue({
+      _sum: { max_points: 1300 },
+    });
+    mockTx.annual_ranking_configs.findFirst.mockResolvedValue(
+      mockRankingConfig(1300),
+    );
+
+    await service.createFolderForEnrollment(ENROLLMENT_ID);
+
+    const createArg = mockTx.annual_folders.create.mock.calls[0][0];
+    expect(createArg.data.total_max_points).toBe(1300);
+    expect(createArg.data.total_earned_points).toBe(0);
   });
 });
 
@@ -413,6 +592,13 @@ describe('AnnualFoldersService — resolveCamporeeLinkageForEnrollment (CAMP-1)'
     },
     folder_template_sections: {
       findMany: jest.fn(),
+      aggregate: jest.fn(),
+    },
+    annual_ranking_configs: {
+      findFirst: jest.fn(),
+    },
+    local_fields: {
+      findUnique: jest.fn(),
     },
     annual_folder_section_evaluations: {
       createMany: jest.fn(),
@@ -461,6 +647,7 @@ describe('AnnualFoldersService — resolveCamporeeLinkageForEnrollment (CAMP-1)'
           provide: FILE_STORAGE_SERVICE,
           useValue: mockFileStorageCamp,
         },
+        { provide: AuthorizationContextService, useValue: {} },
       ],
     }).compile();
 
@@ -489,6 +676,13 @@ describe('AnnualFoldersService — resolveCamporeeLinkageForEnrollment (CAMP-1)'
       mockCampEnrollment,
     );
     mockTxCamp.folder_template_sections.findMany.mockResolvedValue([]);
+    mockTxCamp.folder_template_sections.aggregate.mockResolvedValue({
+      _sum: { max_points: 0 },
+    });
+    mockTxCamp.annual_ranking_configs.findFirst.mockResolvedValue(
+      mockRankingConfig(0),
+    );
+    mockTxCamp.local_fields.findUnique.mockResolvedValue({ union_id: 7 });
     mockTxCamp.annual_folder_section_evaluations.createMany.mockResolvedValue({
       count: 0,
     });

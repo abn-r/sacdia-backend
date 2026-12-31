@@ -5,13 +5,14 @@ import {
   IsIn,
   IsNotEmpty,
   IsUUID,
-  MaxLength,
+  Min,
 } from 'class-validator';
+import { MaxLengthIfString } from '../../common/validation/max-length-if-string.decorator';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 
 /**
  * DTO for registering a member in a camporee
- * Supports both local and union-level registrations with optional insurance
+ * Supports both local and union-level registrations with mandatory insurance.
  */
 export class RegisterMemberDto {
   @ApiProperty({
@@ -22,15 +23,17 @@ export class RegisterMemberDto {
   @IsNotEmpty()
   declare user_id: string;
 
-  @ApiProperty({
-    description: 'Tipo de camporee (local o unión)',
+  @ApiPropertyOptional({
+    description:
+      'Tipo de camporee (deprecated). El backend lo infiere desde el endpoint local/unión.',
     example: 'local',
     enum: ['local', 'union'],
   })
+  @IsOptional()
   @IsString()
   @IsIn(['local', 'union'])
-  @MaxLength(50)
-  declare camporee_type: 'local' | 'union';
+  @MaxLengthIfString(50)
+  camporee_type?: 'local' | 'union';
 
   @ApiPropertyOptional({
     description: 'Nombre del club (requerido para registros de nivel unión)',
@@ -38,14 +41,14 @@ export class RegisterMemberDto {
   })
   @IsOptional()
   @IsString()
-  @MaxLength(255)
+  @MaxLengthIfString(255)
   club_name?: string;
 
-  @ApiPropertyOptional({
+  @ApiProperty({
     description: 'ID del seguro del miembro (referencia a member_insurances)',
     example: 123,
   })
-  @IsOptional()
   @IsInt()
-  insurance_id?: number;
+  @Min(1)
+  declare insurance_id: number;
 }

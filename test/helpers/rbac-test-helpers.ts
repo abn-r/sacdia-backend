@@ -1,4 +1,5 @@
 import { JwtService } from '@nestjs/jwt';
+import { accessJwtClaims } from '../../src/common/constants/jwt-audiences';
 import type { AuthorizationSnapshot } from '../../src/common/services/authorization-context.service';
 
 type AuthorizationFixtureOptions = {
@@ -10,6 +11,7 @@ type AuthorizationFixtureOptions = {
   clubId?: number;
   clubName?: string;
   clubSectionId?: number;
+  clubTypeId?: number;
   clubTypeName?: string | null;
   localFieldId?: number;
   localFieldName?: string;
@@ -21,7 +23,9 @@ type AuthorizationFixtureOptions = {
 
 export function ensureTestJwtSecret() {
   process.env.BETTER_AUTH_SECRET =
-    process.env.BETTER_AUTH_SECRET || 'test-secret';
+    process.env.BETTER_AUTH_SECRET || 'test-better-auth-secret-32chars!!';
+  process.env.QR_JWT_SECRET =
+    process.env.QR_JWT_SECRET || 'test-qr-jwt-secret-32-chars-xxxx';
 }
 
 export function createTestJwtService() {
@@ -31,12 +35,33 @@ export function createTestJwtService() {
   });
 }
 
+/**
+ * Nest TestingModule cannot rebind APP_GUARD via overrideGuard(PermissionsGuard).
+ * Suites that already mock that guard set this flag for the real APP_GUARD instance.
+ * Restore after the suite so later e2e files still exercise the real guard.
+ */
+export function useE2ePermissionsPassthrough() {
+  const previous = process.env.E2E_PASSTHROUGH_PERMISSIONS;
+
+  beforeAll(() => {
+    process.env.E2E_PASSTHROUGH_PERMISSIONS = 'true';
+  });
+
+  afterAll(() => {
+    if (previous === undefined) {
+      delete process.env.E2E_PASSTHROUGH_PERMISSIONS;
+    } else {
+      process.env.E2E_PASSTHROUGH_PERMISSIONS = previous;
+    }
+  });
+}
+
 export function createBearerToken(
   jwtService: JwtService,
   sub: string,
   email = `${sub}@test.local`,
 ) {
-  return jwtService.sign({ sub, email });
+  return jwtService.sign({ sub, email, ...accessJwtClaims() });
 }
 
 export function buildAuthorizationSnapshot(
@@ -82,6 +107,7 @@ export function buildAuthorizationSnapshot(
           },
           section: {
             club_section_id: options.clubSectionId ?? 1,
+            club_type_id: options.clubTypeId ?? 1,
             club_type_name: options.clubTypeName ?? 'Conquistadores',
           },
           scope: globalScope,

@@ -1,16 +1,110 @@
-import { Injectable } from '@nestjs/common';
+import { Inject, Injectable, Logger } from '@nestjs/common';
+import 'multer';
 import { PrismaService } from '../prisma/prisma.service';
 import { CreateItemDto } from './dto/create-item.dto';
 import { UpdateItemDto } from './dto/update-item.dto';
-import { AppNotFoundException } from '../common/errors/app.exception';
+import {
+  AppBadRequestException,
+  AppInternalServerErrorException,
+  AppNotFoundException,
+} from '../common/errors/app.exception';
 import { ErrorCode } from '../common/errors/error-codes';
 import { TranslationService } from '../common/services/translation.service';
+import {
+  FILE_STORAGE_SERVICE,
+  StorageBucketAlias,
+} from '../common/services/file-storage.service';
+import type { FileStorageService } from '../common/services/file-storage.service';
+import {
+  CatalogCacheService,
+  CATALOG_CACHE_KEYS,
+} from '../catalogs/catalog-cache.service';
+import { decodeMultipartFileName } from '../common/utils/multipart-file-name';
+import { setAuditClubId } from '../audit-logs/audit-request-context';
+import { findSectionReference } from '../common/reference-data/reference-data';
+import { signMemberPhoto } from '../common/services/member-photo';
+
+type InventoryEvidenceRow = {
+  inventory_evidence_file_id: number;
+  inventory_id: number;
+  file_url: string;
+  file_name: string;
+  file_type: string;
+  file_size: number | null;
+  uploaded_by_id: string;
+  uploaded_at: Date;
+  active: boolean;
+};
+
+type InventoryEvidenceResponse = {
+  evidence_id: number;
+  inventory_id: number;
+  url: string;
+  file_name: string;
+  file_type: string;
+  file_size: number | null;
+  uploaded_by_id: string;
+  uploaded_at: Date;
+  active: boolean;
+};
+
+type InventoryExtendedRow = {
+  condition?: string | null;
+  serial_number?: string | null;
+  purchase_date?: Date | null;
+  estimated_value?: { toNumber(): number } | number | null;
+  location?: string | null;
+  assigned_to?: string | null;
+  notes?: string | null;
+};
+
+/** Extended fields compared/persisted on update, in the order they are logged. */
+const EXTENDED_STRING_FIELDS = [
+  'serial_number',
+  'location',
+  'assigned_to',
+  'notes',
+] as const;
+
+function toIsoDate(value: Date | null | undefined): string | null {
+  return value ? value.toISOString().slice(0, 10) : null;
+}
+
+function toNumberOrNull(
+  value: { toNumber(): number } | number | null | undefined,
+): number | null {
+  if (value === null || value === undefined) return null;
+  return typeof value === 'number' ? value : value.toNumber();
+}
+
+/**
+ * Response shape for the extended item fields. `estimated_value` is a JSON
+ * number (Prisma returns a Decimal) and `purchase_date` is a YYYY-MM-DD string.
+ */
+function serializeExtendedFields(item: InventoryExtendedRow) {
+  return {
+    condition: item.condition ?? 'bueno',
+    serial_number: item.serial_number ?? null,
+    purchase_date: toIsoDate(item.purchase_date),
+    estimated_value: toNumberOrNull(item.estimated_value),
+    location: item.location ?? null,
+    assigned_to: item.assigned_to ?? null,
+    notes: item.notes ?? null,
+  };
+}
 
 @Injectable()
 export class InventoryService {
+  private readonly logger = new Logger(InventoryService.name);
+  private static readonly MAX_EVIDENCE_FILES = 3;
+  private static readonly EVIDENCE_URL_TTL_SECONDS = 15 * 60;
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly translationService: TranslationService,
+    private readonly catalogCache: CatalogCacheService,
+    @Inject(FILE_STORAGE_SERVICE)
+    private readonly fileStorage: FileStorageService,
   ) {}
 
   // ========================================
@@ -18,44 +112,23 @@ export class InventoryService {
   // ========================================
 
   /**
-   * Listar items del inventario de un club.
+   * Listar items del inventario de una instancia/sección de club.
    *
-   * @param clubId       ID del club (clubs.club_id). Los items se agrupan en
-   *                     secciones cuyo main_club_id apunta a este club.
-   * @param categoryId   Filtro opcional por categoría.
-   * @param userSectionId
-   *   - `null`    → admin / bypass: devuelve items de TODAS las secciones del club.
-   *   - `number`  → miembro: filtra estrictamente a esa sección (RBAC).
+   * @param clubSectionId ID de la sección operativa (`club_sections.club_section_id`).
+   *                      El nombre legacy del path param es `clubId`, pero el
+   *                      guard de permisos resuelve ese segmento como sección.
+   * @param categoryId    Filtro opcional por categoría.
    */
-  async findAllByClub(
-    clubId: number,
-    categoryId?: number,
-    userSectionId?: number | null,
-  ) {
-    // Construir el filtro de sección según el perfil del usuario.
-    // club_inventory → club_sections (via club_section_id) → clubs (via main_club_id)
-    let sectionFilter: any;
+  async findAllByClub(clubSectionId: number, categoryId?: number) {
+    const section = await findSectionReference(this.prisma, clubSectionId);
 
-    if (userSectionId == null) {
-      // Admin / bypass: todos los items de las secciones que pertenecen a este club.
-      sectionFilter = {
-        club_sections: {
-          main_club_id: clubId,
-        },
-      };
-    } else {
-      // Miembro con sección asignada: solo items de su sección (y que ésta sea del club correcto).
-      sectionFilter = {
-        club_section_id: userSectionId,
-        club_sections: {
-          main_club_id: clubId,
-        },
-      };
+    if (!section) {
+      throw new AppNotFoundException(ErrorCode.INVENTORY_SECTION_NOT_FOUND);
     }
 
     const whereClause: any = {
       active: true,
-      ...sectionFilter,
+      club_section_id: clubSectionId,
       ...(categoryId && { inventory_category_id: categoryId }),
     };
 
@@ -64,6 +137,37 @@ export class InventoryService {
       orderBy: [{ inventory_category_id: 'asc' }, { name: 'asc' }],
     });
 
+    return {
+      data: await this.serializeItems(items),
+      meta: {
+        total_items: items.length,
+        total_value_estimated: null,
+        club_id: section.main_club_id,
+        club_section_id: section.club_section_id,
+      },
+    };
+  }
+
+  /**
+   * Item list shape shared by the section list and the club overview:
+   * translated category, extended fields and signed evidence URLs. Two
+   * queries regardless of the number of items (categories, evidences).
+   */
+  async serializeItems(
+    items: Array<
+      InventoryExtendedRow & {
+        club_inventory_id: number;
+        name: string;
+        description: string | null;
+        inventory_category_id: number | null;
+        amount: number | null;
+        club_section_id: number | null;
+        active: boolean;
+        created_at: Date | null;
+        modified_at: Date | null;
+      }
+    >,
+  ) {
     // Obtener categorías únicas
     const locale = this.translationService.getCurrentLocale();
     const categoryIds = [
@@ -90,37 +194,34 @@ export class InventoryService {
     const categoryMap = new Map(
       translatedCategories.map((c) => [c.inventory_category_id, c]),
     );
+    const evidencesByInventoryId = await this.getEvidenceMap(
+      items.map((item) => item.club_inventory_id),
+    );
 
-    return {
-      data: items.map((item) => {
-        const category = item.inventory_category_id
-          ? categoryMap.get(item.inventory_category_id)
-          : null;
-        return {
-          inventory_id: item.club_inventory_id,
-          name: item.name,
-          description: item.description,
-          inventory_category_id: item.inventory_category_id,
-          category: category
-            ? {
-                category_id: category.inventory_category_id,
-                name: category.name,
-              }
-            : null,
-          amount: item.amount,
-          club_section_id: item.club_section_id,
-          active: item.active,
-          created_at: item.created_at,
-          updated_at: item.modified_at,
-        };
-      }),
-      meta: {
-        total_items: items.length,
-        total_value_estimated: null,
-        club_id: clubId,
-        ...(userSectionId != null && { club_section_id: userSectionId }),
-      },
-    };
+    return items.map((item) => {
+      const category = item.inventory_category_id
+        ? categoryMap.get(item.inventory_category_id)
+        : null;
+      return {
+        inventory_id: item.club_inventory_id,
+        name: item.name,
+        description: item.description,
+        inventory_category_id: item.inventory_category_id,
+        category: category
+          ? {
+              category_id: category.inventory_category_id,
+              name: category.name,
+            }
+          : null,
+        amount: item.amount,
+        club_section_id: item.club_section_id,
+        ...serializeExtendedFields(item),
+        active: item.active,
+        created_at: item.created_at,
+        updated_at: item.modified_at,
+        evidences: evidencesByInventoryId.get(item.club_inventory_id) ?? [],
+      };
+    });
   }
 
   /**
@@ -169,6 +270,11 @@ export class InventoryService {
       }
     }
 
+    const evidences = await this.getEvidenceForInventory(inventoryId);
+    const history = await this.getInventoryHistory(item.club_inventory_id);
+    const createdBy = this.getHistoryActor(history, 'CREATE');
+    const modifiedBy = this.getHistoryActor(history, 'UPDATE');
+
     return {
       inventory_id: item.club_inventory_id,
       name: item.name,
@@ -177,10 +283,17 @@ export class InventoryService {
       category,
       amount: item.amount,
       club_section_id: item.club_section_id,
+      ...serializeExtendedFields(item),
       active: item.active,
       created_at: item.created_at,
       updated_at: item.modified_at,
-      history: await this.getInventoryHistory(item.club_inventory_id),
+      created_by: createdBy,
+      created_by_name: this.formatHistoryActorName(createdBy),
+      modified_by: modifiedBy,
+      modified_by_name: this.formatHistoryActorName(modifiedBy),
+      evidences,
+      photo_url: evidences[0]?.url ?? null,
+      history,
     };
   }
 
@@ -205,6 +318,7 @@ export class InventoryService {
     if (!section) {
       throw new AppNotFoundException(ErrorCode.INVENTORY_SECTION_NOT_FOUND);
     }
+    setAuditClubId(section.main_club_id);
 
     // Crear item
     const item = await this.prisma.club_inventory.create({
@@ -214,6 +328,13 @@ export class InventoryService {
         inventory_category_id: dto.inventory_category_id,
         amount: dto.amount,
         club_section_id: clubSectionId,
+        ...(dto.condition !== undefined && { condition: dto.condition }),
+        serial_number: dto.serial_number ?? null,
+        purchase_date: this.parsePurchaseDate(dto.purchase_date),
+        estimated_value: dto.estimated_value ?? null,
+        location: dto.location ?? null,
+        assigned_to: dto.assigned_to ?? null,
+        notes: dto.notes ?? null,
         active: true,
       },
     });
@@ -239,9 +360,12 @@ export class InventoryService {
       },
       amount: item.amount,
       club_section_id: item.club_section_id,
+      ...serializeExtendedFields(item),
       active: item.active,
       created_at: item.created_at,
       updated_at: item.modified_at,
+      evidences: [],
+      photo_url: null,
     };
   }
 
@@ -252,11 +376,13 @@ export class InventoryService {
     // Verificar que el item existe
     const existingItem = await this.prisma.club_inventory.findUnique({
       where: { club_inventory_id: inventoryId },
+      include: { club_sections: { select: { main_club_id: true } } },
     });
 
     if (!existingItem) {
       throw new AppNotFoundException(ErrorCode.INVENTORY_NOT_FOUND);
     }
+    setAuditClubId(existingItem.club_sections?.main_club_id);
 
     // Si se actualiza la categoría, validar que existe
     if (dto.inventory_category_id) {
@@ -310,6 +436,52 @@ export class InventoryService {
       });
     }
 
+    // Campos extendidos: undefined = sin cambio, null = limpiar (excepto condition)
+    const extendedData: Record<string, unknown> = {};
+    if (dto.condition !== undefined) {
+      extendedData.condition = dto.condition;
+      if (dto.condition !== existingItem.condition) {
+        changes.push({
+          field: 'condition',
+          oldValue: existingItem.condition ?? null,
+          newValue: dto.condition,
+        });
+      }
+    }
+    for (const field of EXTENDED_STRING_FIELDS) {
+      const next = dto[field];
+      if (next === undefined) continue;
+      extendedData[field] = next;
+      const previous = existingItem[field] ?? null;
+      if (next !== previous) {
+        changes.push({ field, oldValue: previous, newValue: next });
+      }
+    }
+    if (dto.purchase_date !== undefined) {
+      extendedData.purchase_date = this.parsePurchaseDate(dto.purchase_date);
+      const previous = toIsoDate(existingItem.purchase_date);
+      const next = dto.purchase_date ?? null;
+      if (next !== previous) {
+        changes.push({
+          field: 'purchase_date',
+          oldValue: previous,
+          newValue: next,
+        });
+      }
+    }
+    if (dto.estimated_value !== undefined) {
+      extendedData.estimated_value = dto.estimated_value;
+      const previous = toNumberOrNull(existingItem.estimated_value);
+      const next = dto.estimated_value ?? null;
+      if (next !== previous) {
+        changes.push({
+          field: 'estimated_value',
+          oldValue: previous === null ? null : String(previous),
+          newValue: next === null ? null : String(next),
+        });
+      }
+    }
+
     // Actualizar item
     const item = await this.prisma.club_inventory.update({
       where: { club_inventory_id: inventoryId },
@@ -320,6 +492,7 @@ export class InventoryService {
           inventory_category_id: dto.inventory_category_id,
         }),
         ...(dto.amount !== undefined && { amount: dto.amount }),
+        ...extendedData,
       },
     });
 
@@ -354,10 +527,85 @@ export class InventoryService {
       category,
       amount: item.amount,
       club_section_id: item.club_section_id,
+      ...serializeExtendedFields(item),
       active: item.active,
       created_at: item.created_at,
       updated_at: item.modified_at,
+      evidences: await this.getEvidenceForInventory(item.club_inventory_id),
     };
+  }
+
+  /** YYYY-MM-DD -> Date at UTC midnight (Prisma maps it to a DATE column). */
+  private parsePurchaseDate(value: string | null | undefined): Date | null {
+    return value ? new Date(`${value}T00:00:00.000Z`) : null;
+  }
+
+  async uploadEvidence(
+    inventoryId: number,
+    performedBy: string,
+    file: Express.Multer.File | undefined,
+  ) {
+    if (!file?.buffer) {
+      throw new AppBadRequestException(
+        ErrorCode.INVENTORY_EVIDENCE_FILE_REQUIRED,
+      );
+    }
+
+    const item = await this.prisma.club_inventory.findUnique({
+      where: { club_inventory_id: inventoryId },
+      select: { club_inventory_id: true },
+    });
+
+    if (!item) {
+      throw new AppNotFoundException(ErrorCode.INVENTORY_NOT_FOUND);
+    }
+
+    const evidenceClient = this.inventoryEvidenceClient();
+    const activeCount = await evidenceClient.count({
+      where: { inventory_id: inventoryId, active: true },
+    });
+
+    if (activeCount >= InventoryService.MAX_EVIDENCE_FILES) {
+      throw new AppBadRequestException(
+        ErrorCode.INVENTORY_EVIDENCE_LIMIT_EXCEEDED,
+      );
+    }
+
+    const extension = this.resolveFileExtension(file);
+    const objectKey = `inventory/${inventoryId}/evidence-${Date.now()}.${extension}`;
+    const uploaded = await this.fileStorage.upload(
+      StorageBucketAlias.EVIDENCE_FILES,
+      objectKey,
+      file.buffer,
+      { contentType: file.mimetype },
+    );
+
+    try {
+      const created = await evidenceClient.create({
+        data: {
+          inventory_id: inventoryId,
+          file_url: uploaded.url,
+          file_name: decodeMultipartFileName(file.originalname) || objectKey,
+          file_type: file.mimetype,
+          file_size: file.size,
+          uploaded_by_id: performedBy,
+          active: true,
+        },
+      });
+
+      return this.mapEvidenceRow(created);
+    } catch (error) {
+      await this.fileStorage
+        .deleteMany(StorageBucketAlias.EVIDENCE_FILES, [uploaded.key])
+        .catch((deleteError) =>
+          this.logger.warn(
+            'Failed to cleanup inventory evidence after DB error',
+            deleteError,
+          ),
+        );
+      this.logger.error('Inventory evidence DB create failed', error);
+      throw new AppInternalServerErrorException(ErrorCode.R2_UPLOAD_FAILED);
+    }
   }
 
   /**
@@ -366,11 +614,13 @@ export class InventoryService {
   async delete(inventoryId: number, performedBy: string) {
     const item = await this.prisma.club_inventory.findUnique({
       where: { club_inventory_id: inventoryId },
+      include: { club_sections: { select: { main_club_id: true } } },
     });
 
     if (!item) {
       throw new AppNotFoundException(ErrorCode.INVENTORY_NOT_FOUND);
     }
+    setAuditClubId(item.club_sections?.main_club_id);
 
     await this.prisma.club_inventory.update({
       where: { club_inventory_id: inventoryId },
@@ -387,6 +637,95 @@ export class InventoryService {
     return {
       message: 'Inventory item deleted successfully',
     };
+  }
+
+  private inventoryEvidenceClient() {
+    return (
+      this.prisma as unknown as {
+        inventory_evidence_files: {
+          count(args: unknown): Promise<number>;
+          create(args: unknown): Promise<InventoryEvidenceRow>;
+          findMany(args: unknown): Promise<InventoryEvidenceRow[]>;
+        };
+      }
+    ).inventory_evidence_files;
+  }
+
+  private async getEvidenceMap(inventoryIds: number[]) {
+    const map = new Map<number, InventoryEvidenceResponse[]>();
+    const uniqueIds = [...new Set(inventoryIds)].filter((id) => id > 0);
+    if (uniqueIds.length === 0) return map;
+
+    const rows = await this.inventoryEvidenceClient().findMany({
+      where: {
+        inventory_id: { in: uniqueIds },
+        active: true,
+      },
+      orderBy: { uploaded_at: 'asc' },
+    });
+
+    for (const row of rows) {
+      const mapped = await this.mapEvidenceRow(row);
+      const current = map.get(row.inventory_id) ?? [];
+      current.push(mapped);
+      map.set(row.inventory_id, current);
+    }
+
+    return map;
+  }
+
+  private async getEvidenceForInventory(inventoryId: number) {
+    const rows = await this.inventoryEvidenceClient().findMany({
+      where: { inventory_id: inventoryId, active: true },
+      orderBy: { uploaded_at: 'asc' },
+    });
+
+    return Promise.all(rows.map((row) => this.mapEvidenceRow(row)));
+  }
+
+  private async mapEvidenceRow(
+    row: InventoryEvidenceRow,
+  ): Promise<InventoryEvidenceResponse> {
+    return {
+      evidence_id: row.inventory_evidence_file_id,
+      inventory_id: row.inventory_id,
+      url: await this.resolveEvidenceUrl(row.file_url),
+      file_name: row.file_name,
+      file_type: row.file_type,
+      file_size: row.file_size,
+      uploaded_by_id: row.uploaded_by_id,
+      uploaded_at: row.uploaded_at,
+      active: row.active,
+    };
+  }
+
+  private async resolveEvidenceUrl(value: string) {
+    try {
+      return await this.fileStorage.getSignedDownloadUrl(
+        StorageBucketAlias.EVIDENCE_FILES,
+        value,
+        {
+          expiresInSeconds: InventoryService.EVIDENCE_URL_TTL_SECONDS,
+        },
+      );
+    } catch (error) {
+      this.logger.warn(
+        'Failed to resolve signed inventory evidence URL; returning stored value',
+        error,
+      );
+      return value;
+    }
+  }
+
+  private resolveFileExtension(file: Express.Multer.File) {
+    const mimeToExt: Record<string, string> = {
+      'image/jpeg': 'jpg',
+      'image/jpg': 'jpg',
+      'image/png': 'png',
+      'image/webp': 'webp',
+    };
+
+    return mimeToExt[file.mimetype] ?? 'jpg';
   }
 
   // ========================================
@@ -441,24 +780,62 @@ export class InventoryService {
             user_id: true,
             name: true,
             paternal_last_name: true,
+            user_image: true,
           },
         },
       },
     });
 
-    return records.map((r) => ({
-      history_id: r.history_id,
-      action: r.action,
-      field_changed: r.field_changed,
-      old_value: r.old_value,
-      new_value: r.new_value,
+    return Promise.all(
+      records.map(async (r) => ({
+        history_id: r.history_id,
+        action: r.action,
+        field_changed: r.field_changed,
+        old_value: r.old_value,
+        new_value: r.new_value,
+        performed_by: {
+          user_id: r.users.user_id,
+          name: r.users.name,
+          paternal_last_name: r.users.paternal_last_name,
+          avatar_url: await signMemberPhoto(
+            this.fileStorage,
+            r.users.user_image,
+          ),
+        },
+        created_at: r.created_at,
+      })),
+    );
+  }
+
+  private getHistoryActor(
+    history: Array<{
+      action: string;
       performed_by: {
-        user_id: r.users.user_id,
-        name: r.users.name,
-        paternal_last_name: r.users.paternal_last_name,
-      },
-      created_at: r.created_at,
-    }));
+        user_id: string;
+        name: string | null;
+        paternal_last_name: string | null;
+        avatar_url?: string | null;
+      } | null;
+    }>,
+    action: 'CREATE' | 'UPDATE' | 'DELETE',
+  ) {
+    return (
+      history.find((record) => record.action === action)?.performed_by ?? null
+    );
+  }
+
+  private formatHistoryActorName(
+    actor: {
+      name: string | null;
+      paternal_last_name: string | null;
+    } | null,
+  ) {
+    if (!actor) return null;
+    const fullName = [actor.name, actor.paternal_last_name]
+      .filter((value): value is string => Boolean(value?.trim()))
+      .join(' ')
+      .trim();
+    return fullName || null;
   }
 
   // ========================================
@@ -470,11 +847,13 @@ export class InventoryService {
    * Nota: Este endpoint debería estar en CatalogsService pero lo incluyo aquí por completitud
    */
   async findAllCategories() {
-    const categories = await this.prisma.inventory_categories.findMany({
-      where: { active: true },
-      orderBy: { name: 'asc' },
-    });
-
-    return categories;
+    return this.catalogCache.getOrSet(
+      CATALOG_CACHE_KEYS.INVENTORY_CATEGORIES,
+      () =>
+        this.prisma.inventory_categories.findMany({
+          where: { active: true },
+          orderBy: { name: 'asc' },
+        }),
+    );
   }
 }

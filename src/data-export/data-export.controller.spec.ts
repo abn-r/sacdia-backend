@@ -2,7 +2,7 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { DataExportController } from './data-export.controller';
 import { DataExportService } from './data-export.service';
 import { JwtAuthGuard } from '../common/guards';
-import { ThrottlerGuard } from '@nestjs/throttler';
+import { UserAwareThrottlerGuard } from '../config/user-aware-throttler.guard';
 
 const mockDataExportService = {
   requestExport: jest.fn(),
@@ -10,9 +10,14 @@ const mockDataExportService = {
   getDownloadUrl: jest.fn(),
 };
 
-const mockReq = (sub: string, headers: Record<string, string> = {}) => ({
+const mockReq = (
+  sub: string,
+  headers: Record<string, string> = {},
+  ip = '203.0.113.45',
+) => ({
   user: { sub, email: 'user@test.com' },
   headers,
+  ip,
   socket: { remoteAddress: '127.0.0.1' },
 });
 
@@ -35,7 +40,7 @@ describe('DataExportController', () => {
     })
       .overrideGuard(JwtAuthGuard)
       .useValue({ canActivate: () => true })
-      .overrideGuard(ThrottlerGuard)
+      .overrideGuard(UserAwareThrottlerGuard)
       .useValue({ canActivate: () => true })
       .compile();
 
@@ -104,7 +109,7 @@ describe('DataExportController', () => {
       expect(mockDataExportService.getDownloadUrl).toHaveBeenCalledWith(
         'user-1',
         'exp-1',
-        '10.0.0.1',
+        '203.0.113.45',
       );
     });
   });

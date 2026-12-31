@@ -1,10 +1,10 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
-import {
-  FILE_STORAGE_SERVICE,
-  StorageBucketAlias,
-} from '../common/services/file-storage.service';
+import { FILE_STORAGE_SERVICE } from '../common/services/file-storage.service';
 import type { FileStorageService } from '../common/services/file-storage.service';
+import { ClassRequirementEligibilityService } from '../classes/class-requirement-eligibility.service';
+import { businessToday } from '../common/clock/business-today';
+import { signMemberPhoto } from '../common/services/member-photo';
 
 export interface UpcomingActivityDto {
   id: number;
@@ -24,14 +24,23 @@ export interface DashboardSummaryDto {
   user_role: string | null;
   current_class_name: string | null;
   current_class_id: number | null;
+  /** `investiture_status` of the current-class enrollment (e.g. INVESTIDO). */
+  investiture_status: string | null;
   class_progress: number;
   honors_completed: number;
   honors_in_progress: number;
   upcoming_activities: UpcomingActivityDto[];
 }
 
-// Signed URL TTL matches the one used by AuthService (5 minutes).
-const AVATAR_SIGNED_URL_TTL_SECONDS = 300;
+export interface DashboardSummaryOptions {
+  /**
+   * False for a principal that must not see club data (a teen with no verified
+   * guardian, an unknown-age account): club name, type, role and the club's
+   * upcoming activities come back null / empty. The own progress (class,
+   * honors) is personal data and stays. Default true.
+   */
+  includeClubData?: boolean;
+}
 
 @Injectable()
 export class DashboardService {
@@ -41,10 +50,22 @@ export class DashboardService {
     private readonly prisma: PrismaService,
     @Inject(FILE_STORAGE_SERVICE)
     private readonly fileStorage: FileStorageService,
+    private readonly requirementEligibility: ClassRequirementEligibilityService,
   ) {}
 
-  async getSummary(userId: string): Promise<DashboardSummaryDto> {
-    const [user, enrollment, honors, userPr] = await Promise.all([
+  async getSummary(
+    userId: string,
+    options: DashboardSummaryOptions = {},
+  ): Promise<DashboardSummaryDto> {
+    const includeClubData = options.includeClubData ?? true;
+    // Identity + active context + honors + class in one Prisma call, with the
+    // club assignments in a second call alongside it. Prisma issues one round
+    // trip per include level, so nesting assignments → sections → clubs under
+    // the user made the read four sequential round trips; split, it is three.
+    // Club pick is in-memory from users_pr.active_club_assignment_id (same
+    // canon as AuthorizationContextService / PATCH /auth/me/context).
+    // Without club data the assignments are never read at all.
+    const [user, clubAssignments] = await Promise.all([
       this.prisma.users.findUnique({
         where: { user_id: userId },
         select: {
@@ -52,86 +73,75 @@ export class DashboardService {
           paternal_last_name: true,
           maternal_last_name: true,
           user_image: true,
-        },
-      }),
-      this.prisma.enrollments.findFirst({
-        where: { user_id: userId, active: true },
-        orderBy: { created_at: 'desc' },
-        select: {
-          enrollment_id: true,
-          class_id: true,
-          classes: { select: { name: true } },
-        },
-      }),
-      this.prisma.users_honors.findMany({
-        where: { user_id: userId, active: true },
-        select: { validate: true },
-      }),
-      // Read the persisted active context from users_pr — this is the single
-      // source of truth set by PATCH /auth/me/context. Mirrors exactly the
-      // logic used by AuthorizationContextService.resolveUserAuthorization().
-      this.prisma.users_pr.findUnique({
-        where: { user_id: userId },
-        select: { active_club_assignment_id: true },
-      }),
-    ]);
-
-    // Resolve the active club assignment using the same priority order as
-    // AuthorizationContextService: persisted ID first, then most-recent fallback.
-    const clubAssignment = await (async () => {
-      const activeAssignmentId = userPr?.active_club_assignment_id;
-
-      if (activeAssignmentId) {
-        // Try to fetch the explicitly chosen assignment first.
-        const explicit = await this.prisma.club_role_assignments.findFirst({
-          where: {
-            assignment_id: activeAssignmentId,
-            user_id: userId,
-            active: true,
-            status: 'active',
+          users_pr: { select: { active_club_assignment_id: true } },
+          users_honors: {
+            where: { active: true },
+            select: { validate: true },
           },
-          select: {
-            club_sections: {
-              select: {
-                club_section_id: true,
-                club_types: { select: { name: true } },
-                clubs: { select: { name: true } },
+          // Current class canon (shared with the app's Clases tab, which reads
+          // GET /users/:userId/classes): the most recent ACTIVE operational
+          // enrollment by enrollment_date. Inactive rows were superseded when
+          // the class was re-selected and are never "current".
+          enrollments: {
+            where: { active: true, record_kind: 'OPERATIONAL' },
+            orderBy: [{ enrollment_date: 'desc' }, { enrollment_id: 'desc' }],
+            take: 1,
+            select: {
+              enrollment_id: true,
+              user_id: true,
+              class_id: true,
+              ecclesiastical_year_id: true,
+              investiture_status: true,
+              classes: {
+                select: {
+                  class_id: true,
+                  name: true,
+                  club_type_id: true,
+                  advanced_enabled: true,
+                },
+              },
+              ecclesiastical_year: {
+                select: {
+                  year_id: true,
+                  start_date: true,
+                },
               },
             },
-            roles: { select: { role_name: true } },
           },
-        });
-
-        if (explicit) return explicit;
-
-        // If the stored ID is no longer active (e.g. revoked), fall through to
-        // the same auto-select that AuthorizationContextService uses.
-        this.logger.warn(
-          `Dashboard: stored active_club_assignment_id ${activeAssignmentId} is no longer active for user ${userId}. Falling back to most recent.`,
-        );
-      }
-
-      // Fallback: most recently started active assignment — mirrors
-      // AuthorizationContextService's activeClubGrants[0] (ordered by start_date desc).
-      return this.prisma.club_role_assignments.findFirst({
-        where: { user_id: userId, active: true, status: 'active' },
-        orderBy: { start_date: 'desc' },
-        select: {
-          club_sections: {
-            select: {
-              club_section_id: true,
-              club_types: { select: { name: true } },
-              clubs: { select: { name: true } },
-            },
-          },
-          roles: { select: { role_name: true } },
         },
-      });
-    })();
+      }),
+      includeClubData
+        ? this.prisma.club_role_assignments.findMany({
+            where: { user_id: userId, active: true, status: 'active' },
+            orderBy: { start_date: 'desc' },
+            select: {
+              assignment_id: true,
+              club_sections: {
+                select: {
+                  club_section_id: true,
+                  club_types: { select: { name: true } },
+                  clubs: { select: { name: true } },
+                },
+              },
+              roles: { select: { role_name: true } },
+            },
+          })
+        : Promise.resolve([]),
+    ]);
 
-    // ----------------------------------------
-    // User name
-    // ----------------------------------------
+    const enrollment = user?.enrollments[0] ?? null;
+    const honors = user?.users_honors ?? [];
+    // No club assignment at all without club data: club fields stay null and
+    // the section's activities are never queried (an active assignment from
+    // before Phase 3 must not leak to a pending teen, FP3-07).
+    const clubAssignment = includeClubData
+      ? this.pickActiveClubAssignment(
+          userId,
+          user?.users_pr?.active_club_assignment_id,
+          clubAssignments,
+        )
+      : null;
+
     const nameParts = [
       user?.name,
       user?.paternal_last_name,
@@ -139,128 +149,33 @@ export class DashboardService {
     ].filter(Boolean);
     const userName = nameParts.length > 0 ? nameParts.join(' ') : 'Usuario';
 
-    // ----------------------------------------
-    // Class progress
-    // ----------------------------------------
-    let currentClassName: string | null = null;
-    let classProgress = 0;
-
-    if (enrollment) {
-      currentClassName = enrollment.classes.name;
-
-      const [completedSections, totalSections] = await Promise.all([
-        // A section is considered complete only when score >= 70,
-        // consistent with the business rule in ClassesService.
-        this.prisma.class_section_progress.count({
-          where: {
-            enrollment_id: enrollment.enrollment_id,
-            user_id: userId,
-            active: true,
-            score: { gte: 70 },
-          },
-        }),
-        this.prisma.class_sections.count({
-          where: {
-            active: true,
-            class_modules: {
-              class_id: enrollment.class_id,
-              active: true,
-            },
-          },
-        }),
-      ]);
-
-      classProgress =
-        totalSections > 0
-          ? Math.round((completedSections / totalSections) * 100)
-          : 0;
-    }
-
-    // ----------------------------------------
-    // Honors
-    // ----------------------------------------
     const honorsCompleted = honors.filter((h) => h.validate).length;
     const honorsInProgress = honors.filter((h) => !h.validate).length;
 
-    // ----------------------------------------
-    // Club info
-    // ----------------------------------------
-    let clubName: string | null = null;
-    let clubType: string | null = null;
-    let userRole: string | null = null;
-    let clubSectionId: number | null = null;
+    const section = clubAssignment?.club_sections;
+    const clubName = section?.clubs?.name ?? null;
+    const clubType = section?.club_types?.name ?? null;
+    const userRole = clubAssignment?.roles?.role_name ?? null;
+    const clubSectionId = section?.club_section_id ?? null;
 
-    if (clubAssignment) {
-      const section = clubAssignment.club_sections;
-      clubName = section?.clubs?.name ?? null;
-      clubType = section?.club_types?.name ?? null;
-      userRole = clubAssignment.roles?.role_name ?? null;
-      clubSectionId = section?.club_section_id ?? null;
-    }
-
-    // ----------------------------------------
-    // Upcoming activities (next 5 from user's section)
-    // ----------------------------------------
-    const upcomingActivities: UpcomingActivityDto[] = [];
-
-    if (clubSectionId !== null) {
-      const now = new Date();
-
-      const activities = await this.prisma.activities.findMany({
-        where: {
-          club_section_id: clubSectionId,
-          active: true,
-          activity_date: { gte: now },
-        },
-        orderBy: { activity_date: 'asc' },
-        take: 5,
-        select: {
-          activity_id: true,
-          name: true,
-          activity_date: true,
-          activity_time: true,
-          activity_place: true,
-          activity_types: { select: { name: true } },
-        },
-      });
-
-      for (const a of activities) {
-        // Extract date-only string (YYYY-MM-DD) directly from the UTC midnight
-        // Date value stored in the DB (@db.Date). Using split('T')[0] on the
-        // ISO string is safe because Prisma stores @db.Date as UTC midnight,
-        // so the date component is always correct regardless of the server TZ.
-        const activityDateOnly = a.activity_date
-          ? a.activity_date.toISOString().split('T')[0]
-          : null;
-
-        // Build the deprecated combined field using the date-only string to
-        // avoid the UTC-offset bug that treated local HH:mm as if it were UTC.
-        // Kept for backwards-compat — consumers should migrate to activity_date
-        // + activity_time fields.
-        const legacyDate = activityDateOnly
-          ? `${activityDateOnly}T${a.activity_time ?? '00:00'}:00`
-          : new Date().toISOString();
-
-        upcomingActivities.push({
-          id: a.activity_id,
-          title: a.name,
-          date: legacyDate,
-          activity_date: activityDateOnly,
-          activity_time: a.activity_time ?? null,
-          location: a.activity_place ?? null,
-        });
-      }
-    }
+    const [eligibility, upcomingActivities, userAvatar] = await Promise.all([
+      enrollment
+        ? this.requirementEligibility.calculateForEnrollmentRecord(enrollment)
+        : Promise.resolve(null),
+      this.loadUpcomingActivities(clubSectionId),
+      signMemberPhoto(this.fileStorage, user?.user_image),
+    ]);
 
     return {
       user_name: userName,
-      user_avatar: await this.resolveAvatarUrl(user?.user_image),
+      user_avatar: userAvatar,
       club_name: clubName,
       club_type: clubType,
       user_role: userRole,
-      current_class_name: currentClassName,
+      current_class_name: enrollment?.classes.name ?? null,
       current_class_id: enrollment?.class_id ?? null,
-      class_progress: classProgress,
+      investiture_status: enrollment?.investiture_status ?? null,
+      class_progress: eligibility?.overall_progress ?? 0,
       honors_completed: honorsCompleted,
       honors_in_progress: honorsInProgress,
       upcoming_activities: upcomingActivities,
@@ -271,29 +186,77 @@ export class DashboardService {
   // Private helpers
   // ----------------------------------------
 
-  /**
-   * Generates a short-lived signed download URL for the user's profile picture
-   * stored in R2. Returns null when no image is set. Falls back to returning
-   * the stored value as-is if the signing step fails (avoids breaking the
-   * dashboard for a non-critical asset).
-   */
-  private async resolveAvatarUrl(
-    userImage: string | null | undefined,
-  ): Promise<string | null> {
-    if (!userImage) return null;
+  private pickActiveClubAssignment<T extends { assignment_id: string }>(
+    userId: string,
+    storedAssignmentId: string | null | undefined,
+    activeAssignments: T[],
+  ): T | null {
+    if (storedAssignmentId) {
+      const explicit = activeAssignments.find(
+        (assignment) => assignment.assignment_id === storedAssignmentId,
+      );
+      if (explicit) return explicit;
 
-    try {
-      return await this.fileStorage.getSignedDownloadUrl(
-        StorageBucketAlias.USER_PROFILES,
-        userImage,
-        { expiresInSeconds: AVATAR_SIGNED_URL_TTL_SECONDS },
-      );
-    } catch (error) {
       this.logger.warn(
-        'Failed to generate signed URL for dashboard avatar. Returning stored value.',
-        error,
+        `Dashboard: stored active_club_assignment_id ${storedAssignmentId} is no longer active for user ${userId}. Falling back to most recent.`,
       );
-      return userImage;
     }
+
+    return activeAssignments[0] ?? null;
+  }
+
+  private async loadUpcomingActivities(
+    clubSectionId: number | null,
+  ): Promise<UpcomingActivityDto[]> {
+    if (clubSectionId === null) return [];
+
+    const activities = await this.prisma.activities.findMany({
+      where: {
+        activity_instances: {
+          some: {
+            active: true,
+            club_section_id: clubSectionId,
+          },
+        },
+        active: true,
+        activity_date: { gte: businessToday() },
+      },
+      orderBy: { activity_date: 'asc' },
+      take: 5,
+      select: {
+        activity_id: true,
+        name: true,
+        activity_date: true,
+        activity_time: true,
+        activity_place: true,
+      },
+    });
+
+    return activities.map((a) => {
+      // Extract date-only string (YYYY-MM-DD) directly from the UTC midnight
+      // Date value stored in the DB (@db.Date). Using split('T')[0] on the
+      // ISO string is safe because Prisma stores @db.Date as UTC midnight,
+      // so the date component is always correct regardless of the server TZ.
+      const activityDateOnly = a.activity_date
+        ? a.activity_date.toISOString().split('T')[0]
+        : null;
+
+      // Build the deprecated combined field using the date-only string to
+      // avoid the UTC-offset bug that treated local HH:mm as if it were UTC.
+      // Kept for backwards-compat — consumers should migrate to activity_date
+      // + activity_time fields.
+      const legacyDate = activityDateOnly
+        ? `${activityDateOnly}T${a.activity_time ?? '00:00'}:00`
+        : new Date().toISOString();
+
+      return {
+        id: a.activity_id,
+        title: a.name,
+        date: legacyDate,
+        activity_date: activityDateOnly,
+        activity_time: a.activity_time ?? null,
+        location: a.activity_place ?? null,
+      };
+    });
   }
 }

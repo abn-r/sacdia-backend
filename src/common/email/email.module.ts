@@ -1,6 +1,7 @@
 import { Global, Module } from '@nestjs/common';
 import { BullModule } from '@nestjs/bullmq';
 import { isPlaceholderUrl } from '../../config/bullmq.config';
+import { isBullmqWorkerEnabled } from '../../config/bullmq-workers.config';
 import { EmailService } from './email.service';
 import { EmailQueueProducer, EMAIL_QUEUE } from './email.queue';
 import { EmailProcessor } from './email.processor';
@@ -33,7 +34,7 @@ function isRedisConfigured(): boolean {
  *
  * BullMQ registration:
  *   - Queue name: 'emails'
- *   - Rate limiter: 90 emails/day is enforced at the @Processor decorator level
+ *   - Rate limiter: 90 jobs/day is enforced at the @Processor decorator level
  *     (protects Resend free tier of 100/day, leaving 10 headroom for manual sends)
  *
  * When Redis is unavailable, the queue and processor are skipped. EmailService
@@ -59,7 +60,9 @@ function isRedisConfigured(): boolean {
     },
     EmailService,
     EmailQueueProducer,
-    ...(isRedisConfigured() ? [EmailProcessor] : []),
+    ...(isRedisConfigured() && isBullmqWorkerEnabled('emails')
+      ? [EmailProcessor]
+      : []),
   ],
   exports: [EmailService],
 })

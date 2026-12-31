@@ -1,10 +1,16 @@
-import { Injectable, Inject } from '@nestjs/common';
+import { Injectable, Inject, Logger } from '@nestjs/common';
+import pLimit from 'p-limit';
 import {
   AppBadRequestException,
   AppNotFoundException,
 } from '../common/errors/app.exception';
 import { ErrorCode } from '../common/errors/error-codes';
 import { PrismaService } from '../prisma/prisma.service';
+import {
+  CATALOG_CACHE_KEYS,
+  CatalogCacheService,
+  HONOR_REQUIREMENTS_CACHE_NAMESPACE,
+} from '../catalogs/catalog-cache.service';
 import type { FileStorageService } from '../common/services/file-storage.service';
 import {
   FILE_STORAGE_SERVICE,
@@ -14,15 +20,57 @@ import {
   UpdateRequirementProgressDto,
   BulkUpdateRequirementProgressDto,
 } from './dto';
+import {
+  buildEvidenceDisplayNameForFile,
+  resolveEvidenceFileExtension,
+} from '../common/utils/evidence-file-names';
+import { summarizeHonorRequirements } from './honor-requirement-progress';
+import { GuardianNotificationsService } from '../guardianships/guardian-notifications.service';
+
+type RequirementTreeRow = { requirement_id: number; parent_id: number | null };
+
+/**
+ * Nests requirements to any depth (a sub-item can have its own options, as
+ * in "a. … i. … ii. …"). Rows keep their order, which callers sort by
+ * requirement_number. [map] shapes each row; every node gets `children`
+ * (empty for a leaf).
+ */
+export function buildRequirementTree<R extends RequirementTreeRow, T>(
+  rows: R[],
+  map: (row: R) => T,
+): Array<T & { children: unknown[] }> {
+  const childrenByParent = new Map<number, R[]>();
+  for (const row of rows) {
+    if (row.parent_id === null) continue;
+    const siblings = childrenByParent.get(row.parent_id) ?? [];
+    siblings.push(row);
+    childrenByParent.set(row.parent_id, siblings);
+  }
+  const build = (row: R): T & { children: unknown[] } => ({
+    ...map(row),
+    children: (childrenByParent.get(row.requirement_id) ?? []).map(build),
+  });
+  return rows.filter((row) => row.parent_id === null).map(build);
+}
 
 @Injectable()
 export class HonorRequirementsService {
   private static readonly MAX_EVIDENCE_PER_TYPE = 3;
+  private static readonly BLOCKED_MUTATION_STATUSES = [
+    'PENDING_REVIEW',
+    'APPROVED',
+  ] as const;
+
+  /** Same TTL as the signed URLs of `getEvidences`. */
+  private static readonly EVIDENCE_URL_TTL_SECONDS = 300;
+  private readonly logger = new Logger(HonorRequirementsService.name);
 
   constructor(
     private readonly prisma: PrismaService,
     @Inject(FILE_STORAGE_SERVICE)
     private readonly fileStorageService: FileStorageService,
+    private readonly guardianNotifications: GuardianNotificationsService,
+    private readonly catalogCache: CatalogCacheService,
   ) {}
 
   // ========================================
@@ -30,34 +78,37 @@ export class HonorRequirementsService {
   // ========================================
 
   async getRequirements(honorId: number) {
-    const honor = await this.prisma.honors.findUnique({
-      where: { honor_id: honorId },
-      select: { honor_id: true },
-    });
+    const allRequirements = await this.loadRequirements(honorId);
+    return buildRequirementTree(allRequirements, (req) => req);
+  }
 
-    if (!honor) {
-      throw new AppNotFoundException(ErrorCode.HONOR_NOT_FOUND);
-    }
-
-    const allRequirements = await this.prisma.honor_requirements.findMany({
-      where: { honor_id: honorId, active: true },
-      orderBy: { requirement_number: 'asc' },
-    });
-
-    const topLevel = allRequirements.filter((r) => r.parent_id === null);
-    const childrenByParent = new Map<number, typeof allRequirements>();
-    for (const req of allRequirements) {
-      if (req.parent_id !== null) {
-        const siblings = childrenByParent.get(req.parent_id) ?? [];
-        siblings.push(req);
-        childrenByParent.set(req.parent_id, siblings);
-      }
-    }
-
-    return topLevel.map((req) => ({
-      ...req,
-      children: childrenByParent.get(req.requirement_id) ?? [],
-    }));
+  /**
+   * Active requirements of an honor, cached, to show them. Checks that decide
+   * on a user's progress read the database instead.
+   */
+  private async loadRequirements(honorId: number) {
+    const epoch = await this.catalogCache.getEpoch(
+      HONOR_REQUIREMENTS_CACHE_NAMESPACE,
+    );
+    return this.catalogCache.getOrSet(
+      CATALOG_CACHE_KEYS.HONOR_REQUIREMENTS(epoch, honorId),
+      async () => {
+        const [honor, requirements] = await Promise.all([
+          this.prisma.honors.findUnique({
+            where: { honor_id: honorId },
+            select: { honor_id: true },
+          }),
+          this.prisma.honor_requirements.findMany({
+            where: { honor_id: honorId, active: true },
+            orderBy: { requirement_number: 'asc' },
+          }),
+        ]);
+        if (!honor) {
+          throw new AppNotFoundException(ErrorCode.HONOR_NOT_FOUND);
+        }
+        return requirements;
+      },
+    );
   }
 
   // ========================================
@@ -73,14 +124,9 @@ export class HonorRequirementsService {
     if (!userHonor) {
       throw new AppNotFoundException(ErrorCode.HONOR_USER_NOT_ENROLLED);
     }
-
-    const requirements = await this.prisma.honor_requirements.findMany({
-      where: { honor_id: honorId, active: true },
-      orderBy: { requirement_number: 'asc' },
-    });
-
-    const progressRows =
-      await this.prisma.user_honor_requirement_progress.findMany({
+    const [requirements, progressRows] = await Promise.all([
+      this.loadRequirements(honorId),
+      this.prisma.user_honor_requirement_progress.findMany({
         where: { user_honor_id: userHonor.user_honor_id, active: true },
         include: {
           requirement_evidence: {
@@ -88,10 +134,27 @@ export class HonorRequirementsService {
             orderBy: { created_at: 'asc' },
           },
         },
-      });
+      }),
+    ]);
 
     const progressByRequirement = new Map(
       progressRows.map((p) => [p.requirement_id, p]),
+    );
+
+    // The evidence bucket is private: return signed URLs, like
+    // `getEvidences`, or the client cannot load the files.
+    const limit = pLimit(20);
+    const signedUrlById = new Map<number, string>(
+      await Promise.all(
+        progressRows
+          .flatMap((p) => p.requirement_evidence ?? [])
+          .map((e) =>
+            limit(
+              async () =>
+                [e.evidence_id, await this.signEvidenceUrl(e)] as const,
+            ),
+          ),
+      ),
     );
 
     const mergeRequirement = (req: (typeof requirements)[0]) => {
@@ -114,7 +177,7 @@ export class HonorRequirementsService {
         evidences: (progress?.requirement_evidence ?? []).map((e) => ({
           evidence_id: e.evidence_id,
           evidence_type: e.evidence_type,
-          url: e.url,
+          url: signedUrlById.get(e.evidence_id) ?? e.url,
           filename: e.filename,
           mime_type: e.mime_type,
           file_size: e.file_size,
@@ -122,30 +185,15 @@ export class HonorRequirementsService {
       };
     };
 
-    const topLevel = requirements.filter((r) => r.parent_id === null);
-    const childrenByParent = new Map<number, typeof requirements>();
-    for (const req of requirements) {
-      if (req.parent_id !== null) {
-        const siblings = childrenByParent.get(req.parent_id) ?? [];
-        siblings.push(req);
-        childrenByParent.set(req.parent_id, siblings);
-      }
-    }
+    const mergedTree = buildRequirementTree(requirements, mergeRequirement);
 
-    const mergedTree = topLevel.map((req) => ({
-      ...mergeRequirement(req),
-      children: (childrenByParent.get(req.requirement_id) ?? []).map(
-        mergeRequirement,
-      ),
-    }));
-
-    const leafRequirements = requirements.filter(
-      (r) => !childrenByParent.has(r.requirement_id),
-    );
-    const totalRequirements = leafRequirements.length;
-    const completedCount = leafRequirements.filter(
-      (r) => progressByRequirement.get(r.requirement_id)?.completed,
-    ).length;
+    const { total: totalRequirements, completed: completedCount } =
+      summarizeHonorRequirements(
+        requirements,
+        new Set(
+          progressRows.filter((p) => p.completed).map((p) => p.requirement_id),
+        ),
+      );
     const progressPercentage =
       totalRequirements === 0
         ? 0
@@ -182,14 +230,15 @@ export class HonorRequirementsService {
 
     const userHonor = await this.prisma.users_honors.findFirst({
       where: { user_id: userId, honor_id: honorId, active: true },
-      select: { user_honor_id: true },
+      select: { user_honor_id: true, validation_status: true },
     });
 
     if (!userHonor) {
       throw new AppNotFoundException(ErrorCode.HONOR_USER_NOT_ENROLLED);
     }
+    this.assertHonorIsMutable(userHonor.validation_status);
 
-    return this.prisma.user_honor_requirement_progress.upsert({
+    const progress = await this.prisma.user_honor_requirement_progress.upsert({
       where: {
         user_honor_id_requirement_id: {
           user_honor_id: userHonor.user_honor_id,
@@ -214,6 +263,10 @@ export class HonorRequirementsService {
         completed_at: dto.completed ? new Date() : null,
       },
     });
+
+    await this.touchUserHonor(userHonor.user_honor_id);
+
+    return progress;
   }
 
   async bulkUpdateProgress(
@@ -250,12 +303,13 @@ export class HonorRequirementsService {
         honor_id: honorId,
         active: true,
       },
-      select: { user_honor_id: true },
+      select: { user_honor_id: true, validation_status: true },
     });
 
     if (!userHonor) {
       throw new AppNotFoundException(ErrorCode.HONOR_USER_NOT_ENROLLED);
     }
+    this.assertHonorIsMutable(userHonor.validation_status);
 
     await this.prisma.$transaction(
       dto.requirements.map((item) =>
@@ -268,6 +322,9 @@ export class HonorRequirementsService {
           },
           update: {
             completed: item.completed,
+            ...(item.textResponse !== undefined && {
+              text_response: item.textResponse,
+            }),
             ...(item.notes !== undefined && { notes: item.notes }),
             completed_at: item.completed ? new Date() : null,
             modified_at: new Date(),
@@ -276,12 +333,15 @@ export class HonorRequirementsService {
             user_honor_id: userHonor.user_honor_id,
             requirement_id: item.requirementId,
             completed: item.completed,
+            text_response: item.textResponse ?? null,
             notes: item.notes ?? null,
             completed_at: item.completed ? new Date() : null,
           },
         }),
       ),
     );
+
+    await this.touchUserHonor(userHonor.user_honor_id);
 
     return this.getUserProgress(userId, honorId);
   }
@@ -297,10 +357,11 @@ export class HonorRequirementsService {
     file: Express.Multer.File,
     evidenceType: 'IMAGE' | 'FILE',
   ) {
-    const { progressId } = await this.getOrCreateProgress(
+    const { progressId, userHonorId } = await this.getOrCreateProgress(
       userId,
       honorId,
       requirementId,
+      true,
     );
 
     const existingCount = await this.prisma.requirement_evidence.count({
@@ -317,7 +378,15 @@ export class HonorRequirementsService {
       });
     }
 
-    const r2Key = `requirement_evidence/${userId}/${honorId}/${requirementId}/${Date.now()}-${file.originalname}`;
+    const displayIndex = await this.prisma.requirement_evidence.count({
+      where: {
+        progress_id: progressId,
+        evidence_type: { in: ['IMAGE', 'FILE'] },
+      },
+    });
+    const extension = resolveEvidenceFileExtension(file);
+    const displayName = buildEvidenceDisplayNameForFile(displayIndex + 1, file);
+    const r2Key = `requirement_evidence/${userId}/${honorId}/${requirementId}/${Date.now()}.${extension}`;
     const { url } = await this.fileStorageService.upload(
       StorageBucketAlias.EVIDENCE_FILES,
       r2Key,
@@ -325,16 +394,25 @@ export class HonorRequirementsService {
       { contentType: file.mimetype, overwrite: false },
     );
 
-    return this.prisma.requirement_evidence.create({
+    const evidence = await this.prisma.requirement_evidence.create({
       data: {
         progress_id: progressId,
         evidence_type: evidenceType,
         url,
-        filename: file.originalname,
+        filename: displayName,
         mime_type: file.mimetype,
         file_size: file.size,
       },
     });
+
+    await this.touchUserHonor(userHonorId);
+
+    void this.guardianNotifications.onDependentEvidenceUploaded({
+      dependentUserId: userId,
+      kind: 'honor_requirement',
+    });
+
+    return evidence;
   }
 
   async addEvidenceLink(
@@ -343,10 +421,11 @@ export class HonorRequirementsService {
     requirementId: number,
     url: string,
   ) {
-    const { progressId } = await this.getOrCreateProgress(
+    const { progressId, userHonorId } = await this.getOrCreateProgress(
       userId,
       honorId,
       requirementId,
+      true,
     );
 
     const existingCount = await this.prisma.requirement_evidence.count({
@@ -359,9 +438,41 @@ export class HonorRequirementsService {
       });
     }
 
-    return this.prisma.requirement_evidence.create({
+    const evidence = await this.prisma.requirement_evidence.create({
       data: { progress_id: progressId, evidence_type: 'LINK', url },
     });
+
+    await this.touchUserHonor(userHonorId);
+
+    void this.guardianNotifications.onDependentEvidenceUploaded({
+      dependentUserId: userId,
+      kind: 'honor_requirement',
+    });
+
+    return evidence;
+  }
+
+  /** A link stays as is; a stored file gets a short-lived signed URL. */
+  private async signEvidenceUrl(evidence: {
+    evidence_type: string;
+    url: string;
+  }): Promise<string> {
+    if (evidence.evidence_type === 'LINK') return evidence.url;
+    try {
+      return await this.fileStorageService.getSignedDownloadUrl(
+        StorageBucketAlias.EVIDENCE_FILES,
+        evidence.url,
+        {
+          expiresInSeconds: HonorRequirementsService.EVIDENCE_URL_TTL_SECONDS,
+        },
+      );
+    } catch (error) {
+      this.logger.warn(
+        'Failed to sign a requirement evidence URL. Returning the stored value.',
+        error,
+      );
+      return evidence.url;
+    }
   }
 
   async getEvidences(userId: string, honorId: number, requirementId: number) {
@@ -397,10 +508,11 @@ export class HonorRequirementsService {
     requirementId: number,
     evidenceId: number,
   ) {
-    const { progressId } = await this.getOrCreateProgress(
+    const { progressId, userHonorId } = await this.getOrCreateProgress(
       userId,
       honorId,
       requirementId,
+      true,
     );
 
     const evidence = await this.prisma.requirement_evidence.findFirst({
@@ -410,10 +522,14 @@ export class HonorRequirementsService {
       throw new AppNotFoundException(ErrorCode.HONOR_EVIDENCE_NOT_FOUND);
     }
 
-    return this.prisma.requirement_evidence.update({
+    const updated = await this.prisma.requirement_evidence.update({
       where: { evidence_id: evidenceId },
       data: { active: false, modified_at: new Date() },
     });
+
+    await this.touchUserHonor(userHonorId);
+
+    return updated;
   }
 
   // ========================================
@@ -424,6 +540,7 @@ export class HonorRequirementsService {
     userId: string,
     honorId: number,
     requirementId: number,
+    enforceMutable = false,
   ) {
     const requirement = await this.prisma.honor_requirements.findUnique({
       where: { requirement_id: requirementId },
@@ -437,10 +554,13 @@ export class HonorRequirementsService {
 
     const userHonor = await this.prisma.users_honors.findFirst({
       where: { user_id: userId, honor_id: honorId, active: true },
-      select: { user_honor_id: true },
+      select: { user_honor_id: true, validation_status: true },
     });
     if (!userHonor) {
       throw new AppNotFoundException(ErrorCode.HONOR_USER_NOT_ENROLLED);
+    }
+    if (enforceMutable) {
+      this.assertHonorIsMutable(userHonor.validation_status);
     }
 
     const progress = await this.prisma.user_honor_requirement_progress.upsert({
@@ -457,6 +577,32 @@ export class HonorRequirementsService {
       },
     });
 
-    return { progressId: progress.progress_id };
+    return {
+      progressId: progress.progress_id,
+      userHonorId: userHonor.user_honor_id,
+    };
+  }
+
+  private async touchUserHonor(userHonorId: number) {
+    await this.prisma.users_honors.update({
+      where: { user_honor_id: userHonorId },
+      data: { modified_at: new Date() },
+    });
+  }
+
+  private assertHonorIsMutable(validationStatus?: string | null) {
+    if (
+      validationStatus &&
+      HonorRequirementsService.BLOCKED_MUTATION_STATUSES.includes(
+        validationStatus as (typeof HonorRequirementsService.BLOCKED_MUTATION_STATUSES)[number],
+      )
+    ) {
+      throw new AppBadRequestException(
+        ErrorCode.VALIDATION_HONOR_INVALID_STATUS,
+        {
+          status: validationStatus,
+        },
+      );
+    }
   }
 }

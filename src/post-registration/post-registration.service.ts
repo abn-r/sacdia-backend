@@ -1,16 +1,31 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
-import { UsersService } from '../users/users.service';
-import { LegalRepresentativesService } from '../legal-representatives/legal-representatives.service';
+import { CountryAgePolicyService } from '../common/age/country-age-policy.service';
+import { ageToday } from '../common/age/age.util';
+import { MembershipRequestsService } from '../membership-requests/membership-requests.service';
 import { CompleteClubSelectionDto } from './dto/complete-club-selection.dto';
+import { CompleteGuardianOnlyDto } from './dto/complete-guardian-only.dto';
+import { AuthorizationContextService } from '../common/services/authorization-context.service';
+import {
+  ClassAssignmentResolverService,
+  ClassResolutionYear,
+} from '../common/services/class-assignment-resolver.service';
 import {
   AppBadRequestException,
   AppConflictException,
   AppException,
   AppInternalServerErrorException,
+  AppUnprocessableEntityException,
 } from '../common/errors/app.exception';
 import { ErrorCode } from '../common/errors/error-codes';
+import { ClubRoleEligibilityService } from '../club-role-eligibility/club-role-eligibility.service';
+import { ActingForCache } from '../auth/acting-for/acting-for.cache';
+import { PostRegistrationRowService } from '../common/services/post-registration-row.service';
+import { ClubRole } from '../common/authorization/roles';
+import type { OnboardingMode } from '../common/authorization/onboarding-mode';
+import { OnboardingModeService } from './onboarding/onboarding-mode.service';
+import { businessToday } from '../common/clock/business-today';
 
 export type PostRegistrationActorContext = {
   actorUserId: string;
@@ -19,36 +34,74 @@ export type PostRegistrationActorContext = {
 
 type ClubInstanceField = 'club_section_id';
 
+type ResolvedClubSection = {
+  club_section_id: number;
+  club_type_id: number;
+  /** Territory of the section's club: the source of truth for the user's geo. */
+  country_id: number;
+  union_id: number;
+  local_field_id: number;
+};
+
+type ResolvedMemberAssignment = {
+  assignment_id: string;
+  user_id: string;
+  club_section_id: number | null;
+  active: boolean;
+  status: string | null;
+};
+
+type ResolveMemberAssignmentResult = {
+  assignment: ResolvedMemberAssignment;
+  shouldNotifyReviewers: boolean;
+};
+
+const ASSIGNMENT_SELECT = {
+  assignment_id: true,
+  user_id: true,
+  club_section_id: true,
+  active: true,
+  status: true,
+} satisfies Prisma.club_role_assignmentsSelect;
+
 @Injectable()
 export class PostRegistrationService {
   private readonly logger = new Logger(PostRegistrationService.name);
 
   constructor(
     private prisma: PrismaService,
-    private usersService: UsersService,
-    private legalRepService: LegalRepresentativesService,
+    private countryAgePolicy: CountryAgePolicyService,
+    private classAssignmentResolver: ClassAssignmentResolverService,
+    private membershipRequestsService: MembershipRequestsService,
+    private authorizationContext: AuthorizationContextService,
+    private roleEligibility: ClubRoleEligibilityService,
+    private actingForCache: ActingForCache,
+    private postRegistrationRow: PostRegistrationRowService,
+    private onboardingMode: OnboardingModeService,
   ) {}
 
   async getStatus(
     userId: string,
     actor: PostRegistrationActorContext = this.createOwnerContext(userId),
   ) {
-    const userPr = await this.prisma.users_pr.findUnique({
-      where: { user_id: userId },
-    });
+    // Users created outside register (seeds, legacy, admin) have no row yet:
+    // start them from "nothing completed". Only a missing/deactivated user is
+    // "not initiated".
+    let userPr = await this.postRegistrationRow.ensure(userId);
 
     if (!userPr) {
       throw new AppBadRequestException(ErrorCode.POST_REG_NOT_INITIATED);
     }
 
-    let nextStep: string | null = null;
-    if (!userPr.profile_picture_complete) {
-      nextStep = 'profilePicture';
-    } else if (!userPr.personal_info_complete) {
-      nextStep = 'personalInfo';
-    } else if (!userPr.club_selection_complete) {
-      nextStep = 'clubSelection';
+    // The mode is derived on every read (never stored). A club-exempt user
+    // whose two steps are done but whose `complete` is still false (restored
+    // session, admin override, older client) is healed here.
+    const mode = await this.onboardingMode.resolveMode(userId);
+    if (await this.onboardingMode.reconcile(userId, mode)) {
+      userPr = (await this.postRegistrationRow.ensure(userId)) ?? userPr;
     }
+
+    const nextStep = this.nextStepFor(mode, userPr);
 
     const response = {
       status: 'success',
@@ -61,6 +114,7 @@ export class PostRegistrationService {
         },
         nextStep,
         dateCompleted: userPr.date_completed,
+        onboarding_mode: mode,
       },
     };
 
@@ -74,8 +128,52 @@ export class PostRegistrationService {
         complete: response.data.complete,
         steps: response.data.steps,
         dateCompleted: response.data.dateCompleted,
+        onboarding_mode: mode,
       },
     };
+  }
+
+  /**
+   * `club`: photo -> personal info -> club selection. `club_exempt`: photo ->
+   * personal info -> null (club selection is never offered). `panel_only`:
+   * null. Step 3 and the guardian-only exit stay callable in every mode.
+   */
+  private nextStepFor(
+    mode: OnboardingMode,
+    row: {
+      profile_picture_complete: boolean;
+      personal_info_complete: boolean;
+      club_selection_complete: boolean;
+    },
+  ): string | null {
+    if (mode === 'panel_only') {
+      return null;
+    }
+    if (!row.profile_picture_complete) {
+      return 'profilePicture';
+    }
+    if (!row.personal_info_complete) {
+      return 'personalInfo';
+    }
+    if (mode === 'club' && !row.club_selection_complete) {
+      return 'clubSelection';
+    }
+    return null;
+  }
+
+  /**
+   * After step 1 or 2 (also the admin override, which runs through the same
+   * methods): a club-exempt user with both steps done completes. Never throws.
+   */
+  private async reconcileAfterStep(userId: string): Promise<void> {
+    try {
+      const mode = await this.onboardingMode.resolveMode(userId);
+      await this.onboardingMode.reconcile(userId, mode);
+    } catch (error) {
+      this.logger.warn(
+        `Could not reconcile post-registration after a step for ${userId}: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
   }
 
   async getPhotoStatus(userId: string) {
@@ -104,12 +202,14 @@ export class PostRegistrationService {
         throw new AppBadRequestException(ErrorCode.POST_REG_PHOTO_REQUIRED);
       }
 
+      await this.requireRow(userId);
       await this.prisma.users_pr.update({
         where: { user_id: userId },
         data: { profile_picture_complete: true },
       });
 
       this.logger.log(`Step 1 (profile picture) completed for user ${userId}`);
+      await this.reconcileAfterStep(userId);
 
       return actor.isOwner
         ? {
@@ -168,26 +268,14 @@ export class PostRegistrationService {
         );
       }
 
-      // Si es menor de 18, validar representante legal
-      const requiresRep =
-        await this.usersService.requiresLegalRepresentative(userId);
-
-      if (requiresRep) {
-        try {
-          await this.legalRepService.findOne(userId);
-        } catch {
-          throw new AppBadRequestException(
-            ErrorCode.POST_REG_LEGAL_REP_REQUIRED,
-          );
-        }
-      }
-
+      await this.requireRow(userId);
       await this.prisma.users_pr.update({
         where: { user_id: userId },
         data: { personal_info_complete: true },
       });
 
       this.logger.log(`Step 2 (personal info) completed for user ${userId}`);
+      await this.reconcileAfterStep(userId);
 
       return actor.isOwner
         ? {
@@ -213,50 +301,97 @@ export class PostRegistrationService {
     actor: PostRegistrationActorContext = this.createOwnerContext(userId),
   ) {
     try {
-      return await this.prisma.$transaction(async (tx) => {
+      const completion = await this.prisma.$transaction(async (tx) => {
+        await this.requireRow(userId, tx);
         const now = new Date();
         const currentYear = await this.resolveActiveEcclesiasticalYear(tx, now);
         const memberRoleId = await this.resolveMemberRoleId(tx);
         const clubInstanceField: ClubInstanceField = 'club_section_id';
 
-        await this.resolveSelectedClub(tx, dto);
-        await this.resolveSelectedClass(tx, dto.class_id);
+        const selectedClub = await this.resolveSelectedClub(tx, dto);
+        const existingRole = await this.findActiveRoleInSection(tx, {
+          userId,
+          clubSectionId: dto.club_section_id,
+        });
+        // The age limit is for people joining as members. Leaders are adults
+        // in an AV/CQ section: their active role already places them there.
+        if (!existingRole) {
+          await this.classAssignmentResolver.assertAgeWithinClubTypeRange(tx, {
+            userId,
+            clubTypeId: selectedClub.club_type_id,
+            currentYear,
+          });
+        }
+        const resolvedClassId =
+          await this.classAssignmentResolver.resolveClassIdForUserClubType(tx, {
+            userId,
+            requestedClassId: dto.class_id,
+            clubTypeId: selectedClub.club_type_id,
+            currentYear,
+          });
 
-        await tx.users.update({
+        const authorityUser = await tx.users.update({
           where: { user_id: userId },
           data: {
-            country_id: dto.country_id,
-            union_id: dto.union_id,
-            local_field_id: dto.local_field_id,
+            country_id: selectedClub.country_id,
+            union_id: selectedClub.union_id,
+            local_field_id: selectedClub.local_field_id,
           },
+          select: { user_id: true },
         });
 
-        await this.resolveMemberAssignment(tx, {
-          userId,
-          roleId: memberRoleId,
-          clubInstanceField,
-          clubInstanceId: dto.club_section_id,
-          ecclesiasticalYearId: currentYear.year_id,
-          assignmentStartDate: currentYear.start_date,
-        });
+        const membershipRequest: ResolveMemberAssignmentResult = existingRole
+          ? { assignment: existingRole, shouldNotifyReviewers: false }
+          : await this.resolveMemberAssignment(tx, {
+              userId,
+              roleId: memberRoleId,
+              clubInstanceField,
+              clubInstanceId: dto.club_section_id,
+              ecclesiasticalYearId: currentYear.year_id,
+              assignmentStartDate: currentYear.start_date,
+            });
 
-        await tx.enrollments.updateMany({
-          where: {
-            user_id: userId,
-            ecclesiastical_year_id: currentYear.year_id,
-            active: true,
-            NOT: { class_id: dto.class_id },
-          },
-          data: {
-            active: false,
-          },
-        });
+        // A leader studying Guía Mayor keeps that class: only one regular class
+        // can be active per year, and the club's class would switch it off.
+        const guideMajorInProgress = existingRole
+          ? await tx.enrollments.findFirst({
+              where: {
+                user_id: userId,
+                ecclesiastical_year_id: currentYear.year_id,
+                active: true,
+                cross_type_enrollment: false,
+                record_kind: 'OPERATIONAL',
+                classes: { asset_code: 'GM-01' },
+              },
+              select: { class_id: true },
+            })
+          : null;
+        const enrolledClassId =
+          guideMajorInProgress?.class_id ?? resolvedClassId;
 
-        await this.resolveOperationalEnrollment(tx, {
-          userId,
-          classId: dto.class_id,
-          ecclesiasticalYearId: currentYear.year_id,
-        });
+        if (!guideMajorInProgress) {
+          await tx.enrollments.updateMany({
+            where: {
+              user_id: userId,
+              ecclesiastical_year_id: currentYear.year_id,
+              active: true,
+              cross_type_enrollment: false,
+              // Imported certificates are permanent records and must stay
+              // active (enrollments_historical_certificate_shape).
+              record_kind: { not: 'HISTORICAL_CERTIFICATE' },
+              NOT: { class_id: resolvedClassId },
+            },
+            data: {
+              active: false,
+            },
+          });
+
+          await this.resolveOperationalEnrollment(tx, {
+            userId,
+            classId: resolvedClassId,
+            ecclesiasticalYearId: currentYear.year_id,
+          });
+        }
 
         await tx.users_pr.update({
           where: { user_id: userId },
@@ -276,20 +411,47 @@ export class PostRegistrationService {
           message: 'Post-registro completado exitosamente',
           data: {
             clubSectionId: dto.club_section_id,
-            classId: dto.class_id,
+            classId: enrolledClassId,
             ecclesiasticalYear: currentYear.year_id,
           },
         };
 
         if (actor.isOwner) {
-          return response;
+          return {
+            response,
+            membershipRequest,
+            affectedAuthorizationUserId: authorityUser.user_id,
+          };
         }
 
         return {
-          status: 'success',
-          message: 'Paso 3 completado',
+          response: {
+            status: 'success',
+            message: 'Paso 3 completado',
+          },
+          membershipRequest,
+          affectedAuthorizationUserId: authorityUser.user_id,
         };
       });
+
+      await this.authorizationContext.invalidateUserAuthorizationCache(
+        completion.affectedAuthorizationUserId,
+      );
+      // The principal kind reads `users_pr.complete` (unknown-age restriction):
+      // re-resolve it on the next request. Never throws.
+      await this.actingForCache.bump(userId);
+
+      if (completion.membershipRequest.shouldNotifyReviewers) {
+        await this.membershipRequestsService.notifyNewRequestCreated({
+          userId,
+          clubSectionId:
+            completion.membershipRequest.assignment.club_section_id ??
+            dto.club_section_id,
+          assignmentId: completion.membershipRequest.assignment.assignment_id,
+        });
+      }
+
+      return completion.response;
     } catch (error) {
       throw this.sanitizeAdministrativeValidationError(
         error,
@@ -299,14 +461,130 @@ export class PostRegistrationService {
     }
   }
 
+  /**
+   * "Solo soy tutor de menores": an adult guardian closes their own
+   * post-registration without joining a club. Owner only (the controller
+   * route has no @ActingScope, so a guardian acting for a dependent is denied
+   * before reaching here). No dependent has to exist yet.
+   */
+  async completeGuardianOnly(
+    userId: string,
+    dto: CompleteGuardianOnlyDto,
+    actor: PostRegistrationActorContext = this.createOwnerContext(userId),
+  ) {
+    // Third parties (admins) never close this exit on someone else's behalf.
+    if (!actor.isOwner) {
+      throw new AppBadRequestException(ErrorCode.POST_REG_NOT_INITIATED);
+    }
+
+    const user = await this.prisma.users.findUnique({
+      where: { user_id: userId },
+      select: {
+        birthday: true,
+        country_id: true,
+        account: { select: { id: true }, take: 1 },
+      },
+    });
+
+    // Only a person with their own login (Better Auth account) can be a
+    // guardian; a dependent (no account) can never take this exit.
+    if (!user || user.account.length === 0 || !user.birthday) {
+      throw new AppUnprocessableEntityException(
+        ErrorCode.POST_REG_GUARDIAN_ONLY_REQUIRES_ADULT,
+      );
+    }
+
+    const policy = await this.countryAgePolicy.getPolicy(
+      dto.country_id ?? user.country_id,
+    );
+    if (ageToday(user.birthday, policy.timeZone) < policy.ageOfMajority) {
+      throw new AppUnprocessableEntityException(
+        ErrorCode.POST_REG_GUARDIAN_ONLY_REQUIRES_ADULT,
+      );
+    }
+
+    await this.prisma.$transaction(async (tx) => {
+      await this.requireRow(userId, tx);
+
+      const geo: Prisma.usersUncheckedUpdateInput = {};
+      if (dto.country_id !== undefined) geo.country_id = dto.country_id;
+      if (dto.union_id !== undefined) geo.union_id = dto.union_id;
+      if (dto.local_field_id !== undefined) {
+        geo.local_field_id = dto.local_field_id;
+      }
+      if (Object.keys(geo).length > 0) {
+        await tx.users.update({ where: { user_id: userId }, data: geo });
+      }
+
+      await tx.users_pr.update({
+        where: { user_id: userId },
+        data: {
+          club_selection_complete: true,
+          complete: true,
+          date_completed: new Date(),
+        },
+      });
+    });
+
+    await this.authorizationContext.invalidateUserAuthorizationCache(userId);
+    await this.actingForCache.bump(userId);
+
+    this.logger.log(
+      `Guardian-only exit completed for user ${userId} - Post-registration COMPLETE`,
+    );
+
+    return {
+      status: 'success',
+      message: 'Post-registro completado',
+      data: { mode: 'guardian_only' },
+    };
+  }
+
+  async cancelPendingMembershipRequest(
+    userId: string,
+    actor: PostRegistrationActorContext = this.createOwnerContext(userId),
+  ) {
+    try {
+      // cancelPendingForUser resets the users_pr row with a plain update.
+      await this.requireRow(userId);
+      // A club-exempt registration never depended on the club: keep `complete`.
+      const preserveCompletion =
+        (await this.onboardingMode.resolveModeWithoutPending(userId)) ===
+        'club_exempt';
+      await this.membershipRequestsService.cancelPendingForUser(
+        userId,
+        actor.actorUserId,
+        { preserveCompletion },
+      );
+
+      return actor.isOwner
+        ? {
+            status: 'success',
+            message:
+              'Solicitud de membresía cancelada. Puedes elegir club y sección nuevamente.',
+          }
+        : {
+            status: 'success',
+            message: 'Solicitud de membresía cancelada',
+          };
+    } catch (error) {
+      throw this.sanitizeAdministrativeValidationError(
+        error,
+        actor,
+        'No se puede cancelar la solicitud de membresía para este usuario',
+      );
+    }
+  }
+
   private async resolveActiveEcclesiasticalYear(
     tx: Prisma.TransactionClient,
     at: Date,
-  ): Promise<{ year_id: number; start_date: Date }> {
+  ): Promise<ClassResolutionYear> {
+    const today = businessToday(at);
     const currentYear = await tx.ecclesiastical_years.findFirst({
       where: {
-        start_date: { lte: at },
-        end_date: { gte: at },
+        start_date: { lte: today },
+        end_date: { gte: today },
       },
       select: {
         year_id: true,
@@ -328,7 +606,7 @@ export class PostRegistrationService {
   ): Promise<string> {
     const memberRole = await tx.roles.findFirst({
       where: {
-        role_name: 'member',
+        role_name: ClubRole.MEMBER,
         role_category: 'CLUB',
       },
       select: {
@@ -348,31 +626,77 @@ export class PostRegistrationService {
   private async resolveSelectedClub(
     tx: Prisma.TransactionClient,
     dto: CompleteClubSelectionDto,
-  ) {
+  ): Promise<ResolvedClubSection> {
     const section = await tx.club_sections.findUnique({
       where: { club_section_id: dto.club_section_id },
-    });
-
-    if (!section) {
-      throw new AppBadRequestException(ErrorCode.POST_REG_CLUB_NOT_FOUND);
-    }
-  }
-
-  private async resolveSelectedClass(
-    tx: Prisma.TransactionClient,
-    classId: number,
-  ) {
-    const selectedClass = await tx.classes.findUnique({
-      where: { class_id: classId },
       select: {
-        class_id: true,
-        active: true,
+        club_section_id: true,
+        club_type_id: true,
+        clubs: {
+          select: {
+            local_field_id: true,
+            local_fields: {
+              select: {
+                union_id: true,
+                unions: { select: { country_id: true } },
+              },
+            },
+          },
+        },
       },
     });
 
-    if (!selectedClass || !selectedClass.active) {
-      throw new AppBadRequestException(ErrorCode.POST_REG_CLASS_NOT_FOUND);
+    const localField = section?.clubs?.local_fields;
+    if (!section || !section.clubs || !localField) {
+      throw new AppBadRequestException(ErrorCode.POST_REG_CLUB_NOT_FOUND);
     }
+
+    const resolved: ResolvedClubSection = {
+      club_section_id: section.club_section_id,
+      club_type_id: section.club_type_id,
+      country_id: localField.unions.country_id,
+      union_id: localField.union_id,
+      local_field_id: section.clubs.local_field_id,
+    };
+
+    // The body values are optional and only checked: the user's country,
+    // union and local field always come from the chosen section.
+    if (
+      (dto.country_id != null && dto.country_id !== resolved.country_id) ||
+      (dto.union_id != null && dto.union_id !== resolved.union_id) ||
+      (dto.local_field_id != null &&
+        dto.local_field_id !== resolved.local_field_id)
+    ) {
+      throw new AppBadRequestException(
+        ErrorCode.POST_REG_CLUB_LOCATION_MISMATCH,
+      );
+    }
+
+    return resolved;
+  }
+
+  /**
+   * A user who already holds an ACTIVE role in the selected section (e.g. a
+   * director created by a seed or by an admin, who never went through
+   * post-registration) has already joined that club: the existing role
+   * satisfies the club selection. No member request is created and nobody is
+   * notified. Choosing another section of the same club type still conflicts
+   * in `resolveMemberAssignment`.
+   */
+  private findActiveRoleInSection(
+    tx: Prisma.TransactionClient,
+    params: { userId: string; clubSectionId: number },
+  ) {
+    return tx.club_role_assignments.findFirst({
+      where: {
+        user_id: params.userId,
+        active: true,
+        status: 'active',
+        club_section_id: params.clubSectionId,
+      },
+      select: ASSIGNMENT_SELECT,
+      orderBy: { start_date: 'desc' },
+    });
   }
 
   private async resolveMemberAssignment(
@@ -385,7 +709,7 @@ export class PostRegistrationService {
       ecclesiasticalYearId: number;
       assignmentStartDate: Date;
     },
-  ) {
+  ): Promise<ResolveMemberAssignmentResult> {
     // --- Multi-club same-type validation ---
     const targetSection = await tx.club_sections.findUnique({
       where: { club_section_id: params.clubInstanceId },
@@ -396,24 +720,42 @@ export class PostRegistrationService {
       throw new AppBadRequestException(ErrorCode.POST_REG_CLUB_NOT_FOUND);
     }
 
-    const existingSameType = await tx.club_role_assignments.findFirst({
-      where: {
-        user_id: params.userId,
-        status: { in: ['active', 'pending'] },
-        active: true,
-        club_sections: {
-          club_type_id: targetSection.club_type_id,
-        },
-        // Exclude the exact same club section (re-registration case)
-        NOT: {
-          club_section_id: params.clubInstanceId,
-        },
-      },
-    });
+    const currentAssignmentIdentity = {
+      role_id: params.roleId,
+      ecclesiastical_year_id: params.ecclesiasticalYearId,
+      [params.clubInstanceField]: params.clubInstanceId,
+      start_date: params.assignmentStartDate,
+    };
 
-    if (existingSameType) {
+    const existingConflictingMembership =
+      await tx.club_role_assignments.findFirst({
+        where: {
+          user_id: params.userId,
+          active: true,
+          OR: [
+            { status: 'pending' },
+            {
+              status: 'active',
+              club_sections: {
+                club_type_id: targetSection.club_type_id,
+              },
+            },
+          ],
+          NOT: currentAssignmentIdentity,
+        },
+      });
+
+    if (existingConflictingMembership) {
       throw new AppConflictException(ErrorCode.POST_REG_DUPLICATE_MEMBERSHIP);
     }
+
+    // --- Role eligibility (rule 3: GM-eligible user cannot be a member of AV/CQ) ---
+    await this.roleEligibility.assertAssignment({
+      userId: params.userId,
+      roleName: ClubRole.MEMBER,
+      clubSectionId: params.clubInstanceId,
+      db: tx,
+    });
 
     // --- Create or reactivate assignment with pending status ---
     const expiresAt = new Date();
@@ -421,14 +763,12 @@ export class PostRegistrationService {
 
     const where: Prisma.club_role_assignmentsWhereInput = {
       user_id: params.userId,
-      role_id: params.roleId,
-      ecclesiastical_year_id: params.ecclesiasticalYearId,
-      [params.clubInstanceField]: params.clubInstanceId,
-      start_date: params.assignmentStartDate,
+      ...currentAssignmentIdentity,
     };
 
     const existingAssignment = await tx.club_role_assignments.findFirst({
       where,
+      select: ASSIGNMENT_SELECT,
     });
 
     if (existingAssignment) {
@@ -436,7 +776,7 @@ export class PostRegistrationService {
         !existingAssignment.active ||
         existingAssignment.status !== 'pending'
       ) {
-        await tx.club_role_assignments.update({
+        const updatedAssignment = await tx.club_role_assignments.update({
           where: {
             assignment_id: existingAssignment.assignment_id,
           },
@@ -446,14 +786,23 @@ export class PostRegistrationService {
             expires_at: expiresAt,
             end_date: null,
           },
+          select: ASSIGNMENT_SELECT,
         });
+
+        return {
+          assignment: updatedAssignment,
+          shouldNotifyReviewers: true,
+        };
       }
 
-      return;
+      return {
+        assignment: existingAssignment,
+        shouldNotifyReviewers: false,
+      };
     }
 
     try {
-      await tx.club_role_assignments.create({
+      const createdAssignment = await tx.club_role_assignments.create({
         data: {
           user_id: params.userId,
           role_id: params.roleId,
@@ -464,7 +813,13 @@ export class PostRegistrationService {
           status: 'pending',
           expires_at: expiresAt,
         },
+        select: ASSIGNMENT_SELECT,
       });
+
+      return {
+        assignment: createdAssignment,
+        shouldNotifyReviewers: true,
+      };
     } catch (error) {
       if (!this.isUniqueConstraintError(error)) {
         throw error;
@@ -472,6 +827,7 @@ export class PostRegistrationService {
 
       const recoveredAssignment = await tx.club_role_assignments.findFirst({
         where,
+        select: ASSIGNMENT_SELECT,
       });
 
       if (!recoveredAssignment) {
@@ -484,18 +840,30 @@ export class PostRegistrationService {
         !recoveredAssignment.active ||
         recoveredAssignment.status !== 'pending'
       ) {
-        await tx.club_role_assignments.update({
-          where: {
-            assignment_id: recoveredAssignment.assignment_id,
-          },
-          data: {
-            active: true,
-            status: 'pending',
-            expires_at: expiresAt,
-            end_date: null,
-          },
-        });
+        const updatedRecoveredAssignment =
+          await tx.club_role_assignments.update({
+            where: {
+              assignment_id: recoveredAssignment.assignment_id,
+            },
+            data: {
+              active: true,
+              status: 'pending',
+              expires_at: expiresAt,
+              end_date: null,
+            },
+            select: ASSIGNMENT_SELECT,
+          });
+
+        return {
+          assignment: updatedRecoveredAssignment,
+          shouldNotifyReviewers: true,
+        };
       }
+
+      return {
+        assignment: recoveredAssignment,
+        shouldNotifyReviewers: false,
+      };
     }
   }
 
@@ -520,10 +888,15 @@ export class PostRegistrationService {
       select: {
         enrollment_id: true,
         active: true,
+        record_kind: true,
       },
     });
 
     if (existingEnrollment) {
+      if (existingEnrollment.record_kind === 'HISTORICAL_CERTIFICATE') {
+        throw new AppConflictException(ErrorCode.CLASS_ALREADY_ENROLLED);
+      }
+
       if (!existingEnrollment.active) {
         await tx.enrollments.update({
           where: {
@@ -537,6 +910,8 @@ export class PostRegistrationService {
 
       return;
     }
+
+    await this.rejectSecondGuideMajor(tx, params);
 
     try {
       await tx.enrollments.create({
@@ -566,6 +941,45 @@ export class PostRegistrationService {
     }
   }
 
+  private async rejectSecondGuideMajor(
+    tx: Prisma.TransactionClient,
+    params: { userId: string; classId: number },
+  ): Promise<void> {
+    const target = await tx.classes.findUnique({
+      where: { class_id: params.classId },
+      select: { asset_code: true },
+    });
+    if (target?.asset_code !== 'GM-01') {
+      return;
+    }
+
+    const other = await tx.enrollments.findFirst({
+      where: {
+        user_id: params.userId,
+        class_id: params.classId,
+      },
+      select: { enrollment_id: true },
+    });
+    if (other) {
+      throw new AppConflictException(ErrorCode.CLASS_ALREADY_ENROLLED);
+    }
+  }
+
+  /**
+   * Lazily creates the `users_pr` row for a user that never got one, so the
+   * `update`s below cannot hit P2025. A missing or deactivated user keeps the
+   * historical POST_REG_NOT_INITIATED.
+   */
+  private async requireRow(
+    userId: string,
+    db?: Prisma.TransactionClient,
+  ): Promise<void> {
+    const row = await this.postRegistrationRow.ensure(userId, db);
+    if (!row) {
+      throw new AppBadRequestException(ErrorCode.POST_REG_NOT_INITIATED);
+    }
+  }
+
   private isUniqueConstraintError(error: unknown): boolean {
     return (
       typeof error === 'object' &&
@@ -585,7 +999,7 @@ export class PostRegistrationService {
   private sanitizeAdministrativeValidationError(
     error: unknown,
     actor: PostRegistrationActorContext,
-    genericMessage: string,
+    _genericMessage: string,
   ): Error {
     // Owner always sees the real error (specific code or message)
     if (actor.isOwner) {

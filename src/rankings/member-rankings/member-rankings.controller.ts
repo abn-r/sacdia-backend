@@ -26,14 +26,15 @@ import {
   RequirePermissions,
 } from '../../common/decorators';
 import { JwtAuthGuard, PermissionsGuard } from '../../common/guards';
-import { MemberRankingResponseDto } from './dto/member-ranking-response.dto';
 import { MemberBreakdownDto } from './dto/member-breakdown.dto';
 import { MemberMyRankingDto } from './dto/member-my-ranking.dto';
+import { namedThrottle } from '../../config/throttler.helpers';
+import { ActingScope } from '../../auth/acting-for/acting-scope.decorator';
 
 @ApiTags('Member Rankings')
 @ApiBearerAuth()
 @UseGuards(JwtAuthGuard, PermissionsGuard)
-@AuthorizationResource({ type: 'global' })
+@AuthorizationResource({ type: 'active_assignment' })
 @Controller('member-rankings')
 export class MemberRankingsController {
   private readonly logger = new Logger(MemberRankingsController.name);
@@ -45,6 +46,7 @@ export class MemberRankingsController {
   // (engram #1883 / #1888)
   // ========================================
 
+  @ActingScope('member:read')
   @Get('me')
   @RequirePermissions('member_rankings:read_self')
   @ApiOperation({
@@ -76,14 +78,14 @@ export class MemberRankingsController {
   @Post('recalculate')
   @RequirePermissions('member_ranking_weights:write')
   // Rate limit: 1 call per 5 minutes — recalculation is a full-table DB operation.
-  @Throttle({ default: { ttl: 300_000, limit: 1 } })
+  @Throttle(namedThrottle({ ttl: 300_000, limit: 1 }))
   @ApiOperation({
     summary: 'Manually trigger member + section ranking recalculation',
     description:
       'Requires the system config key `member_ranking.recalculation_enabled` to be truthy. ' +
       'When the kill-switch is set to "false", responds with 400 RECALCULATION_DISABLED. ' +
-      'This calls RankingsService.recalculateAll which covers both enrollment rankings ' +
-      'and section aggregates in the correct order.',
+      'Enqueues RankingsService.recalculateAll (club + enrollment + section) and returns ' +
+      'immediately. Poll GET member-rankings for results.',
   })
   @ApiQuery({ name: 'year_id', required: true, type: Number })
   @ApiQuery({
@@ -105,7 +107,7 @@ export class MemberRankingsController {
   })
   @ApiResponse({
     status: 201,
-    description: 'Recalculation triggered successfully',
+    description: 'Recalculation queued (or ran inline if Redis is down)',
     schema: {
       example: {
         triggered: true,
@@ -118,7 +120,8 @@ export class MemberRankingsController {
   @ApiResponse({ status: 401, description: 'Missing or invalid JWT' })
   @ApiResponse({
     status: 403,
-    description: 'Insufficient permissions (member_ranking_weights:write required)',
+    description:
+      'Insufficient permissions (member_ranking_weights:write required)',
   })
   @ApiResponse({
     status: 400,
@@ -138,7 +141,9 @@ export class MemberRankingsController {
     if (clubIdRaw !== undefined) {
       const parsed = Number(clubIdRaw);
       if (!Number.isFinite(parsed) || parsed <= 0) {
-        throw new AppBadRequestException(ErrorCode.MEMBER_RANKINGS_CLUB_ID_INVALID);
+        throw new AppBadRequestException(
+          ErrorCode.MEMBER_RANKINGS_CLUB_ID_INVALID,
+        );
       }
       clubId = parsed;
     }
@@ -162,6 +167,8 @@ export class MemberRankingsController {
       'member_rankings:read_section',
       'member_rankings:read_club',
       'member_rankings:read_lf',
+      'member_rankings:read_union',
+      'member_rankings:read_division',
       'member_rankings:read_global',
     ],
     mode: 'any',
@@ -195,7 +202,11 @@ export class MemberRankingsController {
     this.logger.log(
       `getBreakdown: enrollmentId=${enrollmentId} yearId=${yearId}`,
     );
-    return this.service.getBreakdown(enrollmentId, yearId, req.authorization);
+    return this.service.getBreakdown(
+      enrollmentId,
+      yearId,
+      req.authorizationProfile ?? req.authorization,
+    );
   }
 
   @Get()
@@ -205,6 +216,8 @@ export class MemberRankingsController {
       'member_rankings:read_section',
       'member_rankings:read_club',
       'member_rankings:read_lf',
+      'member_rankings:read_union',
+      'member_rankings:read_division',
       'member_rankings:read_global',
     ],
     mode: 'any',
@@ -236,7 +249,8 @@ export class MemberRankingsController {
   @ApiResponse({ status: 401, description: 'Missing or invalid JWT' })
   @ApiResponse({
     status: 403,
-    description: 'Insufficient permissions — none of the required member_rankings:read_* permissions granted',
+    description:
+      'Insufficient permissions — none of the required member_rankings:read_* permissions granted',
   })
   async list(
     @Req() req: any,
@@ -250,7 +264,7 @@ export class MemberRankingsController {
       `list: yearId=${yearId} clubId=${clubIdRaw} sectionId=${sectionIdRaw}`,
     );
     return this.service.list({
-      profile: req.authorization,
+      profile: req.authorizationProfile ?? req.authorization,
       clubId: clubIdRaw !== undefined ? Number(clubIdRaw) : undefined,
       sectionId: sectionIdRaw !== undefined ? Number(sectionIdRaw) : undefined,
       yearId,

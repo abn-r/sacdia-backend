@@ -1,16 +1,39 @@
-import { CanActivate, ExecutionContext, Injectable } from '@nestjs/common';
+import {
+  CanActivate,
+  ExecutionContext,
+  Injectable,
+  Optional,
+} from '@nestjs/common';
 import {
   AppForbiddenException,
   AppInternalServerErrorException,
-  AppNotFoundException,
 } from '../errors/app.exception';
 import { ErrorCode } from '../errors/error-codes';
 import { Reflector } from '@nestjs/core';
 import { PrismaService } from '../../prisma/prisma.service';
+import { TemporalContextFactory } from '../clock/temporal-context.factory';
+import { ClubAssignmentEffectivityPolicy } from '../authorization/club-assignment-effectivity.policy';
 import {
   AuthorizationContextService,
   type ResolvedAuthorizationProfile,
 } from '../services/authorization-context.service';
+import { InstitutionalHierarchyService } from '../services/institutional-hierarchy.service';
+import { MemberTerritoryScopeService } from '../authorization/member-territory-scope.service';
+import {
+  directPermissionsSatisfy,
+  hasRequiredPermissions,
+  isOwnerAwareResource,
+  BASE_GLOBAL_ROLE_NAME,
+} from '../authorization/permission-requirements';
+import { buildResourcePolicyRegistry } from '../authorization/policies/build-policy-registry';
+import type { ResourcePolicyRegistry } from '../authorization/policies/policy-registry';
+import { AssignmentEffectivity } from '../authorization/policies/scope/instance-scope';
+import {
+  CamporeeScopeLoader,
+  TerritoryScopeValidator,
+} from '../authorization/policies/scope/territory-scope';
+import { SectionMemberAccess } from '../authorization/section-member-access';
+import { TenantBindingEnforcer } from '../authorization/tenant-binding.enforcer';
 import {
   AUTHORIZATION_RESOURCE_KEY,
   type AuthorizationResourceMetadata,
@@ -19,52 +42,137 @@ import {
   PERMISSIONS_KEY,
   type PermissionRequirement,
 } from '../decorators/permissions.decorator';
+import { IS_PUBLIC_KEY } from '../decorators/public.decorator';
+import { SKIP_PERMISSIONS_KEY } from '../decorators/skip-permissions.decorator';
 import {
   SENSITIVE_USER_SUBRESOURCE_KEY,
   type SensitiveUserSubresourceMetadata,
 } from '../decorators/sensitive-user-subresource.decorator';
-import { getSensitiveUserSubresourceFallbackPermission } from './sensitive-user-subresource-policy';
 
-type AuthorizationSectionType = 'adventurers' | 'pathfinders' | 'master_guilds';
+export { BASE_GLOBAL_ROLE_NAME };
 
-type ResolvedInstanceScope = {
-  mainClubId: number;
-  instanceType: AuthorizationSectionType;
-  instanceId: number;
-};
+/** E2E-only. Nest cannot rebind APP_GUARD via overrideGuard(PermissionsGuard). */
+export const E2E_PASSTHROUGH_PERMISSIONS_ENV = 'E2E_PASSTHROUGH_PERMISSIONS';
 
-type ResolvedJointActivityScope = {
-  mainClubId: number;
-  participatingSectionIds: number[];
-};
+// Only NODE_ENV=test (Jest and the CI e2e job) may bypass RBAC. Deployed
+// servers can run with NODE_ENV=development, so "not production" is not enough.
+function isE2ePermissionsPassthrough(): boolean {
+  return (
+    process.env.NODE_ENV === 'test' &&
+    process.env[E2E_PASSTHROUGH_PERMISSIONS_ENV] === 'true'
+  );
+}
 
-type ResolvedTerritoryScope = {
-  localFieldId: number;
-  unionId?: number | null;
-  countryId?: number | null;
-};
+/** Request slot where a successful PermissionsGuard pass is memoized. */
+const PERMISSIONS_GRANTED = Symbol('permissionsGuardGranted');
 
-type ResolvedUnionCamporeeScope = {
-  unionId: number;
-  countryId: number | null;
-};
+interface PermissionsGrantMemo {
+  handler: unknown;
+  userId: string | undefined;
+}
 
 @Injectable()
 export class PermissionsGuard implements CanActivate {
+  private readonly policies: ResourcePolicyRegistry;
+  private readonly tenantBindings: TenantBindingEnforcer;
+  private readonly sectionMembers: SectionMemberAccess;
+
   constructor(
     private readonly reflector: Reflector,
     private readonly authorizationContext: AuthorizationContextService,
     private readonly prisma: PrismaService,
-  ) {}
+    private readonly hierarchy: InstitutionalHierarchyService,
+    private readonly assignmentEffectivity: ClubAssignmentEffectivityPolicy,
+    private readonly temporalContexts: TemporalContextFactory,
+    @Optional() private readonly memberScope?: MemberTerritoryScopeService,
+  ) {
+    const assignments = new AssignmentEffectivity(
+      assignmentEffectivity,
+      temporalContexts,
+    );
+    this.policies = buildResourcePolicyRegistry({
+      prisma,
+      authorizationContext,
+      hierarchy,
+      effectivity: assignmentEffectivity,
+      temporal: temporalContexts,
+      memberScope,
+    });
+    const territory = new TerritoryScopeValidator(
+      authorizationContext,
+      prisma,
+      hierarchy,
+    );
+    this.tenantBindings = new TenantBindingEnforcer(
+      prisma,
+      authorizationContext,
+      territory,
+      new CamporeeScopeLoader(prisma, hierarchy),
+    );
+    this.sectionMembers = new SectionMemberAccess(
+      prisma,
+      assignments,
+      memberScope,
+    );
+  }
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
+    // Controllers re-declare `@UseGuards(JwtAuthGuard, PermissionsGuard)` on
+    // top of the global APP_GUARD, so the same check runs twice per request.
+    // Reuse the first grant for the same handler and principal instead of
+    // resolving the authorization context and club scope again.
+    const request = context.switchToHttp().getRequest();
+    const handler = context.getHandler();
+    const granted = request?.[PERMISSIONS_GRANTED] as
+      PermissionsGrantMemo | undefined;
+    if (
+      granted &&
+      granted.handler === handler &&
+      granted.userId === request.user?.sub
+    ) {
+      return true;
+    }
+
+    const allowed = await this.evaluate(context);
+    if (allowed && request) {
+      request[PERMISSIONS_GRANTED] = {
+        handler,
+        userId: request.user?.sub,
+      } satisfies PermissionsGrantMemo;
+    }
+    return allowed;
+  }
+
+  private async evaluate(context: ExecutionContext): Promise<boolean> {
+    const isPublic = this.reflector.getAllAndOverride<boolean>(IS_PUBLIC_KEY, [
+      context.getHandler(),
+      context.getClass(),
+    ]);
+    if (isPublic) {
+      return true;
+    }
+
+    const skipPermissions = this.reflector.getAllAndOverride<boolean>(
+      SKIP_PERMISSIONS_KEY,
+      [context.getHandler(), context.getClass()],
+    );
+    if (skipPermissions) {
+      return true;
+    }
+
+    if (isE2ePermissionsPassthrough()) {
+      return true;
+    }
+
     const requirement = this.reflector.getAllAndOverride<PermissionRequirement>(
       PERMISSIONS_KEY,
       [context.getHandler(), context.getClass()],
     );
 
     if (!requirement || requirement.permissions.length === 0) {
-      return true;
+      throw new AppInternalServerErrorException(
+        ErrorCode.GUARD_RBAC_MISCONFIGURATION,
+      );
     }
 
     const request = context.switchToHttp().getRequest();
@@ -81,8 +189,6 @@ export class PermissionsGuard implements CanActivate {
       );
 
     if (!resource) {
-      const className = context.getClass().name;
-      const handlerName = context.getHandler().name;
       throw new AppInternalServerErrorException(
         ErrorCode.GUARD_RBAC_MISCONFIGURATION,
       );
@@ -93,394 +199,133 @@ export class PermissionsGuard implements CanActivate {
         [context.getHandler(), context.getClass()],
       );
 
+    const isOwnerBypass = this.canBypassForResourceOwner(
+      request,
+      userId,
+      resource,
+    );
+    // A linked child phone only ever acts on the child's own data. Its scopes
+    // (`honors:write`, `evidence:upload`, ...) must never combine with a club
+    // role of the child to reach another member's user resource.
     if (
-      resource.type === 'user' &&
-      this.isResourceOwner(request, userId, resource)
+      request.user?.kind === 'linked_device' &&
+      isOwnerAwareResource(resource) &&
+      !isOwnerBypass
     ) {
+      throw new AppForbiddenException(ErrorCode.GUARD_PERMISSION_DENIED);
+    }
+
+    const hasTenantBindings = (resource.bind?.length ?? 0) > 0;
+
+    if (isOwnerBypass && !hasTenantBindings) {
       return true;
     }
 
     const resolved =
       await this.authorizationContext.resolveUserAuthorization(userId);
     request.authorization = resolved.authorization;
+    request.authorizationProfile = resolved;
+
+    // Owners skip the permission check, but tenant identifiers they send are
+    // still bound to their own scope.
+    if (isOwnerBypass) {
+      await this.tenantBindings.enforce({
+        userId,
+        request,
+        resolved,
+        requirement,
+        resource,
+      });
+      return true;
+    }
+
+    const permissionsSatisfied = hasRequiredPermissions(
+      resolved,
+      requirement,
+      resource,
+      sensitiveUserSubresource,
+    );
+
+    // A global permission says what the actor may do, not on whom: on a
+    // `user` resource the target must be inside the actor's territory, else
+    // only the section-member paths below can still let the request in.
+    // A direct per-user grant is an explicit admin decision about this actor
+    // and keeps working as before.
+    const grantedByGlobalPermission =
+      permissionsSatisfied &&
+      (resource.type !== 'user' ||
+        directPermissionsSatisfy(resolved, requirement) ||
+        (await this.sectionMembers.isTargetUserInScope(
+          request,
+          userId,
+          resolved,
+          resource,
+        )));
 
     if (
-      !this.hasRequiredPermissions(
+      !grantedByGlobalPermission &&
+      !(await this.sectionMembers.canReadSectionMemberProfile(
+        request,
+        userId,
         resolved,
         requirement,
         resource,
         sensitiveUserSubresource,
-      )
+      )) &&
+      !(await this.sectionMembers.canReadSectionMemberSensitiveSubresource(
+        request,
+        userId,
+        resolved,
+        resource,
+        sensitiveUserSubresource,
+      ))
     ) {
       throw new AppForbiddenException(ErrorCode.GUARD_PERMISSION_DENIED);
     }
 
-    switch (resource.type) {
-      case 'global':
-      case 'user':
-      case 'active_assignment':
-        return true;
-      case 'club':
-        return this.validateClubScope(userId, request, resolved, resource);
-      case 'club_section':
-        return this.validateInstanceScope(
-          userId,
-          resolved,
-          await this.resolveClubSectionScope(request, resource),
-        );
-      case 'camporee':
-        return this.validateTerritoryScope(
-          resolved,
-          await this.resolveCamporeeScope(request, resource),
-        );
-      case 'union_camporee':
-        return this.validateUnionCamporeeScope(
-          resolved,
-          await this.resolveUnionCamporeeScope(request, resource),
-        );
-      case 'activity': {
-        const activityScopeResult = await this.resolveActivityScope(
-          request,
-          resource,
-        );
-        if ('participatingSectionIds' in activityScopeResult) {
-          return this.validateJointActivityScope(
-            userId,
-            resolved,
-            activityScopeResult,
-          );
-        }
-        return this.validateInstanceScope(
-          userId,
-          resolved,
-          activityScopeResult,
-        );
-      }
-      case 'finance':
-        return this.validateInstanceScope(
-          userId,
-          resolved,
-          await this.resolveFinanceScope(request, resource),
-        );
-      case 'inventory_instance':
-        return this.validateInstanceScope(
-          userId,
-          resolved,
-          await this.resolveInventoryInstanceScope(request, resource),
-        );
-      case 'inventory_item':
-        return this.validateInstanceScope(
-          userId,
-          resolved,
-          await this.resolveInventoryItemScope(request, resource),
-        );
-      case 'club_assignment':
-        return this.validateInstanceScope(
-          userId,
-          resolved,
-          await this.resolveClubAssignmentScope(request, resource),
-        );
-      case 'investiture_enrollment':
-        return this.validateInstanceScope(
-          userId,
-          resolved,
-          await this.resolveInvestitureEnrollmentScope(request, resource),
-        );
-      case 'monthly_report':
-        return this.validateInstanceScope(
-          userId,
-          resolved,
-          await this.resolveMonthlyReportScope(request, resource),
-        );
-      case 'insurance_member':
-        return this.validateAnyInstanceScope(
-          userId,
-          resolved,
-          await this.resolveInsuranceMemberScopes(request, resource),
-        );
-      case 'insurance_record':
-        return this.validateAnyInstanceScope(
-          userId,
-          resolved,
-          await this.resolveInsuranceRecordScopes(request, resource),
-        );
-      default:
-        return true;
-    }
-  }
-
-  private hasRequiredPermissions(
-    resolved: ResolvedAuthorizationProfile,
-    requirement: PermissionRequirement,
-    resource: AuthorizationResourceMetadata,
-    sensitiveUserSubresource?: SensitiveUserSubresourceMetadata,
-  ): boolean {
-    const globalPermissions = this.getGlobalPermissions(resolved);
-
-    if (resource.type === 'user' && sensitiveUserSubresource) {
-      return this.hasSensitiveUserSubresourcePermissions(
-        globalPermissions,
-        requirement,
-        sensitiveUserSubresource,
-      );
-    }
-
-    const activeClubPermissions = this.getActiveClubPermissions(resolved);
-    const candidatePermissions =
-      resource.type === 'global' || resource.type === 'user'
-        ? globalPermissions
-        : new Set([...globalPermissions, ...activeClubPermissions]);
-
-    if (requirement.mode === 'any') {
-      return requirement.permissions.some((permission) =>
-        candidatePermissions.has(permission),
-      );
-    }
-
-    return requirement.permissions.every((permission) =>
-      candidatePermissions.has(permission),
-    );
-  }
-
-  private hasSensitiveUserSubresourcePermissions(
-    globalPermissions: Set<string>,
-    requirement: PermissionRequirement,
-    sensitiveUserSubresource: SensitiveUserSubresourceMetadata,
-  ): boolean {
-    const matchesPermission = (permission: string): boolean => {
-      const legacyFallbackPermission =
-        getSensitiveUserSubresourceFallbackPermission(
-          sensitiveUserSubresource.family,
-          sensitiveUserSubresource.mode,
-        );
-
-      return (
-        globalPermissions.has(permission) ||
-        globalPermissions.has(legacyFallbackPermission)
-      );
-    };
-
-    if (requirement.mode === 'any') {
-      return requirement.permissions.some(matchesPermission);
-    }
-
-    return requirement.permissions.every(matchesPermission);
-  }
-
-  private getGlobalPermissions(
-    resolved: ResolvedAuthorizationProfile,
-  ): Set<string> {
-    return new Set(
-      resolved.authorization.grants.global_roles.flatMap(
-        (grant) => grant.permissions,
-      ),
-    );
-  }
-
-  private getActiveClubPermissions(
-    resolved: ResolvedAuthorizationProfile,
-  ): Set<string> {
-    const activeAssignmentId =
-      resolved.authorization.active_assignment.assignment_id;
-
-    if (!activeAssignmentId) {
-      return new Set<string>();
-    }
-
-    const activeGrant = resolved.authorization.grants.club_assignments.find(
-      (assignment) => assignment.assignment_id === activeAssignmentId,
-    );
-
-    return new Set(activeGrant?.permissions ?? []);
-  }
-
-  private async validateClubScope(
-    userId: string,
-    request: any,
-    resolved: ResolvedAuthorizationProfile,
-    resource: AuthorizationResourceMetadata,
-  ): Promise<boolean> {
-    const clubId = this.getRequiredNumericValue(
-      this.getRequestValue(request, 'param', resource.clubIdParam ?? 'clubId'),
-      'Club ID not found in request',
-    );
-
-    if (await this.authorizationContext.canManageClub(userId, clubId)) {
-      return true;
-    }
-
-    const activeClubScope = resolved.authorization.effective.scope.club;
-
-    if (!activeClubScope || activeClubScope.club.club_id !== clubId) {
-      throw new AppForbiddenException(ErrorCode.GUARD_CLUB_SCOPE_REQUIRED);
-    }
-
-    return true;
-  }
-
-  private async validateInstanceScope(
-    userId: string,
-    resolved: ResolvedAuthorizationProfile,
-    resourceScope: ResolvedInstanceScope,
-  ): Promise<boolean> {
     if (
-      await this.authorizationContext.canManageClub(
+      !(await this.applyResourcePolicy(
         userId,
-        resourceScope.mainClubId,
-      )
+        request,
+        resolved,
+        requirement,
+        resource,
+      ))
     ) {
-      return true;
+      return false;
     }
 
-    const activeClubScope = resolved.authorization.effective.scope.club;
-
-    if (
-      !activeClubScope ||
-      activeClubScope.club.club_id !== resourceScope.mainClubId ||
-      activeClubScope.section.club_section_id !== resourceScope.instanceId
-    ) {
-      throw new AppForbiddenException(ErrorCode.GUARD_CLUB_SCOPE_REQUIRED);
-    }
-
+    await this.tenantBindings.enforce({
+      userId,
+      request,
+      resolved,
+      requirement,
+      resource,
+    });
     return true;
-  }
-
-  private async validateAnyInstanceScope(
-    userId: string,
-    resolved: ResolvedAuthorizationProfile,
-    resourceScopes: ResolvedInstanceScope[],
-  ): Promise<boolean> {
-    if (resourceScopes.length === 0) {
-      throw new AppForbiddenException(ErrorCode.GUARD_CLUB_SCOPE_REQUIRED);
-    }
-
-    for (const resourceScope of resourceScopes) {
-      if (
-        await this.authorizationContext.canManageClub(
-          userId,
-          resourceScope.mainClubId,
-        )
-      ) {
-        return true;
-      }
-    }
-
-    const activeClubScope = resolved.authorization.effective.scope.club;
-
-    if (
-      activeClubScope &&
-      resourceScopes.some(
-        (resourceScope) =>
-          activeClubScope.club.club_id === resourceScope.mainClubId &&
-          activeClubScope.section.club_section_id === resourceScope.instanceId,
-      )
-    ) {
-      return true;
-    }
-
-    throw new AppForbiddenException(ErrorCode.GUARD_CLUB_SCOPE_REQUIRED);
   }
 
   /**
-   * Authorization check for joint activities.
-   * The user is authorized if they have a club-level admin override OR
-   * if their active section assignment is ANY of the participating sections.
-   * This enables directors of any participating section to manage the joint activity.
+   * Resolves the resource named by the route metadata and checks it against
+   * the actor's scope through the policy registry. `global`, `user` and
+   * `active_assignment` carry no resource of their own: any tenant identifier
+   * those routes accept must be declared through `bind` (see
+   * TenantBindingEnforcer).
    */
-  private async validateJointActivityScope(
+  private applyResourcePolicy(
     userId: string,
+    request: any,
     resolved: ResolvedAuthorizationProfile,
-    resourceScope: ResolvedJointActivityScope,
+    requirement: PermissionRequirement,
+    resource: AuthorizationResourceMetadata,
   ): Promise<boolean> {
-    if (
-      await this.authorizationContext.canManageClub(
-        userId,
-        resourceScope.mainClubId,
-      )
-    ) {
-      return true;
+    const policy = this.policies.get(resource.type);
+    if (!policy) {
+      throw new AppInternalServerErrorException(
+        ErrorCode.GUARD_RBAC_MISCONFIGURATION,
+      );
     }
-
-    const activeClubScope = resolved.authorization.effective.scope.club;
-
-    if (
-      !activeClubScope ||
-      activeClubScope.club.club_id !== resourceScope.mainClubId
-    ) {
-      throw new AppForbiddenException(ErrorCode.GUARD_CLUB_SCOPE_REQUIRED);
-    }
-
-    const activeSectionId = activeClubScope.section.club_section_id;
-
-    if (!resourceScope.participatingSectionIds.includes(activeSectionId)) {
-      throw new AppForbiddenException(ErrorCode.GUARD_CLUB_SCOPE_REQUIRED);
-    }
-
-    return true;
-  }
-
-  private validateTerritoryScope(
-    resolved: ResolvedAuthorizationProfile,
-    resourceScope: ResolvedTerritoryScope,
-  ): boolean {
-    const globalRoleNames = new Set(
-      resolved.authorization.grants.global_roles.map((grant) =>
-        grant.role_name.toLowerCase(),
-      ),
-    );
-
-    if (globalRoleNames.has('super-admin')) {
-      return true;
-    }
-
-    const globalScope = resolved.authorization.effective.scope.global;
-    const globalLocalFieldId = globalScope.local_field?.id;
-    const globalUnionId = globalScope.union?.id;
-    const globalCountryId = globalScope.country?.id;
-
-    if (
-      typeof globalLocalFieldId === 'number' &&
-      globalLocalFieldId === resourceScope.localFieldId &&
-      (globalRoleNames.has('admin') ||
-        globalRoleNames.has('assistant-admin') ||
-        globalRoleNames.has('coordinator'))
-    ) {
-      return true;
-    }
-
-    if (
-      typeof resourceScope.unionId === 'number' &&
-      typeof globalUnionId === 'number' &&
-      globalUnionId === resourceScope.unionId &&
-      (globalRoleNames.has('admin') || globalRoleNames.has('assistant-admin'))
-    ) {
-      return true;
-    }
-
-    if (
-      typeof resourceScope.countryId === 'number' &&
-      typeof globalCountryId === 'number' &&
-      globalCountryId === resourceScope.countryId &&
-      globalRoleNames.has('admin')
-    ) {
-      return true;
-    }
-
-    const activeAssignmentId =
-      resolved.authorization.active_assignment.assignment_id;
-    const activeGrant = resolved.authorization.grants.club_assignments.find(
-      (assignment) => assignment.assignment_id === activeAssignmentId,
-    );
-    const activeGrantLocalFieldId = activeGrant?.scope.local_field?.id;
-
-    if (
-      typeof activeGrantLocalFieldId === 'number' &&
-      activeGrantLocalFieldId === resourceScope.localFieldId
-    ) {
-      return true;
-    }
-
-    throw new AppForbiddenException(ErrorCode.GUARD_CLUB_SCOPE_REQUIRED);
+    return policy.resolve({ userId, request, resolved, requirement, resource });
   }
 
   private isResourceOwner(
@@ -492,622 +337,14 @@ export class PermissionsGuard implements CanActivate {
     return request.params?.[ownerParam] === userId;
   }
 
-  private async resolveActivityScope(
+  private canBypassForResourceOwner(
     request: any,
+    userId: string,
     resource: AuthorizationResourceMetadata,
-  ): Promise<ResolvedInstanceScope | ResolvedJointActivityScope> {
-    const activityId = this.getRequiredNumericValue(
-      this.getRequestValue(request, 'param', resource.idParam ?? 'activityId'),
-      'Activity ID not found in request',
-    );
-
-    const activity = await this.prisma.activities.findUnique({
-      where: { activity_id: activityId },
-      select: {
-        is_joint: true,
-        club_section_id: true,
-        club_sections: {
-          select: {
-            club_section_id: true,
-            main_club_id: true,
-            club_type_id: true,
-          },
-        },
-        activity_instances: {
-          where: { active: true },
-          select: {
-            club_section_id: true,
-            club_sections: {
-              select: {
-                club_section_id: true,
-                main_club_id: true,
-              },
-            },
-          },
-        },
-      },
-    });
-
-    if (!activity) {
-      throw new AppNotFoundException(ErrorCode.ACTIVITY_NOT_FOUND);
-    }
-
-    // For joint activities, resolve authorization using all participating sections
-    if (activity.is_joint) {
-      const mainClubId = activity.club_sections?.main_club_id;
-
-      if (!mainClubId) {
-        throw new AppForbiddenException(ErrorCode.GUARD_CLUB_SCOPE_REQUIRED);
-      }
-
-      const participatingSectionIds = activity.activity_instances
-        .map((instance) => instance.club_section_id)
-        .filter((id): id is number => id !== null);
-
-      return {
-        mainClubId,
-        participatingSectionIds,
-      };
-    }
-
-    return this.buildInstanceScopeFromSection(activity.club_sections);
-  }
-
-  private async resolveCamporeeScope(
-    request: any,
-    resource: AuthorizationResourceMetadata,
-  ): Promise<ResolvedTerritoryScope> {
-    const camporeeId = this.getRequiredNumericValue(
-      this.getRequestValue(request, 'param', resource.idParam ?? 'camporeeId'),
-      'Camporee ID not found in request',
-    );
-
-    const camporee = await this.prisma.local_camporees.findUnique({
-      where: { local_camporee_id: camporeeId },
-      select: {
-        local_field_id: true,
-        local_fields: {
-          select: {
-            union_id: true,
-            unions: {
-              select: {
-                country_id: true,
-              },
-            },
-          },
-        },
-      },
-    });
-
-    if (!camporee) {
-      throw new AppNotFoundException(ErrorCode.CAMPOREE_NOT_FOUND);
-    }
-
-    return {
-      localFieldId: camporee.local_field_id,
-      unionId: camporee.local_fields?.union_id ?? null,
-      countryId: camporee.local_fields?.unions?.country_id ?? null,
-    };
-  }
-
-  private async resolveUnionCamporeeScope(
-    request: any,
-    resource: AuthorizationResourceMetadata,
-  ): Promise<ResolvedUnionCamporeeScope> {
-    const camporeeId = this.getRequiredNumericValue(
-      this.getRequestValue(
-        request,
-        'param',
-        resource.idParam ?? 'unionCamporeeId',
-      ),
-      'Union camporee ID not found in request',
-    );
-
-    const camporee = await this.prisma.union_camporees.findUnique({
-      where: { union_camporee_id: camporeeId },
-      select: {
-        union_id: true,
-        unions: { select: { country_id: true } },
-      },
-    });
-
-    if (!camporee) {
-      throw new AppNotFoundException(
-        ErrorCode.CAMPOREE_UNION_CAMPOREE_NOT_FOUND,
-      );
-    }
-
-    return {
-      unionId: camporee.union_id,
-      countryId: camporee.unions?.country_id ?? null,
-    };
-  }
-
-  private validateUnionCamporeeScope(
-    resolved: ResolvedAuthorizationProfile,
-    resourceScope: ResolvedUnionCamporeeScope,
   ): boolean {
-    const globalRoleNames = new Set(
-      resolved.authorization.grants.global_roles.map((grant) =>
-        grant.role_name.toLowerCase(),
-      ),
+    return (
+      isOwnerAwareResource(resource) &&
+      this.isResourceOwner(request, userId, resource)
     );
-
-    if (globalRoleNames.has('super-admin')) {
-      return true;
-    }
-
-    const globalScope = resolved.authorization.effective.scope.global;
-    const globalUnionId = globalScope.union?.id;
-    const globalCountryId = globalScope.country?.id;
-
-    if (
-      typeof globalUnionId === 'number' &&
-      globalUnionId === resourceScope.unionId &&
-      (globalRoleNames.has('admin') || globalRoleNames.has('assistant-admin'))
-    ) {
-      return true;
-    }
-
-    if (
-      typeof resourceScope.countryId === 'number' &&
-      typeof globalCountryId === 'number' &&
-      globalCountryId === resourceScope.countryId &&
-      globalRoleNames.has('admin')
-    ) {
-      return true;
-    }
-
-    // Local-field-level actors (admin, coordinator, director-lf, assistant-lf)
-    // and club-assignment actors with a local field are permitted through —
-    // the service layer enforces that the local field participates in this
-    // union camporee via union_camporee_local_fields.
-    const globalLocalFieldId = globalScope.local_field?.id;
-
-    if (
-      typeof globalLocalFieldId === 'number' &&
-      (globalRoleNames.has('admin') ||
-        globalRoleNames.has('assistant-admin') ||
-        globalRoleNames.has('coordinator') ||
-        globalRoleNames.has('director-lf') ||
-        globalRoleNames.has('assistant-lf'))
-    ) {
-      return true;
-    }
-
-    const activeAssignmentId =
-      resolved.authorization.active_assignment.assignment_id;
-    const activeGrant = resolved.authorization.grants.club_assignments.find(
-      (assignment) => assignment.assignment_id === activeAssignmentId,
-    );
-    const activeGrantLocalFieldId = activeGrant?.scope.local_field?.id;
-
-    if (typeof activeGrantLocalFieldId === 'number') {
-      return true;
-    }
-
-    throw new AppForbiddenException(ErrorCode.GUARD_CLUB_SCOPE_REQUIRED);
-  }
-
-  private async resolveFinanceScope(
-    request: any,
-    resource: AuthorizationResourceMetadata,
-  ): Promise<ResolvedInstanceScope> {
-    const financeId = this.getRequiredNumericValue(
-      this.getRequestValue(request, 'param', resource.idParam ?? 'financeId'),
-      'Finance ID not found in request',
-    );
-
-    const finance = await this.prisma.finances.findUnique({
-      where: { finance_id: financeId },
-      select: {
-        club_section_id: true,
-        club_sections: {
-          select: {
-            club_section_id: true,
-            main_club_id: true,
-            club_type_id: true,
-          },
-        },
-      },
-    });
-
-    if (!finance) {
-      throw new AppNotFoundException(ErrorCode.FINANCE_TRANSACTION_NOT_FOUND);
-    }
-
-    return this.buildInstanceScopeFromSection(finance.club_sections);
-  }
-
-  private async resolveClubSectionScope(
-    request: any,
-    resource: AuthorizationResourceMetadata,
-  ): Promise<ResolvedInstanceScope> {
-    const sectionId = this.getRequiredNumericValue(
-      this.getRequestValue(request, 'param', resource.idParam ?? 'sectionId'),
-      'Club section ID not found in request',
-    );
-    const expectedClubId = this.getRequiredNumericValue(
-      this.getRequestValue(request, 'param', resource.clubIdParam ?? 'clubId'),
-      'Club ID not found in request',
-    );
-
-    const section = await this.prisma.club_sections.findUnique({
-      where: { club_section_id: sectionId },
-      select: { club_section_id: true, main_club_id: true, club_type_id: true },
-    });
-
-    if (!section || section.main_club_id !== expectedClubId) {
-      throw new AppNotFoundException(ErrorCode.CLUB_SECTION_NOT_FOUND);
-    }
-
-    return this.buildInstanceScopeFromSection(section);
-  }
-
-  private async resolveInventoryInstanceScope(
-    request: any,
-    resource: AuthorizationResourceMetadata,
-  ): Promise<ResolvedInstanceScope> {
-    const sectionId = this.getRequiredNumericValue(
-      this.getRequestValue(request, 'param', resource.idParam ?? 'clubId'),
-      'Club section ID not found in request',
-    );
-
-    const section = await this.prisma.club_sections.findUnique({
-      where: { club_section_id: sectionId },
-      select: { club_section_id: true, main_club_id: true, club_type_id: true },
-    });
-
-    if (!section) {
-      throw new AppNotFoundException(ErrorCode.CLUB_SECTION_NOT_FOUND);
-    }
-
-    return this.buildInstanceScopeFromSection(section);
-  }
-
-  private async resolveInventoryItemScope(
-    request: any,
-    resource: AuthorizationResourceMetadata,
-  ): Promise<ResolvedInstanceScope> {
-    const inventoryId = this.getRequiredNumericValue(
-      this.getRequestValue(request, 'param', resource.idParam ?? 'id'),
-      'Inventory item ID not found in request',
-    );
-
-    const inventoryItem = await this.prisma.club_inventory.findUnique({
-      where: { club_inventory_id: inventoryId },
-      select: {
-        club_section_id: true,
-        club_sections: {
-          select: {
-            club_section_id: true,
-            main_club_id: true,
-            club_type_id: true,
-          },
-        },
-      },
-    });
-
-    if (!inventoryItem) {
-      throw new AppNotFoundException(ErrorCode.INVENTORY_NOT_FOUND);
-    }
-
-    return this.buildInstanceScopeFromSection(inventoryItem.club_sections);
-  }
-
-  private async resolveClubAssignmentScope(
-    request: any,
-    resource: AuthorizationResourceMetadata,
-  ): Promise<ResolvedInstanceScope> {
-    const assignmentId = String(
-      this.getRequestValue(
-        request,
-        'param',
-        resource.idParam ?? 'assignmentId',
-      ),
-    );
-
-    if (!assignmentId) {
-      throw new AppForbiddenException(ErrorCode.GUARD_ASSIGNMENT_SCOPE_INVALID);
-    }
-
-    const assignment = await this.prisma.club_role_assignments.findUnique({
-      where: { assignment_id: assignmentId },
-      select: {
-        club_section_id: true,
-        club_sections: {
-          select: {
-            club_section_id: true,
-            main_club_id: true,
-            club_type_id: true,
-          },
-        },
-      },
-    });
-
-    if (!assignment) {
-      throw new AppNotFoundException(ErrorCode.GUARD_ASSIGNMENT_NOT_FOUND);
-    }
-
-    return this.buildInstanceScopeFromSection(assignment.club_sections);
-  }
-
-  private async resolveInvestitureEnrollmentScope(
-    request: any,
-    resource: AuthorizationResourceMetadata,
-  ): Promise<ResolvedInstanceScope> {
-    const enrollmentId = this.getRequiredNumericValue(
-      this.getRequestValue(
-        request,
-        'param',
-        resource.idParam ?? 'enrollmentId',
-      ),
-      'Investiture enrollment ID not found in request',
-    );
-
-    const enrollment = await this.prisma.enrollments.findFirst({
-      where: { enrollment_id: enrollmentId, active: true },
-      select: {
-        user_id: true,
-        ecclesiastical_year_id: true,
-        classes: { select: { club_type_id: true } },
-      },
-    });
-
-    if (!enrollment) {
-      throw new AppNotFoundException(
-        ErrorCode.INVESTITURE_ENROLLMENT_NOT_FOUND,
-      );
-    }
-
-    const assignment = await this.prisma.club_role_assignments.findFirst({
-      where: {
-        user_id: enrollment.user_id,
-        active: true,
-        status: 'active',
-        ecclesiastical_year_id: enrollment.ecclesiastical_year_id,
-        club_sections: {
-          club_type_id: enrollment.classes.club_type_id,
-        },
-      },
-      select: {
-        club_sections: {
-          select: {
-            club_section_id: true,
-            main_club_id: true,
-            club_type_id: true,
-          },
-        },
-      },
-    });
-
-    return this.buildInstanceScopeFromSection(
-      assignment?.club_sections ?? null,
-    );
-  }
-
-  private async resolveMonthlyReportScope(
-    request: any,
-    resource: AuthorizationResourceMetadata,
-  ): Promise<ResolvedInstanceScope> {
-    const reportId = this.getRequestValue(request, 'param', 'reportId');
-
-    if (reportId) {
-      const report = await this.prisma.monthly_reports.findUnique({
-        where: { monthly_report_id: String(reportId) },
-        select: {
-          club_enrollment: {
-            select: {
-              club_section: {
-                select: {
-                  club_section_id: true,
-                  main_club_id: true,
-                  club_type_id: true,
-                },
-              },
-            },
-          },
-        },
-      });
-
-      if (!report) {
-        throw new AppNotFoundException(ErrorCode.MONTHLY_REPORT_NOT_FOUND);
-      }
-
-      return this.buildInstanceScopeFromSection(
-        report.club_enrollment.club_section,
-      );
-    }
-
-    const enrollmentId = String(
-      this.getRequestValue(
-        request,
-        'param',
-        resource.idParam ?? 'enrollmentId',
-      ) ?? '',
-    );
-
-    if (!enrollmentId) {
-      throw new AppForbiddenException(ErrorCode.GUARD_CLUB_SCOPE_REQUIRED);
-    }
-
-    const enrollment = await this.prisma.club_enrollments.findUnique({
-      where: { club_enrollment_id: enrollmentId },
-      select: {
-        club_section: {
-          select: {
-            club_section_id: true,
-            main_club_id: true,
-            club_type_id: true,
-          },
-        },
-      },
-    });
-
-    if (!enrollment) {
-      throw new AppNotFoundException(
-        ErrorCode.MONTHLY_REPORT_ENROLLMENT_NOT_FOUND,
-      );
-    }
-
-    return this.buildInstanceScopeFromSection(enrollment.club_section);
-  }
-
-  private async resolveInsuranceMemberScopes(
-    request: any,
-    resource: AuthorizationResourceMetadata,
-  ): Promise<ResolvedInstanceScope[]> {
-    const memberId = String(
-      this.getRequestValue(request, 'param', resource.idParam ?? 'memberId') ??
-        '',
-    );
-
-    if (!memberId) {
-      throw new AppForbiddenException(ErrorCode.GUARD_CLUB_SCOPE_REQUIRED);
-    }
-
-    const member = await this.prisma.users.findUnique({
-      where: { user_id: memberId },
-      select: { user_id: true },
-    });
-
-    if (!member) {
-      throw new AppNotFoundException(ErrorCode.INSURANCE_MEMBER_NOT_FOUND);
-    }
-
-    return this.resolveMemberAssignmentScopes(memberId);
-  }
-
-  private async resolveInsuranceRecordScopes(
-    request: any,
-    resource: AuthorizationResourceMetadata,
-  ): Promise<ResolvedInstanceScope[]> {
-    const insuranceId = this.getRequiredNumericValue(
-      this.getRequestValue(request, 'param', resource.idParam ?? 'insuranceId'),
-      'Insurance ID not found in request',
-    );
-
-    const insurance = await this.prisma.member_insurances.findUnique({
-      where: { insurance_id: insuranceId },
-      select: { user_id: true },
-    });
-
-    if (!insurance) {
-      throw new AppNotFoundException(ErrorCode.INSURANCE_NOT_FOUND);
-    }
-
-    return this.resolveMemberAssignmentScopes(insurance.user_id);
-  }
-
-  private async resolveMemberAssignmentScopes(
-    memberId: string,
-  ): Promise<ResolvedInstanceScope[]> {
-    const assignments = await this.prisma.club_role_assignments.findMany({
-      where: {
-        user_id: memberId,
-        active: true,
-        status: 'active',
-      },
-      select: {
-        club_sections: {
-          select: {
-            club_section_id: true,
-            main_club_id: true,
-            club_type_id: true,
-          },
-        },
-      },
-    });
-
-    return assignments
-      .map((assignment) => assignment.club_sections)
-      .filter(
-        (
-          section,
-        ): section is {
-          club_section_id: number;
-          main_club_id: number;
-          club_type_id: number;
-        } => Boolean(section?.main_club_id),
-      )
-      .map((section) => this.buildInstanceScopeFromSection(section));
-  }
-
-  private buildInstanceScopeFromSection(
-    section: {
-      club_section_id: number;
-      main_club_id: number | null;
-      club_type_id: number;
-    } | null,
-  ): ResolvedInstanceScope {
-    if (!section || !section.main_club_id) {
-      throw new AppForbiddenException(ErrorCode.GUARD_CLUB_SCOPE_REQUIRED);
-    }
-
-    // Map club_type_id to instance type name for backward compatibility
-    const instanceType = this.clubTypeIdToInstanceType(section.club_type_id);
-
-    return {
-      mainClubId: section.main_club_id,
-      instanceType,
-      instanceId: section.club_section_id,
-    };
-  }
-
-  private clubTypeIdToInstanceType(
-    clubTypeId: number,
-  ): AuthorizationSectionType {
-    // These mappings follow the club_types catalog convention
-    switch (clubTypeId) {
-      case 1:
-        return 'adventurers';
-      case 2:
-        return 'pathfinders';
-      case 3:
-        return 'master_guilds';
-      default:
-        return 'pathfinders'; // safe fallback
-    }
-  }
-
-  private getRequestValue(
-    request: any,
-    source: 'param' | 'query' | 'body',
-    field: string,
-  ): unknown {
-    switch (source) {
-      case 'query':
-        return request.query?.[field];
-      case 'body':
-        return request.body?.[field];
-      case 'param':
-      default:
-        return request.params?.[field];
-    }
-  }
-
-  private getRequiredNumericValue(
-    value: unknown,
-    _errorMessage: string,
-  ): number {
-    const parsed =
-      typeof value === 'number' ? value : Number.parseInt(String(value), 10);
-
-    if (!Number.isFinite(parsed)) {
-      throw new AppForbiddenException(ErrorCode.GUARD_CLUB_SCOPE_REQUIRED);
-    }
-
-    return parsed;
-  }
-
-  private requireMainClubId(
-    value: number | null | undefined,
-    _errorMessage: string,
-  ): number {
-    if (!Number.isFinite(value)) {
-      throw new AppForbiddenException(ErrorCode.GUARD_CLUB_SCOPE_REQUIRED);
-    }
-
-    return value as number;
   }
 }

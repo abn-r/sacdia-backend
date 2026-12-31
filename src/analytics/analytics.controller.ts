@@ -13,6 +13,7 @@ import {
 } from '@nestjs/common';
 import {
   ApiBearerAuth,
+  ApiExtraModels,
   ApiOkResponse,
   ApiOperation,
   ApiParam,
@@ -22,38 +23,51 @@ import {
 import type { Request as ExpressRequest } from 'express';
 import { JwtAuthGuard, GlobalRolesGuard } from '../common/guards';
 import { GlobalRoles } from '../common/decorators';
+import { SkipPermissions } from '../common/decorators/skip-permissions.decorator';
 import { AnalyticsService } from './analytics.service';
 import { SlaDashboardDto } from './dto/sla-dashboard.dto';
-import { AuthorizationContextService } from '../common/services/authorization-context.service';
+import { LocalFieldDashboardDto } from './dto/local-field-dashboard.dto';
+import { LocalFieldDashboardService } from './local-field-dashboard.service';
+import { CoordinationService } from '../coordination/coordination.service';
 import { JobsOverviewService, JobsOverviewDto } from './jobs-overview.service';
 import {
   CronRunsService,
   CronRunsSummaryDto,
   CronHistoryPage,
 } from './cron-runs.service';
+import {
+  OperationsDashboardDto,
+  OperationsDashboardQueryDto,
+} from './dto/operations-dashboard.dto';
+import { OperationsDashboardService } from './operations-dashboard.service';
+import { GlobalRole } from '../common/authorization/roles';
 
 @ApiTags('analytics')
 @ApiBearerAuth()
 @UseGuards(JwtAuthGuard, GlobalRolesGuard)
+@SkipPermissions()
 @Controller('admin/analytics')
 export class AnalyticsController {
   constructor(
     private readonly analyticsService: AnalyticsService,
-    private readonly authorizationContext: AuthorizationContextService,
+    private readonly localFieldDashboardService: LocalFieldDashboardService,
+    private readonly coordinationService: CoordinationService,
     @Optional()
     @Inject(JobsOverviewService)
     private readonly jobsOverviewService: JobsOverviewService,
     private readonly cronRunsService: CronRunsService,
+    private readonly operationsDashboardService: OperationsDashboardService,
   ) {}
 
   @Get('sla-dashboard')
-  @GlobalRoles('admin', 'coordinator')
+  @GlobalRoles(GlobalRole.ADMIN, GlobalRole.COORDINATOR)
   @ApiOperation({
     summary: 'SLA Dashboard',
     description:
       'Returns aggregated SLA metrics for investiture pipeline, validation queues, camporee approvals, timing, and throughput. ' +
-      'Coordinators are automatically scoped to their local_field_id. ' +
-      'Cached for 60 seconds.',
+      'Coordinators are scoped to assigned club_section_ids. Local-field directors ' +
+      '(director-lf / assistant-lf, via coordinator alias) are scoped to sections ' +
+      'of their campo. Cached for 60 seconds.',
   })
   @ApiOkResponse({
     description: 'SLA Dashboard data',
@@ -64,16 +78,97 @@ export class AnalyticsController {
   ): Promise<{ status: string; data: SlaDashboardDto }> {
     const userId = req.user.sub;
 
-    // Coordinators are scoped to their local_field_id; admins see the global view
-    const localFieldId = await this.resolveLocalFieldScope(userId);
+    // Coordinators: assigned sections. Local-field directors: campo sections.
+    // Admins: global view.
+    const scopedClubSectionIds =
+      await this.coordinationService.resolveCoordinatorLikeSectionScope(userId);
 
-    const data = await this.analyticsService.getSlaDashboard(localFieldId);
+    const data =
+      await this.analyticsService.getSlaDashboard(scopedClubSectionIds);
 
     return { status: 'ok', data };
   }
 
+  @Get('local-field-dashboard')
+  @GlobalRoles(
+    GlobalRole.ADMIN,
+    GlobalRole.SUPER_ADMIN,
+    GlobalRole.COORDINATOR,
+    GlobalRole.DIRECTOR_LF,
+    GlobalRole.ASSISTANT_LF,
+    GlobalRole.DIRECTOR_UNION,
+    GlobalRole.ASSISTANT_UNION,
+    GlobalRole.DIRECTOR_DIA,
+    GlobalRole.ASSISTANT_DIA,
+  )
+  @ApiOperation({
+    summary: 'Dashboard operativo del campo local',
+    description:
+      'Métricas agregadas del campo local: miembros activos, inscripciones anuales, ' +
+      'cobertura de informes mensuales, distribución por clase, especialidades completadas ' +
+      'y actividades registradas. Roles de campo ven su propio local_field; admin puede filtrar.',
+  })
+  @ApiQuery({ name: 'local_field_id', required: false, type: Number })
+  @ApiOkResponse({
+    description: 'Local field dashboard data',
+    type: LocalFieldDashboardDto,
+  })
+  async getLocalFieldDashboard(
+    @Request() req: ExpressRequest & { user: { sub: string } },
+    @Query('local_field_id', new ParseIntPipe({ optional: true }))
+    localFieldId?: number,
+  ): Promise<{ status: string; data: LocalFieldDashboardDto }> {
+    const data = await this.localFieldDashboardService.getDashboard(
+      req.user.sub,
+      localFieldId,
+    );
+    return { status: 'ok', data };
+  }
+
+  @Get('operations-dashboard')
+  @GlobalRoles(
+    GlobalRole.ADMIN,
+    GlobalRole.SUPER_ADMIN,
+    GlobalRole.DIRECTOR_DIA,
+    GlobalRole.ASSISTANT_DIA,
+    GlobalRole.DIRECTOR_UNION,
+    GlobalRole.ASSISTANT_UNION,
+    GlobalRole.DIRECTOR_LF,
+    GlobalRole.ASSISTANT_LF,
+    GlobalRole.COORDINATOR,
+    GlobalRole.ZONE_COORDINATOR,
+    GlobalRole.GENERAL_COORDINATOR,
+  )
+  @ApiOperation({
+    summary: 'Dashboard operativo jerárquico',
+    description:
+      'Indicadores operativos agregados con alcance forzado en servidor. ' +
+      'Solo super-admin ve el sistema; administradores y liderazgos DIA, Unión y Campo solo su territorio y descendientes. ' +
+      'Coordinadores: solo sus secciones asignadas, con desglose por club.',
+  })
+  @ApiExtraModels(OperationsDashboardDto)
+  @ApiOkResponse({
+    description: 'Dashboard operativo con métricas y desglose inmediato',
+    schema: {
+      properties: {
+        status: { type: 'string', example: 'ok' },
+        data: { $ref: '#/components/schemas/OperationsDashboardDto' },
+      },
+    },
+  })
+  async getOperationsDashboard(
+    @Request() req: ExpressRequest & { user: { sub: string } },
+    @Query() query: OperationsDashboardQueryDto,
+  ): Promise<{ status: string; data: OperationsDashboardDto }> {
+    const data = await this.operationsDashboardService.getDashboard(
+      req.user.sub,
+      query,
+    );
+    return { status: 'ok', data };
+  }
+
   @Get('jobs-overview')
-  @GlobalRoles('admin', 'super-admin')
+  @GlobalRoles(GlobalRole.ADMIN, GlobalRole.SUPER_ADMIN)
   @ApiOperation({
     summary: 'Overview de jobs y colas BullMQ (admin only)',
     description:
@@ -101,7 +196,7 @@ export class AnalyticsController {
   }
 
   @Post('jobs/:queue/:jobId/retry')
-  @GlobalRoles('super-admin')
+  @GlobalRoles(GlobalRole.SUPER_ADMIN)
   @ApiOperation({ summary: 'Retry failed BullMQ job (super-admin only)' })
   @ApiParam({ name: 'queue', description: 'Queue name' })
   @ApiParam({ name: 'jobId', description: 'Job ID' })
@@ -117,7 +212,7 @@ export class AnalyticsController {
   }
 
   @Get('queues/:queueName/health')
-  @GlobalRoles('admin', 'super-admin')
+  @GlobalRoles(GlobalRole.ADMIN, GlobalRole.SUPER_ADMIN)
   @ApiOperation({
     summary: 'Queue health snapshot (admin only)',
     description:
@@ -163,7 +258,7 @@ export class AnalyticsController {
   }
 
   @Get('cron-runs')
-  @GlobalRoles('admin', 'super-admin')
+  @GlobalRoles(GlobalRole.ADMIN, GlobalRole.SUPER_ADMIN)
   @ApiOperation({ summary: 'Resumen de ejecuciones de cron jobs (admin only)' })
   @ApiOkResponse({
     description: 'Cron runs summary',
@@ -180,7 +275,7 @@ export class AnalyticsController {
   }
 
   @Get('cron-runs/history')
-  @GlobalRoles('admin', 'super-admin')
+  @GlobalRoles(GlobalRole.ADMIN, GlobalRole.SUPER_ADMIN)
   @ApiOperation({ summary: 'Historial paginado de cron runs con filtros' })
   @ApiQuery({ name: 'job_name', required: false })
   @ApiQuery({
@@ -209,46 +304,5 @@ export class AnalyticsController {
       limit,
     });
     return { status: 'ok', data };
-  }
-
-  // ──────────────────────────────────────────────────────────────────────────
-  // Private helpers
-  // ──────────────────────────────────────────────────────────────────────────
-
-  /**
-   * Returns the local_field_id if the user is a coordinator (and NOT an admin).
-   * Admins see the global view (no filter).
-   */
-  private async resolveLocalFieldScope(
-    userId: string,
-  ): Promise<number | undefined> {
-    const resolved =
-      await this.authorizationContext.resolveUserAuthorization(userId);
-
-    const roleNames = resolved.authorization.grants.global_roles.map((g) =>
-      g.role_name.toLowerCase(),
-    );
-
-    const isAdmin = roleNames.some((r) =>
-      ['admin', 'assistant-admin', 'super-admin'].includes(r),
-    );
-
-    if (isAdmin) {
-      return undefined;
-    }
-
-    // For coordinators, return the local_field_id from their effective scope
-    const scopeLocalFieldId =
-      resolved.authorization.effective.scope.global.local_field?.id;
-
-    if (typeof scopeLocalFieldId === 'number') {
-      return scopeLocalFieldId;
-    }
-
-    // Fallback: use the local_field_id from the user's profile
-    const profileLocalFieldId = resolved.profile.local_field_id;
-    return typeof profileLocalFieldId === 'number'
-      ? profileLocalFieldId
-      : undefined;
   }
 }

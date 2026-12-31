@@ -5,6 +5,7 @@ import {
   IsBoolean,
   IsUUID,
   IsArray,
+  ArrayMinSize,
   ValidateNested,
   Min,
   Max,
@@ -43,11 +44,10 @@ export class CreateUnitDto {
   @IsInt()
   declare club_type_id: number;
 
-  @ApiPropertyOptional({ description: 'ID de la sección del club' })
-  @IsOptional()
+  @ApiProperty({ description: 'ID de la sección del club' })
   @Type(() => Number)
   @IsInt()
-  club_section_id?: number;
+  declare club_section_id: number;
 }
 
 export class UpdateUnitDto {
@@ -119,21 +119,28 @@ export class CreateWeeklyRecordDto {
   @IsUUID()
   declare user_id: string;
 
-  @ApiProperty({ description: 'Número de semana' })
+  @ApiProperty({
+    description: 'Número de semana (domingo–sábado, hora México)',
+  })
   @Type(() => Number)
   @IsInt()
   @Min(1)
   @Max(53)
   declare week: number;
 
-  @ApiProperty({ description: 'Año del registro (ej: 2026)' })
+  @ApiProperty({
+    description: 'Año del sábado que cierra la semana (ej: 2026)',
+  })
   @Type(() => Number)
   @IsInt()
   @Min(2020)
   @Max(2100)
   declare year: number;
 
-  @ApiPropertyOptional({ description: 'Asistencia (0 o 1)' })
+  @ApiPropertyOptional({
+    description:
+      'Campo legacy de asistencia. Ya no suma puntos; configura asistencia como categoría si debe puntuar.',
+  })
   @IsOptional()
   @Type(() => Number)
   @IsInt()
@@ -141,7 +148,10 @@ export class CreateWeeklyRecordDto {
   @Max(100)
   attendance?: number;
 
-  @ApiPropertyOptional({ description: 'Puntualidad (puntos legacy)' })
+  @ApiPropertyOptional({
+    description:
+      'Campo legacy de puntualidad. Ya no suma puntos; configura puntualidad como categoría si debe puntuar.',
+  })
   @IsOptional()
   @Type(() => Number)
   @IsInt()
@@ -160,8 +170,15 @@ export class CreateWeeklyRecordDto {
   scores?: ScoreEntryDto[];
 }
 
-export class UpdateWeeklyRecordDto {
-  @ApiPropertyOptional({ description: 'Asistencia (puntos)' })
+export class BulkWeeklyRecordEntryDto {
+  @ApiProperty({ description: 'UUID del usuario' })
+  @IsUUID()
+  declare user_id: string;
+
+  @ApiPropertyOptional({
+    description:
+      'Campo legacy de asistencia. Ya no suma puntos; configura asistencia como categoría si debe puntuar.',
+  })
   @IsOptional()
   @Type(() => Number)
   @IsInt()
@@ -169,7 +186,74 @@ export class UpdateWeeklyRecordDto {
   @Max(100)
   attendance?: number;
 
-  @ApiPropertyOptional({ description: 'Puntualidad (puntos)' })
+  @ApiPropertyOptional({
+    description:
+      'Campo legacy de puntualidad. Ya no suma puntos; configura puntualidad como categoría si debe puntuar.',
+  })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(0)
+  @Max(100)
+  punctuality?: number;
+
+  @ApiPropertyOptional({
+    description: 'Array de puntos por categoría de puntuación',
+    type: [ScoreEntryDto],
+  })
+  @IsOptional()
+  @IsArray()
+  @ValidateNested({ each: true })
+  @Type(() => ScoreEntryDto)
+  scores?: ScoreEntryDto[];
+}
+
+export class BulkUpsertWeeklyRecordsDto {
+  @ApiProperty({
+    description: 'Número de semana (domingo–sábado, hora México)',
+  })
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(53)
+  declare week: number;
+
+  @ApiProperty({
+    description: 'Año del sábado que cierra la semana (ej: 2026)',
+  })
+  @Type(() => Number)
+  @IsInt()
+  @Min(2020)
+  @Max(2100)
+  declare year: number;
+
+  @ApiProperty({
+    description: 'Registros por miembro a crear/actualizar atómicamente',
+    type: [BulkWeeklyRecordEntryDto],
+  })
+  @IsArray()
+  @ArrayMinSize(1)
+  @ValidateNested({ each: true })
+  @Type(() => BulkWeeklyRecordEntryDto)
+  declare records: BulkWeeklyRecordEntryDto[];
+}
+
+export class UpdateWeeklyRecordDto {
+  @ApiPropertyOptional({
+    description:
+      'Campo legacy de asistencia. Ya no suma puntos; configura asistencia como categoría si debe puntuar.',
+  })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(0)
+  @Max(100)
+  attendance?: number;
+
+  @ApiPropertyOptional({
+    description:
+      'Campo legacy de puntualidad. Ya no suma puntos; configura puntualidad como categoría si debe puntuar.',
+  })
   @IsOptional()
   @Type(() => Number)
   @IsInt()

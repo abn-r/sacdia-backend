@@ -2,6 +2,7 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { AuthController } from './auth.controller';
 import { AuthService } from './auth.service';
 import { AccountDeletionService } from './account-deletion.service';
+import { IS_PUBLIC_KEY } from '../common/decorators/public.decorator';
 
 describe('AuthController', () => {
   let controller: AuthController;
@@ -12,6 +13,8 @@ describe('AuthController', () => {
     refreshSession: jest.fn(),
     logout: jest.fn(),
     requestPasswordReset: jest.fn(),
+    confirmPasswordReset: jest.fn(),
+    acceptInvitation: jest.fn(),
     sendVerificationEmail: jest.fn(),
     confirmEmailVerification: jest.fn(),
     updateOwnPassword: jest.fn(),
@@ -55,13 +58,23 @@ describe('AuthController', () => {
         name: 'Juan',
         paternal_last_name: 'Garcia',
         maternal_last_name: 'Lopez',
+        accepted_terms_version: '2.0.0-family',
+        accepted_privacy_version: '2.0.0-family',
       };
       const expected = { success: true };
       mockAuthService.register.mockResolvedValue(expected);
 
-      const result = await controller.register(dto);
+      const req = {
+        ip: '203.0.113.7',
+        headers: { 'user-agent': 'Dart/3.11 (dart:io)' },
+      };
 
-      expect(mockAuthService.register).toHaveBeenCalledWith(dto);
+      const result = await controller.register(dto, req);
+
+      expect(mockAuthService.register).toHaveBeenCalledWith(dto, {
+        ipAddress: '203.0.113.7',
+        userAgent: 'Dart/3.11 (dart:io)',
+      });
       expect(result).toEqual(expected);
     });
   });
@@ -75,9 +88,17 @@ describe('AuthController', () => {
       const expected = { status: 'success' };
       mockAuthService.login.mockResolvedValue(expected);
 
-      const result = await controller.login(dto);
+      const req = {
+        ip: '203.0.113.7',
+        headers: { 'user-agent': 'Dart/3.11 (dart:io)' },
+      };
 
-      expect(mockAuthService.login).toHaveBeenCalledWith(dto);
+      const result = await controller.login(dto, req);
+
+      expect(mockAuthService.login).toHaveBeenCalledWith(dto, {
+        ipAddress: '203.0.113.7',
+        userAgent: 'Dart/3.11 (dart:io)',
+      });
       expect(result).toEqual(expected);
     });
   });
@@ -93,8 +114,21 @@ describe('AuthController', () => {
 
       expect(mockAuthService.refreshSession).toHaveBeenCalledWith(dto, {
         userAgent,
+        accessToken: undefined,
       });
       expect(result).toEqual(expected);
+    });
+
+    it('forwards the Bearer access token when present', async () => {
+      const dto = { refreshToken: 'refresh-token' };
+      mockAuthService.refreshSession.mockResolvedValue({ status: 'success' });
+
+      await controller.refresh(dto, 'sacdia-test-agent', 'Bearer old-access');
+
+      expect(mockAuthService.refreshSession).toHaveBeenCalledWith(dto, {
+        userAgent: 'sacdia-test-agent',
+        accessToken: 'old-access',
+      });
     });
   });
 
@@ -130,6 +164,51 @@ describe('AuthController', () => {
 
       expect(mockAuthService.requestPasswordReset).toHaveBeenCalledWith(dto);
       expect(result).toEqual(expected);
+    });
+  });
+
+  describe('confirmPasswordReset', () => {
+    it('should delegate to authService.confirmPasswordReset with token and password', async () => {
+      const dto = { token: 'reset-token', password: 'NewPassword123!' };
+      const expected = {
+        success: true,
+        message: 'Contraseña actualizada. Inicie sesión de nuevo',
+      };
+      mockAuthService.confirmPasswordReset.mockResolvedValue(expected);
+
+      const result = await controller.confirmPasswordReset(dto);
+
+      expect(mockAuthService.confirmPasswordReset).toHaveBeenCalledWith(dto);
+      expect(result).toEqual(expected);
+    });
+  });
+
+  describe('acceptInvitation', () => {
+    it('delegates to authService.acceptInvitation with the same DTO as password reset', async () => {
+      const dto = { token: 'invite-token', password: 'NewPassword123!' };
+      const expected = {
+        success: true,
+        message: 'Contraseña creada. Inicie sesión',
+      };
+      mockAuthService.acceptInvitation.mockResolvedValue(expected);
+
+      const result = await controller.acceptInvitation(dto);
+
+      expect(mockAuthService.acceptInvitation).toHaveBeenCalledWith(dto);
+      expect(mockAuthService.confirmPasswordReset).not.toHaveBeenCalled();
+      expect(result).toEqual(expected);
+    });
+
+    it('is public and throttled to 5 per minute (R3.5)', () => {
+      const handler = AuthController.prototype.acceptInvitation;
+
+      expect(Reflect.getMetadata(IS_PUBLIC_KEY, handler)).toBe(true);
+      for (const name of ['short', 'medium', 'long']) {
+        expect(Reflect.getMetadata(`THROTTLER:LIMIT${name}`, handler)).toBe(5);
+        expect(Reflect.getMetadata(`THROTTLER:TTL${name}`, handler)).toBe(
+          60_000,
+        );
+      }
     });
   });
 
@@ -184,6 +263,22 @@ describe('AuthController', () => {
   });
 
   describe('updatePassword', () => {
+    it('flags a supervised teen so the guardians are told', async () => {
+      mockAuthService.updateOwnPassword.mockResolvedValue(undefined);
+
+      await controller.updatePassword(
+        { userId: 'teen-1', kind: 'supervised_user' },
+        { currentPassword: 'Current123!', password: 'NewPassword123!' },
+      );
+
+      expect(mockAuthService.updateOwnPassword).toHaveBeenCalledWith(
+        'teen-1',
+        'Current123!',
+        'NewPassword123!',
+        { supervised: true },
+      );
+    });
+
     it('should pass currentPassword and password to authService.updateOwnPassword and return success message', async () => {
       const currentUser = { userId: 'user-123' };
       const dto = {
@@ -198,6 +293,7 @@ describe('AuthController', () => {
         'user-123',
         'CurrentPassword123!',
         'NewPassword123!',
+        { supervised: false },
       );
       expect(result).toEqual({
         status: 'success',
@@ -208,14 +304,72 @@ describe('AuthController', () => {
 
   describe('getProfile', () => {
     it('should use current user userId and delegate to authService.getProfile', async () => {
-      const currentUser = { userId: 'user-123' };
+      const currentUser = { userId: 'user-123' } as any;
       const expected = { status: 'success' };
       mockAuthService.getProfile.mockResolvedValue(expected);
 
       const result = await controller.getProfile(currentUser);
 
-      expect(mockAuthService.getProfile).toHaveBeenCalledWith('user-123');
+      expect(mockAuthService.getProfile).toHaveBeenCalledWith(
+        'user-123',
+        currentUser,
+      );
       expect(result).toEqual(expected);
+    });
+
+    it('returns the authorization summary (capabilities, territory, assignable roles) untouched', async () => {
+      const currentUser = { userId: 'user-123', kind: 'user' } as any;
+      const expected = {
+        status: 'success',
+        data: {
+          user_id: 'user-123',
+          authorization: {
+            grants: { global_roles: [], club_assignments: [] },
+            active_assignment: { assignment_id: null },
+            effective: { permissions: [], scope: { global: {}, club: null } },
+            capabilities: ['admin_panel.access', 'coordination.hub_view'],
+            territory: {
+              level: 'open',
+              division_id: null,
+              union_id: null,
+              local_field_id: null,
+            },
+            assignable_global_roles: [],
+          },
+        },
+      };
+      mockAuthService.getProfile.mockResolvedValue(expected);
+
+      const result = await controller.getProfile(currentUser);
+
+      expect(result).toBe(expected);
+      expect(result.data.authorization.capabilities).toEqual([
+        'admin_panel.access',
+        'coordination.hub_view',
+      ]);
+      expect(result.data.authorization.territory.level).toBe('open');
+      expect(result.data.authorization.assignable_global_roles).toEqual([]);
+    });
+
+    it('S1.17 passes onboarding_mode through additively, next to post_register_complete', async () => {
+      const currentUser = { userId: 'user-123', kind: 'user' } as any;
+      const expected = {
+        status: 'success',
+        data: {
+          user_id: 'user-123',
+          post_register_complete: false,
+          onboarding_mode: 'club_exempt',
+        },
+      };
+      mockAuthService.getProfile.mockResolvedValue(expected);
+
+      const result = await controller.getProfile(currentUser);
+
+      expect(result).toBe(expected);
+      expect(result.data).toMatchObject({
+        post_register_complete: false,
+        onboarding_mode: 'club_exempt',
+      });
     });
   });
 
@@ -241,13 +395,96 @@ describe('AuthController', () => {
       const expected = { status: 'success' };
       mockAuthService.setActiveClubContext.mockResolvedValue(expected);
 
-      const result = await controller.setActiveContext(currentUser, dto as any);
+      const result = await controller.setActiveContext(currentUser, dto);
 
       expect(mockAuthService.setActiveClubContext).toHaveBeenCalledWith(
         'user-123',
         dto,
       );
       expect(result).toEqual(expected);
+    });
+  });
+
+  describe('deleteAccount', () => {
+    const user = { userId: 'user-1' };
+
+    it('allows three attempts per hour', () => {
+      for (const name of ['short', 'medium', 'long']) {
+        expect(
+          Reflect.getMetadata(
+            `THROTTLER:LIMIT${name}`,
+            AuthController.prototype.deleteAccount,
+          ),
+        ).toBe(3);
+        expect(
+          Reflect.getMetadata(
+            `THROTTLER:TTL${name}`,
+            AuthController.prototype.deleteAccount,
+          ),
+        ).toBe(3600000);
+      }
+    });
+
+    it('maps a password body to the password re-auth', async () => {
+      mockAccountDeletionService.deleteAccount.mockResolvedValue(undefined);
+
+      await controller.deleteAccount(
+        user,
+        { password: 'Secret123!' },
+        '1.1.1.1',
+      );
+
+      expect(mockAccountDeletionService.deleteAccount).toHaveBeenCalledWith(
+        'user-1',
+        { password: 'Secret123!' },
+        '1.1.1.1',
+        { acknowledgeDependents: false },
+      );
+    });
+
+    it('forwards acknowledge_dependents only when it is exactly true', async () => {
+      mockAccountDeletionService.deleteAccount.mockResolvedValue(undefined);
+
+      await controller.deleteAccount(
+        user,
+        { password: 'Secret123!', acknowledge_dependents: true },
+        '1.1.1.1',
+      );
+      expect(mockAccountDeletionService.deleteAccount).toHaveBeenLastCalledWith(
+        'user-1',
+        { password: 'Secret123!' },
+        '1.1.1.1',
+        { acknowledgeDependents: true },
+      );
+
+      await controller.deleteAccount(
+        user,
+        { password: 'Secret123!', acknowledge_dependents: false },
+        '1.1.1.1',
+      );
+      expect(mockAccountDeletionService.deleteAccount).toHaveBeenLastCalledWith(
+        'user-1',
+        { password: 'Secret123!' },
+        '1.1.1.1',
+        { acknowledgeDependents: false },
+      );
+    });
+
+    it('maps a social body to the id-token re-auth', async () => {
+      mockAccountDeletionService.deleteAccount.mockResolvedValue(undefined);
+
+      await controller.deleteAccount(
+        user,
+        { provider: 'apple', idToken: 'tok', nonce: 'raw' },
+        '1.1.1.1',
+      );
+
+      expect(mockAccountDeletionService.deleteAccount).toHaveBeenCalledWith(
+        'user-1',
+        { provider: 'apple', idToken: 'tok', nonce: 'raw' },
+        '1.1.1.1',
+        { acknowledgeDependents: false },
+      );
     });
   });
 });

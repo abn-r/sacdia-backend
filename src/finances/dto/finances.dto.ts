@@ -2,11 +2,12 @@ import {
   IsInt,
   IsOptional,
   IsString,
+  IsIn,
   IsDateString,
   Min,
   Max,
-  MaxLength,
 } from 'class-validator';
+import { MaxLengthIfString } from '../../common/validation/max-length-if-string.decorator';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
 
@@ -57,7 +58,7 @@ export class CreateFinanceDto {
   })
   @IsOptional()
   @IsString()
-  @MaxLength(500)
+  @MaxLengthIfString(500)
   post_closing_note?: string;
 }
 
@@ -89,7 +90,7 @@ export class UpdateFinanceDto {
   })
   @IsOptional()
   @IsString()
-  @MaxLength(500)
+  @MaxLengthIfString(500)
   post_closing_note?: string;
 }
 
@@ -117,4 +118,110 @@ export class FinanceFiltersDto {
   @Type(() => Number)
   @IsInt()
   categoryId?: number;
+
+  @ApiPropertyOptional({ description: 'Filtrar por sección del club' })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  clubSectionId?: number;
+
+  @ApiPropertyOptional({
+    description: 'Tipo de movimiento',
+    enum: ['income', 'expense'],
+  })
+  @IsOptional()
+  @IsIn(['income', 'expense'])
+  type?: 'income' | 'expense';
+
+  @ApiPropertyOptional({
+    description: 'Búsqueda por descripción o nombre de categoría',
+    maxLength: 200,
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLengthIfString(200)
+  search?: string;
+
+  @ApiPropertyOptional({
+    description:
+      'changed: activos con historial tras el cierre; deleted: eliminados tras el cierre',
+    enum: ['changed', 'deleted'],
+  })
+  @IsOptional()
+  @IsIn(['changed', 'deleted'])
+  postClosing?: 'changed' | 'deleted';
+}
+
+/**
+ * Query of `GET /clubs/:clubId/finances`. Keeps every name the app and the
+ * panel already send (`year`, `month`, `clubTypeId`, `categoryId`,
+ * `club_section_id`, `page`, `limit`) with the same number conversion. `page`
+ * and `limit` carry no range on purpose: the route always tolerated `page=0`
+ * and capped `limit` at 100 instead of rejecting it.
+ */
+export class FinanceListQueryDto {
+  @ApiPropertyOptional()
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  year?: number;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  month?: number;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  clubTypeId?: number;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  categoryId?: number;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  club_section_id?: number;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  page?: number;
+
+  @ApiPropertyOptional({ description: 'Máximo 100 (se recorta)' })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  limit?: number;
+
+  @ApiPropertyOptional({ enum: ['income', 'expense'] })
+  @IsOptional()
+  @IsIn(['income', 'expense'])
+  type?: 'income' | 'expense';
+
+  @ApiPropertyOptional({
+    description: 'Descripción o nombre de categoría (máx. 200)',
+    maxLength: 200,
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLengthIfString(200)
+  search?: string;
+
+  @ApiPropertyOptional({
+    description:
+      'changed: activos con historial tras el cierre; deleted: eliminados tras el cierre',
+    enum: ['changed', 'deleted'],
+  })
+  @IsOptional()
+  @IsIn(['changed', 'deleted'])
+  post_closing?: 'changed' | 'deleted';
 }

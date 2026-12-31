@@ -3,7 +3,18 @@ import { PrismaClient } from '@prisma/client';
 import { PrismaPg } from '@prisma/adapter-pg';
 import pg from 'pg';
 import { randomUUID } from 'crypto';
-import * as bcrypt from 'bcryptjs';
+import * as bcrypt from '@node-rs/bcrypt';
+import { readFileSync } from 'fs';
+import { join } from 'path';
+
+const rolesCatalog = JSON.parse(
+    readFileSync(join(__dirname, 'authz/roles.json'), 'utf8'),
+) as Array<{
+    role_name: string;
+    description: string;
+    role_category: 'GLOBAL' | 'CLUB';
+    active: boolean;
+}>;
 
 const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL });
 const adapter = new PrismaPg(pool);
@@ -55,97 +66,16 @@ async function main() {
         skipDuplicates: true,
     });
 
-    // Seed roles (Global)
+    // Seed roles (Global + Club) — single source: prisma/authz/roles.json
     console.log('📝 Seeding roles (Global)...');
     await prisma.roles.createMany({
-        data: [
-            {
-                role_name: 'super-admin',
-                description: 'Full system access with unrestricted control over all platform features, users, clubs, and configuration.',
-                role_category: 'GLOBAL',
-                active: true,
-            },
-            {
-                role_name: 'admin',
-                description: 'Platform administrator with broad access to manage clubs, users, catalogs, and system settings.',
-                role_category: 'GLOBAL',
-                active: true,
-            },
-            {
-                role_name: 'assistant-admin',
-                description: 'Assistant administrator who supports platform management tasks with limited administrative privileges.',
-                role_category: 'GLOBAL',
-                active: true,
-            },
-            {
-                role_name: 'coordinator',
-                description: 'Regional or district coordinator responsible for overseeing multiple clubs within a geographic area.',
-                role_category: 'GLOBAL',
-                active: true,
-            },
-            {
-                role_name: 'pastor',
-                description: 'Church pastor with visibility into club activities and spiritual oversight responsibilities.',
-                role_category: 'GLOBAL',
-                active: true,
-            },
-            {
-                role_name: 'user',
-                description: 'Standard authenticated user with access to their own profile and club membership data.',
-                role_category: 'GLOBAL',
-                active: true,
-            },
-        ],
+        data: rolesCatalog.filter((r) => r.role_category === 'GLOBAL'),
         skipDuplicates: true,
     });
 
-    // Seed roles (Club)
     console.log('📝 Seeding roles (Club)...');
     await prisma.roles.createMany({
-        data: [
-            {
-                role_name: 'director',
-                description: 'Club director responsible for overall club leadership, planning, and operations.',
-                role_category: 'CLUB',
-                active: true,
-            },
-            {
-                role_name: 'deputy-director',
-                description: 'Deputy director who assists the club director and assumes leadership in their absence.',
-                role_category: 'CLUB',
-                active: true,
-            },
-            {
-                role_name: 'secretary',
-                description: 'Club secretary responsible for record-keeping, attendance tracking, and administrative documentation.',
-                role_category: 'CLUB',
-                active: true,
-            },
-            {
-                role_name: 'treasurer',
-                description: 'Club treasurer who manages financial records, budgets, dues, and expense reporting.',
-                role_category: 'CLUB',
-                active: true,
-            },
-            {
-                role_name: 'counselor',
-                description: 'Unit counselor who guides and mentors a group of club members in their spiritual and personal development.',
-                role_category: 'CLUB',
-                active: true,
-            },
-            {
-                role_name: 'instructor',
-                description: 'Instructor who teaches honors, classes, and specialized skills to club members.',
-                role_category: 'CLUB',
-                active: true,
-            },
-            {
-                role_name: 'member',
-                description: 'Regular club member participating in Pathfinder, Adventurer, or Master Guide club activities.',
-                role_category: 'CLUB',
-                active: true,
-            },
-        ],
+        data: rolesCatalog.filter((r) => r.role_category === 'CLUB'),
         skipDuplicates: true,
     });
 
@@ -159,6 +89,27 @@ async function main() {
         ],
         skipDuplicates: true,
     });
+
+    // Seed global annual ranking recognition tiers.
+    // These are percentage bands calculated downward from each local field's annual max points.
+    console.log('📝 Seeding ranking_tiers...');
+    await prisma.$executeRaw`
+        INSERT INTO ranking_tiers (name, slug, band_percentage, color, icon, sort_order, active)
+        VALUES
+            ('Diamante', 'diamante', 5.00, '#7DD3FC', 'diamond', 1, true),
+            ('Oro', 'oro', 10.00, '#F59E0B', 'medal', 2, true),
+            ('Plata', 'plata', 15.00, '#A8A29E', 'award', 3, true),
+            ('Bronce', 'bronce', 20.00, '#B45309', 'badge', 4, true)
+        ON CONFLICT (slug) DO UPDATE
+        SET
+            name = EXCLUDED.name,
+            band_percentage = EXCLUDED.band_percentage,
+            color = EXCLUDED.color,
+            icon = EXCLUDED.icon,
+            sort_order = EXCLUDED.sort_order,
+            active = EXCLUDED.active,
+            updated_at = now()
+    `;
 
     // Seed countries
     console.log('📝 Seeding countries...');
@@ -185,7 +136,7 @@ async function main() {
 
     if (!existingAdmin) {
         const adminId = randomUUID();
-        const hashedPassword = await bcrypt.hash('Sacdia2026!', 12);
+        const hashedPassword = await bcrypt.hash('Sacdia2026!', { cost: 12 });
 
         await prisma.users.create({
             data: {
@@ -245,6 +196,21 @@ async function main() {
     const TEST_USER_ID = 'a0000001-0000-4000-8000-000000000001';
     const testUserEmail = 'testuser.gm@sacdia.test';
 
+    // Give the test user a territory: local-field scoped screens (reviews,
+    // user detail) filter members by it. Real users get it at post-registration.
+    const testUserLocalField = await prisma.local_fields.findFirst({
+        where: { active: true },
+        orderBy: { local_field_id: 'asc' },
+        select: { local_field_id: true, union_id: true, unions: { select: { country_id: true } } },
+    });
+    const testUserTerritory = testUserLocalField
+        ? {
+              local_field_id: testUserLocalField.local_field_id,
+              union_id: testUserLocalField.union_id,
+              country_id: testUserLocalField.unions.country_id,
+          }
+        : {};
+
     await prisma.users.upsert({
         where: { user_id: TEST_USER_ID },
         create: {
@@ -256,9 +222,17 @@ async function main() {
             active: true,
             access_app: true,
             approval_status: 'approved',
+            ...testUserTerritory,
         },
         update: {},
     });
+    // Existing installs: fill the territory only where it is still empty.
+    if (testUserLocalField) {
+        await prisma.users.updateMany({
+            where: { user_id: TEST_USER_ID, local_field_id: null },
+            data: testUserTerritory,
+        });
+    }
 
     await prisma.account.upsert({
         where: { providerId_accountId: { providerId: 'credential', accountId: TEST_USER_ID } },

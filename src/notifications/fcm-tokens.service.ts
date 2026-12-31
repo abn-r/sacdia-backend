@@ -6,20 +6,46 @@ import {
   AppForbiddenException,
 } from '../common/errors/app.exception';
 import { ErrorCode } from '../common/errors/error-codes';
+import { CronRunLogger } from '../common/services/cron-run-logger.service';
+import { CronRunLock } from '../common/services/cron-run-lock.service';
+import { DEFAULT_FCM_TOKEN_KIND, type FcmTokenKind } from './fcm-targets';
 
+/**
+ * Cap of active rows per user AND per kind: a device mid-transition holds one
+ * registration-token row plus one FID row, and the FID must not push another
+ * device's token out (or the other way around).
+ */
 const MAX_ACTIVE_TOKENS_PER_USER = 5;
+
+/**
+ * Run-lock TTL of the weekly stale-token cleanup (dead-process safety net
+ * only; released in `finally`). A single `deleteMany`: 10 minutes is far above
+ * its runtime and far below the weekly schedule.
+ */
+const STALE_CLEANUP_RUN_LOCK_TTL_MS = 10 * 60 * 1000;
 
 export interface RegisterFcmTokenDto {
   token: string;
+  /** What `token` holds. Defaults to a registration token (old app versions). */
+  kind?: FcmTokenKind;
   device_type?: string;
   device_name?: string;
+}
+
+/** Who is registering: a child's paired phone also links the token to its device row. */
+export interface RegisterFcmTokenContext {
+  linkedDeviceId?: string | null;
 }
 
 @Injectable()
 export class FcmTokensService {
   private readonly logger = new Logger(FcmTokensService.name);
 
-  constructor(private prisma: PrismaService) {}
+  constructor(
+    private prisma: PrismaService,
+    private readonly runLock: CronRunLock,
+    private readonly cronLogger: CronRunLogger,
+  ) {}
 
   /**
    * Campos seguros a devolver — nunca incluir el campo `token`
@@ -27,6 +53,7 @@ export class FcmTokensService {
   private readonly safeSelect = {
     fcm_token_id: true,
     user_id: true,
+    kind: true,
     device_type: true,
     device_name: true,
     last_used: true,
@@ -36,11 +63,17 @@ export class FcmTokensService {
 
   /**
    * Registrar o actualizar token FCM.
-   * Caps active tokens per user at MAX_ACTIVE_TOKENS_PER_USER (5).
-   * If the cap is exceeded after registration, the oldest tokens (by last_used ASC)
-   * are deleted inside the same transaction.
+   * Caps active rows per user and per kind at MAX_ACTIVE_TOKENS_PER_USER (5).
+   * If the cap is exceeded after registration, the oldest rows of the
+   * registered kind (by last_used ASC) are deleted inside the same transaction.
    */
-  async registerToken(userId: string, dto: RegisterFcmTokenDto) {
+  async registerToken(
+    userId: string,
+    dto: RegisterFcmTokenDto,
+    context?: RegisterFcmTokenContext,
+  ) {
+    const kind: FcmTokenKind = dto.kind ?? DEFAULT_FCM_TOKEN_KIND;
+
     return this.prisma.$transaction(async (tx) => {
       // Verificar si el token ya existe
       const existing = await tx.user_fcm_tokens.findFirst({
@@ -56,6 +89,7 @@ export class FcmTokensService {
           data: {
             user_id: userId,
             active: true,
+            kind,
             last_used: new Date(),
             device_type: dto.device_type,
             device_name: dto.device_name,
@@ -68,6 +102,7 @@ export class FcmTokensService {
           data: {
             user_id: userId,
             token: dto.token,
+            kind,
             device_type: dto.device_type,
             device_name: dto.device_name,
             active: true,
@@ -76,10 +111,40 @@ export class FcmTokensService {
         });
       }
 
-      // Cap: keep only the MAX_ACTIVE_TOKENS_PER_USER most recent active tokens.
-      // Fetch top-N by last_used DESC, then delete any that fall outside that set.
+      // A linked device (3b) remembers the token it registered, so unlinking the
+      // device deactivates exactly that token. A rotated token replaces the old
+      // one, which is deactivated (it is no longer that phone's).
+      if (context?.linkedDeviceId) {
+        const device = await tx.linked_devices.findFirst({
+          where: {
+            linked_device_id: context.linkedDeviceId,
+            dependent_user_id: userId,
+            revoked_at: null,
+          },
+          select: { fcm_token_id: true },
+        });
+        if (device) {
+          if (
+            device.fcm_token_id &&
+            device.fcm_token_id !== result.fcm_token_id
+          ) {
+            await tx.user_fcm_tokens.updateMany({
+              where: { fcm_token_id: device.fcm_token_id, user_id: userId },
+              data: { active: false },
+            });
+          }
+          await tx.linked_devices.update({
+            where: { linked_device_id: context.linkedDeviceId },
+            data: { fcm_token_id: result.fcm_token_id },
+          });
+        }
+      }
+
+      // Cap: keep only the MAX_ACTIVE_TOKENS_PER_USER most recent active rows
+      // of this kind. Fetch top-N by last_used DESC, then delete any of the
+      // same kind that fall outside that set.
       const topTokens = await tx.user_fcm_tokens.findMany({
-        where: { user_id: userId, active: true },
+        where: { user_id: userId, active: true, kind },
         orderBy: { last_used: 'desc' },
         take: MAX_ACTIVE_TOKENS_PER_USER,
         select: { fcm_token_id: true },
@@ -91,13 +156,14 @@ export class FcmTokensService {
         where: {
           user_id: userId,
           active: true,
+          kind,
           fcm_token_id: { notIn: topIds },
         },
       });
 
       if (pruned.count > 0) {
         this.logger.debug(
-          `FCM token cap enforced — pruned ${pruned.count} oldest active token(s) for user ${userId} (limit: ${MAX_ACTIVE_TOKENS_PER_USER})`,
+          `FCM token cap enforced — pruned ${pruned.count} oldest active ${kind} row(s) for user ${userId} (limit: ${MAX_ACTIVE_TOKENS_PER_USER})`,
         );
       }
 
@@ -192,31 +258,45 @@ export class FcmTokensService {
    * Limpiar tokens viejos (no usados en 90 días).
    * Se ejecuta automáticamente todos los domingos a las 3 AM.
    */
-  @Cron('0 3 * * 0', { name: 'fcm-tokens-cleanup' })
+  @Cron('0 3 * * 0', { name: 'fcm-tokens-stale-cleanup' })
   async cleanupOldTokens(): Promise<void> {
+    try {
+      // A skipped tick (lock held) leaves the same `skipped` row as the other jobs.
+      await this.runLock.runExclusive(
+        'fcm-tokens-stale-cleanup',
+        STALE_CLEANUP_RUN_LOCK_TTL_MS,
+        () =>
+          this.cronLogger.track('fcm-tokens-stale-cleanup', () =>
+            this.removeStaleTokens(),
+          ),
+      );
+    } catch (error) {
+      // `track` already stored the failed row; the cron must not crash the process.
+      this.logger.error(
+        `FCM token cleanup failed: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+  }
+
+  private async removeStaleTokens(): Promise<{ itemsProcessed: number }> {
     this.logger.log(
       'FCM token cleanup cron triggered — removing tokens unused for 90+ days...',
     );
 
-    try {
-      const ninetyDaysAgo = new Date();
-      ninetyDaysAgo.setDate(ninetyDaysAgo.getDate() - 90);
+    const ninetyDaysAgo = new Date();
+    ninetyDaysAgo.setDate(ninetyDaysAgo.getDate() - 90);
 
-      const result = await this.prisma.user_fcm_tokens.deleteMany({
-        where: {
-          last_used: {
-            lt: ninetyDaysAgo,
-          },
+    const result = await this.prisma.user_fcm_tokens.deleteMany({
+      where: {
+        last_used: {
+          lt: ninetyDaysAgo,
         },
-      });
+      },
+    });
 
-      this.logger.log(
-        `FCM token cleanup complete — deleted ${result.count} stale token(s)`,
-      );
-    } catch (error) {
-      const errorMessage =
-        error instanceof Error ? error.message : String(error);
-      this.logger.error(`FCM token cleanup failed: ${errorMessage}`);
-    }
+    this.logger.log(
+      `FCM token cleanup complete — deleted ${result.count} stale token(s)`,
+    );
+    return { itemsProcessed: result.count };
   }
 }

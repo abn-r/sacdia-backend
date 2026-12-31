@@ -29,6 +29,8 @@ import {
   RequirePermissions,
 } from '../common/decorators';
 import { GlobalRolesGuard } from '../common/guards';
+import { ActingScope } from '../auth/acting-for/acting-scope.decorator';
+import { GlobalRole } from '../common/authorization/roles';
 
 @ApiTags('scoring-categories')
 @Controller()
@@ -43,10 +45,12 @@ export class ScoringCategoriesController {
   // DIVISION LEVEL (admin / super-admin only)
   // ========================================
 
+  @ActingScope('member:read')
   @Get('divisions/scoring-categories')
   @UseGuards(GlobalRolesGuard)
-  @GlobalRoles('admin', 'super-admin')
+  @GlobalRoles(GlobalRole.ADMIN, GlobalRole.SUPER_ADMIN)
   @RequirePermissions('scoring_categories:read')
+  @AuthorizationResource({ type: 'global' })
   @ApiOperation({ summary: 'Listar categorías de puntuación a nivel división' })
   @ApiResponse({ status: 200, description: 'Lista de categorías' })
   async findDivisionCategories() {
@@ -55,8 +59,9 @@ export class ScoringCategoriesController {
 
   @Post('divisions/scoring-categories')
   @UseGuards(GlobalRolesGuard)
-  @GlobalRoles('admin', 'super-admin')
+  @GlobalRoles(GlobalRole.ADMIN, GlobalRole.SUPER_ADMIN)
   @RequirePermissions('scoring_categories:manage')
+  @AuthorizationResource({ type: 'global' })
   @ApiOperation({ summary: 'Crear categoría de puntuación a nivel división' })
   @ApiResponse({ status: 201, description: 'Categoría creada' })
   async createDivisionCategory(@Body() dto: CreateScoringCategoryDto) {
@@ -65,8 +70,9 @@ export class ScoringCategoriesController {
 
   @Patch('divisions/scoring-categories/:id')
   @UseGuards(GlobalRolesGuard)
-  @GlobalRoles('admin', 'super-admin')
+  @GlobalRoles(GlobalRole.ADMIN, GlobalRole.SUPER_ADMIN)
   @RequirePermissions('scoring_categories:manage')
+  @AuthorizationResource({ type: 'global' })
   @ApiOperation({
     summary: 'Actualizar categoría de puntuación a nivel división',
   })
@@ -86,8 +92,9 @@ export class ScoringCategoriesController {
 
   @Delete('divisions/scoring-categories/:id')
   @UseGuards(GlobalRolesGuard)
-  @GlobalRoles('admin', 'super-admin')
+  @GlobalRoles(GlobalRole.ADMIN, GlobalRole.SUPER_ADMIN)
   @RequirePermissions('scoring_categories:manage')
+  @AuthorizationResource({ type: 'global' })
   @ApiOperation({
     summary:
       'Desactivar categoría de puntuación a nivel división (soft delete)',
@@ -107,10 +114,14 @@ export class ScoringCategoriesController {
   // UNION LEVEL
   // ========================================
 
+  @ActingScope('member:read')
   @Get('unions/:unionId/scoring-categories')
   @UseGuards(PermissionsGuard)
   @RequirePermissions('scoring_categories:read')
-  @AuthorizationResource({ type: 'active_assignment' })
+  @AuthorizationResource({
+    type: 'active_assignment',
+    bind: [{ kind: 'union_membership', source: 'param', field: 'unionId' }],
+  })
   @ApiOperation({
     summary:
       'Listar categorías de puntuación para una unión (heredadas + propias)',
@@ -130,7 +141,10 @@ export class ScoringCategoriesController {
   @Post('unions/:unionId/scoring-categories')
   @UseGuards(PermissionsGuard)
   @RequirePermissions('scoring_categories:manage')
-  @AuthorizationResource({ type: 'active_assignment' })
+  @AuthorizationResource({
+    type: 'active_assignment',
+    bind: [{ kind: 'union_membership', source: 'param', field: 'unionId' }],
+  })
   @ApiOperation({ summary: 'Crear categoría de puntuación para una unión' })
   @ApiParam({ name: 'unionId', type: Number })
   @ApiResponse({ status: 201, description: 'Categoría creada' })
@@ -150,7 +164,10 @@ export class ScoringCategoriesController {
   @Patch('unions/:unionId/scoring-categories/:id')
   @UseGuards(PermissionsGuard)
   @RequirePermissions('scoring_categories:manage')
-  @AuthorizationResource({ type: 'active_assignment' })
+  @AuthorizationResource({
+    type: 'active_assignment',
+    bind: [{ kind: 'union_membership', source: 'param', field: 'unionId' }],
+  })
   @ApiOperation({
     summary: 'Actualizar categoría de puntuación propia de una unión',
   })
@@ -179,7 +196,10 @@ export class ScoringCategoriesController {
   @Delete('unions/:unionId/scoring-categories/:id')
   @UseGuards(PermissionsGuard)
   @RequirePermissions('scoring_categories:manage')
-  @AuthorizationResource({ type: 'active_assignment' })
+  @AuthorizationResource({
+    type: 'active_assignment',
+    bind: [{ kind: 'union_membership', source: 'param', field: 'unionId' }],
+  })
   @ApiOperation({
     summary:
       'Desactivar categoría de puntuación propia de una unión (soft delete)',
@@ -208,10 +228,16 @@ export class ScoringCategoriesController {
   // LOCAL FIELD LEVEL
   // ========================================
 
+  @ActingScope('member:read')
   @Get('local-fields/:fieldId/scoring-categories')
   @UseGuards(PermissionsGuard)
   @RequirePermissions('scoring_categories:read')
-  @AuthorizationResource({ type: 'active_assignment' })
+  @AuthorizationResource({
+    type: 'active_assignment',
+    bind: [
+      { kind: 'local_field_membership', source: 'param', field: 'fieldId' },
+    ],
+  })
   @ApiOperation({
     summary:
       'Listar categorías de puntuación para un campo local (división + unión + propias)',
@@ -231,7 +257,12 @@ export class ScoringCategoriesController {
   @Post('local-fields/:fieldId/scoring-categories')
   @UseGuards(PermissionsGuard)
   @RequirePermissions('scoring_categories:manage')
-  @AuthorizationResource({ type: 'active_assignment' })
+  @AuthorizationResource({
+    type: 'active_assignment',
+    bind: [
+      { kind: 'local_field_membership', source: 'param', field: 'fieldId' },
+    ],
+  })
   @ApiOperation({
     summary: 'Crear categoría de puntuación para un campo local',
   })
@@ -256,7 +287,12 @@ export class ScoringCategoriesController {
   @Patch('local-fields/:fieldId/scoring-categories/:id')
   @UseGuards(PermissionsGuard)
   @RequirePermissions('scoring_categories:manage')
-  @AuthorizationResource({ type: 'active_assignment' })
+  @AuthorizationResource({
+    type: 'active_assignment',
+    bind: [
+      { kind: 'local_field_membership', source: 'param', field: 'fieldId' },
+    ],
+  })
   @ApiOperation({
     summary: 'Actualizar categoría de puntuación propia de un campo local',
   })
@@ -285,7 +321,12 @@ export class ScoringCategoriesController {
   @Delete('local-fields/:fieldId/scoring-categories/:id')
   @UseGuards(PermissionsGuard)
   @RequirePermissions('scoring_categories:manage')
-  @AuthorizationResource({ type: 'active_assignment' })
+  @AuthorizationResource({
+    type: 'active_assignment',
+    bind: [
+      { kind: 'local_field_membership', source: 'param', field: 'fieldId' },
+    ],
+  })
   @ApiOperation({
     summary:
       'Desactivar categoría de puntuación propia de un campo local (soft delete)',

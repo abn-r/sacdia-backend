@@ -5,13 +5,14 @@ import { createHmac } from 'crypto';
 import { AppModule } from '../src/app.module';
 import { BetterAuthService } from '../src/better-auth/better-auth.service';
 import { PrismaService } from '../src/prisma/prisma.service';
+import { accessJwtClaims } from '../src/common/constants/jwt-audiences';
 
 describe('Auth E2E Tests', () => {
   let app: INestApplication;
   let prisma: PrismaService;
 
   const mockBetterAuthService = {
-    signInWithPassword: jest.fn().mockResolvedValue({
+    signInWithIdentifier: jest.fn().mockResolvedValue({
       user: { id: 'test-user-id', email: 'test@example.com', name: 'Test' },
       session: {
         token: 'fake-session-token',
@@ -19,6 +20,8 @@ describe('Auth E2E Tests', () => {
       },
       accessToken: 'fake-jwt',
     }),
+    getSessionOwnerId: jest.fn().mockResolvedValue('test-user-id'),
+    findLinkedDeviceOfSession: jest.fn().mockResolvedValue(null),
     refreshSession: jest.fn().mockResolvedValue({
       user: { id: 'test-user-id', email: 'test@example.com', name: 'Test' },
       session: {
@@ -39,17 +42,6 @@ describe('Auth E2E Tests', () => {
     signJwt: jest.fn().mockReturnValue('fake-jwt'),
     resetPasswordForEmail: jest.fn().mockResolvedValue(undefined),
     updatePasswordById: jest.fn().mockResolvedValue(undefined),
-    getOAuthUrl: jest
-      .fn()
-      .mockResolvedValue({ url: 'https://oauth.test', state: 'xyz' }),
-    handleOAuthCallback: jest.fn().mockResolvedValue({
-      user: { id: 'test-user-id', email: 'test@example.com', name: 'Test' },
-      session: {
-        token: 'fake-session-token',
-        expiresAt: new Date(1900000000000),
-      },
-      accessToken: 'fake-jwt',
-    }),
     enrollTotp: jest.fn(),
     verifyTotp: jest.fn(),
     disableTotp: jest.fn(),
@@ -80,7 +72,7 @@ describe('Auth E2E Tests', () => {
       Buffer.from(JSON.stringify(value)).toString('base64url');
 
     const encodedHeader = encode(header);
-    const encodedPayload = encode(payload);
+    const encodedPayload = encode({ ...accessJwtClaims(), ...payload });
     const signature = createHmac('sha256', secret)
       .update(`${encodedHeader}.${encodedPayload}`)
       .digest('base64url');
@@ -128,7 +120,7 @@ describe('Auth E2E Tests', () => {
     });
 
     it('should fail with invalid credentials', async () => {
-      mockBetterAuthService.signInWithPassword.mockRejectedValueOnce(
+      mockBetterAuthService.signInWithIdentifier.mockRejectedValueOnce(
         new Error('Invalid login credentials'),
       );
 
@@ -146,11 +138,9 @@ describe('Auth E2E Tests', () => {
         .send({ refresh_token: 'legacy-refresh' })
         .expect(400)
         .expect((res) => {
-          const code =
-            res.body.details?.code ??
-            res.body.code ??
-            res.body.details?.message?.code;
-          expect(code).toBe('LEGACY_SNAKE_CASE_REMOVED');
+          // Canonical contract: HttpExceptionFilter exposes the ErrorCode as
+          // body.code (the legacy marker travels in namedArgs, never exposed).
+          expect(res.body.code).toBe('AUTH_REFRESH_TOKEN_LEGACY_REMOVED');
         });
     });
 
@@ -201,6 +191,16 @@ describe('Auth E2E Tests', () => {
         ],
         club_role_assignments: [],
       } as any);
+      // /auth/me now includes the legal status; the fake user id is not a UUID,
+      // so the legal_acceptances lookup is stubbed like the users lookup above.
+      jest.spyOn(prisma.legal_acceptances, 'findMany').mockResolvedValue([]);
+      // Same for the guardian family summary (guardianships.guardian_user_id is
+      // a uuid column).
+      jest.spyOn(prisma.guardianships, 'count').mockResolvedValue(0);
+      // And the latest membership outcome (club_role_assignments.user_id too).
+      jest
+        .spyOn(prisma.club_role_assignments, 'findFirst')
+        .mockResolvedValue(null);
 
       const refreshRes = await request(app.getHttpServer())
         .post('/api/v1/auth/refresh')
@@ -217,6 +217,7 @@ describe('Auth E2E Tests', () => {
         .expect((res) => {
           expect(res.body.status).toBe('success');
           expect(res.body.data.user_id).toBe('test-user-id');
+          expect(res.body.data.legal.requires_acceptance).toBe(true);
         });
     });
 

@@ -2,12 +2,13 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { CatalogsService } from './catalogs.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { CatalogCacheService } from './catalog-cache.service';
+import { ErrorCode } from '../common/errors/error-codes';
 
 describe('CatalogsService', () => {
   let service: CatalogsService;
-  let prisma: PrismaService;
 
   const mockPrismaService = {
+    $queryRaw: jest.fn(),
     club_types: {
       findMany: jest.fn(),
     },
@@ -68,7 +69,6 @@ describe('CatalogsService', () => {
     }).compile();
 
     service = module.get<CatalogsService>(CatalogsService);
-    prisma = module.get<PrismaService>(PrismaService);
   });
 
   afterEach(() => {
@@ -172,39 +172,208 @@ describe('CatalogsService', () => {
       expect(result).toEqual(mockCountries);
       expect(mockPrismaService.countries.findMany).toHaveBeenCalled();
     });
+
+    it('filters cached countries to the actor country without changing the cache key', async () => {
+      const mockCountries = [
+        { country_id: 1, name: 'México' },
+        { country_id: 52, name: 'Colombia' },
+      ];
+
+      mockPrismaService.countries.findMany.mockResolvedValue(mockCountries);
+
+      const result = await service.getCountries(52);
+
+      expect(result).toEqual([{ country_id: 52, name: 'Colombia' }]);
+      expect(mockCatalogCacheService.getOrSet).toHaveBeenCalledWith(
+        'cache:catalogs:countries',
+        expect.any(Function),
+      );
+    });
+  });
+
+  describe('getDivisions', () => {
+    it('should return active divisions from the catalog cache loader', async () => {
+      const mockDivisions = [
+        {
+          division_id: 1,
+          code: 'DIA',
+          name: 'División Interamericana',
+          abbreviation: 'DIA',
+        },
+      ];
+
+      mockPrismaService.$queryRaw.mockResolvedValue(mockDivisions);
+
+      const result = await service.getDivisions();
+
+      expect(result).toEqual(mockDivisions);
+      expect(mockCatalogCacheService.getOrSet).toHaveBeenCalledWith(
+        expect.stringContaining('cache:catalogs:divisions'),
+        expect.any(Function),
+      );
+      expect(mockPrismaService.$queryRaw).toHaveBeenCalledTimes(1);
+    });
   });
 
   describe('getUnions', () => {
     it('should return unions filtered by country', async () => {
       const mockUnions = [
-        { union_id: 1, name: 'Unión Mexicana del Norte', country_id: 1 },
+        {
+          union_id: 1,
+          name: 'Unión Mexicana del Norte',
+          country_id: 1,
+          division_id: 1,
+        },
       ];
 
-      mockPrismaService.unions.findMany.mockResolvedValue(mockUnions);
+      mockPrismaService.$queryRaw
+        .mockResolvedValueOnce([{ division_id: 1 }])
+        .mockResolvedValueOnce(mockUnions);
 
       const result = await service.getUnions(1);
 
       expect(result).toEqual(mockUnions);
-      expect(mockPrismaService.unions.findMany).toHaveBeenCalledWith(
-        expect.objectContaining({
-          where: expect.objectContaining({
-            country_id: 1,
-          }),
-        }),
+      expect(mockCatalogCacheService.getOrSet).toHaveBeenCalledWith(
+        'cache:catalogs:unions:country:1',
+        expect.any(Function),
       );
+      expect(mockPrismaService.$queryRaw).toHaveBeenCalledTimes(2);
     });
 
     it('should return all unions when no filter', async () => {
       const mockUnions = [
-        { union_id: 1, name: 'Unión 1' },
-        { union_id: 2, name: 'Unión 2' },
+        { union_id: 1, name: 'Unión 1', country_id: 1, division_id: 1 },
+        { union_id: 2, name: 'Unión 2', country_id: 1, division_id: 1 },
       ];
 
-      mockPrismaService.unions.findMany.mockResolvedValue(mockUnions);
+      mockPrismaService.$queryRaw.mockResolvedValue(mockUnions);
 
       const result = await service.getUnions();
 
       expect(result).toEqual(mockUnions);
+      expect(mockCatalogCacheService.getOrSet).toHaveBeenCalledWith(
+        'cache:catalogs:unions:all',
+        expect.any(Function),
+      );
+    });
+
+    it('should return unions filtered by division', async () => {
+      const mockUnions = [
+        { union_id: 1, name: 'Unión 1', country_id: 1, division_id: 1 },
+      ];
+
+      mockPrismaService.$queryRaw.mockResolvedValue(mockUnions);
+
+      const result = await service.getUnions({ divisionId: 1 });
+
+      expect(result).toEqual(mockUnions);
+      expect(mockCatalogCacheService.getOrSet).toHaveBeenCalledWith(
+        'cache:catalogs:unions:division:1',
+        expect.any(Function),
+      );
+      expect(mockPrismaService.$queryRaw).toHaveBeenCalledTimes(1);
+    });
+
+    it('should reject legacy country-only filtering when country maps to multiple divisions', async () => {
+      mockPrismaService.$queryRaw.mockResolvedValueOnce([
+        { division_id: 1 },
+        { division_id: 2 },
+      ]);
+
+      await expect(service.getUnions({ countryId: 1 })).rejects.toMatchObject({
+        code: ErrorCode.HIERARCHY_COUNTRY_DIVISION_AMBIGUOUS,
+      });
+      expect(mockCatalogCacheService.getOrSet).not.toHaveBeenCalledWith(
+        'cache:catalogs:unions:country:1',
+        expect.any(Function),
+      );
+    });
+
+    it('filters the full unions cache by actor country and skips the alias check', async () => {
+      const mockUnions = [
+        { union_id: 1, name: 'UMN', country_id: 52, division_id: 1 },
+        { union_id: 2, name: 'SAD union', country_id: 7, division_id: 2 },
+        { union_id: 3, name: 'UMS', country_id: 52, division_id: 1 },
+      ];
+
+      mockPrismaService.$queryRaw.mockResolvedValue(mockUnions);
+
+      const result = await service.getUnions({ actorCountryId: 52 });
+
+      expect(result).toEqual([
+        { union_id: 1, name: 'UMN', country_id: 52, division_id: 1 },
+        { union_id: 3, name: 'UMS', country_id: 52, division_id: 1 },
+      ]);
+      expect(mockCatalogCacheService.getOrSet).toHaveBeenCalledWith(
+        'cache:catalogs:unions:all',
+        expect.any(Function),
+      );
+      expect(mockPrismaService.$queryRaw).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('division recorte', () => {
+    const unions = [
+      { union_id: 1, name: 'UMN', country_id: 52, division_id: 1 },
+      { union_id: 2, name: 'SAD union', country_id: 7, division_id: 2 },
+      { union_id: 4, name: 'Guatemala', country_id: 61, division_id: 1 },
+    ];
+
+    it('lists the unions of the division across countries', async () => {
+      mockPrismaService.$queryRaw.mockResolvedValue(unions);
+
+      const result = await service.getUnions({
+        actorRecorte: { divisionId: 1 },
+      });
+
+      expect(result.map((u) => u.union_id)).toEqual([1, 4]);
+    });
+
+    it('narrows the division unions by country', async () => {
+      mockPrismaService.$queryRaw.mockResolvedValue(unions);
+
+      const result = await service.getUnions({
+        actorRecorte: { divisionId: 1 },
+        countryId: 61,
+      });
+
+      expect(result.map((u) => u.union_id)).toEqual([4]);
+    });
+
+    it('lists the local fields of the division', async () => {
+      mockPrismaService.local_fields.findMany.mockResolvedValue([
+        { local_field_id: 9, name: 'Campo Norte', union_id: 1 },
+        { local_field_id: 10, name: 'Campo sur', union_id: 2 },
+        { local_field_id: 11, name: 'Campo GT', union_id: 4 },
+      ]);
+      mockPrismaService.$queryRaw.mockResolvedValue(unions);
+
+      const result = await service.getLocalFields(undefined, { divisionId: 1 });
+
+      expect(result.map((f) => f.local_field_id)).toEqual([9, 11]);
+    });
+  });
+
+  describe('getLocalFields', () => {
+    it('filters cached fields to unions in the actor country', async () => {
+      mockPrismaService.local_fields.findMany.mockResolvedValue([
+        { local_field_id: 9, name: 'Campo Norte', union_id: 1 },
+        { local_field_id: 10, name: 'Campo extra', union_id: 2 },
+      ]);
+      mockPrismaService.$queryRaw.mockResolvedValue([
+        { union_id: 1, name: 'UMN', country_id: 52, division_id: 1 },
+        { union_id: 2, name: 'Otra', country_id: 7, division_id: 2 },
+      ]);
+
+      const result = await service.getLocalFields(undefined, 52);
+
+      expect(result).toEqual([
+        { local_field_id: 9, name: 'Campo Norte', union_id: 1 },
+      ]);
+      expect(mockCatalogCacheService.getOrSet).toHaveBeenCalledWith(
+        'cache:catalogs:local_fields:all',
+        expect.any(Function),
+      );
     });
   });
 
@@ -283,6 +452,27 @@ describe('CatalogsService', () => {
           orderBy: { start_date: 'desc' },
         }),
       );
+    });
+
+    it('labels a calendar year by its UTC dates, whatever the server timezone', async () => {
+      const originalTz = process.env.TZ;
+      process.env.TZ = 'America/Mexico_City';
+      try {
+        mockPrismaService.ecclesiastical_years.findMany.mockResolvedValue([
+          {
+            year_id: 1,
+            start_date: new Date('2026-01-01T00:00:00.000Z'),
+            end_date: new Date('2026-12-31T00:00:00.000Z'),
+            active: true,
+          },
+        ]);
+
+        const [year] = await service.getEcclesiasticalYears();
+
+        expect(year.name).toBe('2026');
+      } finally {
+        process.env.TZ = originalTz;
+      }
     });
 
     it('should return empty array when no ecclesiastical years exist', async () => {
@@ -431,8 +621,9 @@ describe('CatalogsService', () => {
           allergy_id: true,
           name: true,
           description: true,
+          is_other: true,
         },
-        orderBy: { name: 'asc' },
+        orderBy: [{ is_other: 'asc' }, { name: 'asc' }],
       });
     });
   });

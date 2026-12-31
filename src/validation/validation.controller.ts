@@ -6,9 +6,9 @@ import {
   Query,
   Body,
   ParseIntPipe,
-  ParseUUIDPipe,
   UseGuards,
 } from '@nestjs/common';
+import { ParseUuidParamPipe } from '../common/pipes/parse-uuid-param.pipe';
 import {
   ApiTags,
   ApiOperation,
@@ -25,6 +25,7 @@ import {
   RequirePermissions,
 } from '../common/decorators';
 import { JwtAuthGuard, PermissionsGuard } from '../common/guards';
+import { ActingScope } from '../auth/acting-for/acting-scope.decorator';
 
 type CurrentUserPayload = {
   sub: string;
@@ -41,6 +42,9 @@ export class ValidationController {
   // SUBMIT FOR REVIEW (member)
   // ========================================
 
+  // Same scope as submitting a class section: a verified guardian acting, an
+  // active teen and the linked device send the honors they already work on.
+  @ActingScope('evidence:submit')
   @Post('submit')
   @AuthorizationResource({ type: 'active_assignment' })
   @RequirePermissions('validation:submit')
@@ -55,7 +59,10 @@ export class ValidationController {
     description: 'Estado invalido o entidad no pertenece al usuario',
   })
   @ApiResponse({ status: 401, description: 'Missing or invalid JWT' })
-  @ApiResponse({ status: 403, description: 'Insufficient permissions — requires validation:submit' })
+  @ApiResponse({
+    status: 403,
+    description: 'Insufficient permissions — requires validation:submit',
+  })
   @ApiResponse({ status: 404, description: 'Entidad no encontrada' })
   async submitForReview(
     @Body() dto: SubmitForReviewDto,
@@ -96,8 +103,14 @@ export class ValidationController {
     description: 'Estado invalido o falta comentario en rechazo',
   })
   @ApiResponse({ status: 401, description: 'Missing or invalid JWT' })
-  @ApiResponse({ status: 403, description: 'Insufficient permissions — requires validation:review' })
-  @ApiResponse({ status: 404, description: 'Entidad no encontrada' })
+  @ApiResponse({
+    status: 403,
+    description: 'Insufficient permissions — requires validation:review',
+  })
+  @ApiResponse({
+    status: 404,
+    description: 'Entidad no encontrada o fuera del alcance del revisor',
+  })
   async review(
     @Param('entityType') entityType: 'class' | 'honor',
     @Param('entityId', ParseIntPipe) entityId: number,
@@ -121,11 +134,14 @@ export class ValidationController {
   @AuthorizationResource({ type: 'active_assignment' })
   @RequirePermissions('validation:read')
   @ApiResponse({ status: 401, description: 'Missing or invalid JWT' })
-  @ApiResponse({ status: 403, description: 'Insufficient permissions — requires validation:read' })
+  @ApiResponse({
+    status: 403,
+    description: 'Insufficient permissions — requires validation:read',
+  })
   @ApiOperation({
     summary: 'Listar items pendientes de revision',
     description:
-      'Obtiene clases y honores con estado pendiente de revision, filtrable por seccion y tipo',
+      'Obtiene honores pendientes de revision dentro del alcance del revisor: secciones donde revisa (club), secciones coordinadas o su territorio. Sin alcance de revisor devuelve listas vacias. Filtrable por seccion y tipo',
   })
   @ApiQuery({
     name: 'section_id',
@@ -141,11 +157,12 @@ export class ValidationController {
   })
   @ApiResponse({ status: 200, description: 'Lista de items pendientes' })
   async getPendingReviews(
+    @CurrentUser() user: CurrentUserPayload,
     @Query('section_id', new ParseIntPipe({ optional: true }))
     sectionId?: number,
     @Query('entity_type') entityType?: 'class' | 'honor',
   ) {
-    return this.validationService.getPendingReviews({
+    return this.validationService.getPendingReviews(user.sub, {
       club_section_id: sectionId,
       entity_type: entityType,
     });
@@ -155,15 +172,19 @@ export class ValidationController {
   // VALIDATION HISTORY
   // ========================================
 
+  @ActingScope('member:read')
   @Get(':entityType/:entityId/history')
   @AuthorizationResource({ type: 'active_assignment' })
   @RequirePermissions('validation:read')
   @ApiResponse({ status: 401, description: 'Missing or invalid JWT' })
-  @ApiResponse({ status: 403, description: 'Insufficient permissions — requires validation:read' })
+  @ApiResponse({
+    status: 403,
+    description: 'Insufficient permissions — requires validation:read',
+  })
   @ApiOperation({
     summary: 'Historial de validacion',
     description:
-      'Obtiene el historial de validaciones de una clase u honor especifico',
+      'Obtiene el historial de validaciones de una clase u honor especifico. Lo ve el dueno o un revisor cuyo alcance cubre al miembro; fuera de alcance responde 404',
   })
   @ApiParam({
     name: 'entityType',
@@ -180,19 +201,28 @@ export class ValidationController {
   async getValidationHistory(
     @Param('entityType') entityType: 'class' | 'honor',
     @Param('entityId', ParseIntPipe) entityId: number,
+    @CurrentUser() user: CurrentUserPayload,
   ) {
-    return this.validationService.getValidationHistory(entityType, entityId);
+    return this.validationService.getValidationHistory(
+      entityType,
+      entityId,
+      user.sub,
+    );
   }
 
   // ========================================
   // INVESTITURE ELIGIBILITY
   // ========================================
 
+  @ActingScope('member:read')
   @Get('eligibility/:userId')
   @RequirePermissions('validation:read')
   @AuthorizationResource({ type: 'user', ownerParam: 'userId' })
   @ApiResponse({ status: 401, description: 'Missing or invalid JWT' })
-  @ApiResponse({ status: 403, description: 'Insufficient permissions — requires validation:read' })
+  @ApiResponse({
+    status: 403,
+    description: 'Insufficient permissions — requires validation:read',
+  })
   @ApiOperation({
     summary: 'Verificar elegibilidad para investidura',
     description:
@@ -203,7 +233,7 @@ export class ValidationController {
     status: 200,
     description: 'Resultado de elegibilidad con porcentaje y detalle',
   })
-  async checkEligibility(@Param('userId', ParseUUIDPipe) userId: string) {
+  async checkEligibility(@Param('userId', ParseUuidParamPipe) userId: string) {
     return this.validationService.checkInvestmentEligibility(userId);
   }
 }

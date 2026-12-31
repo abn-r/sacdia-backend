@@ -20,7 +20,6 @@ import { FILE_STORAGE_SERVICE } from '../common/services/file-storage.service';
 describe('Achievements Integration: emitEvent → evaluate → notify', () => {
   let service: AchievementsService;
   let processor: AchievementsProcessor;
-  let handlerRegistry: HandlerRegistry;
 
   // ---------------------------------------------------------------------------
   // Shared mock state — tracks event log across multiple emitEvent calls
@@ -156,7 +155,6 @@ describe('Achievements Integration: emitEvent → evaluate → notify', () => {
 
     service = module.get<AchievementsService>(AchievementsService);
     processor = module.get<AchievementsProcessor>(AchievementsProcessor);
-    handlerRegistry = module.get<HandlerRegistry>(HandlerRegistry);
 
     // NestJS lifecycle hooks (onModuleInit) are NOT triggered by Test.createTestingModule().compile().
     // Manually invoke onModuleInit on ThresholdHandler so it self-registers with HandlerRegistry,
@@ -211,9 +209,15 @@ describe('Achievements Integration: emitEvent → evaluate → notify', () => {
     // Step 5: Verify notification was sent with the achievement name
     expect(mockNotificationsService.notifySafe).toHaveBeenCalledWith(
       userId,
-      '¡Logro desbloqueado!',
-      `Completaste: ${mockAchievement.name}`,
-      expect.objectContaining({ achievement_id: '1' }),
+      '¡Nuevo logro en tu camino!',
+      `Sumaste un nuevo logro: ${mockAchievement.name}`,
+      expect.objectContaining({
+        achievement_id: '1',
+        achievement_name: mockAchievement.name,
+        points: '50',
+        tier: 'BRONZE',
+        type: 'achievement_unlocked',
+      }),
       'achievements:unlock',
     );
   });

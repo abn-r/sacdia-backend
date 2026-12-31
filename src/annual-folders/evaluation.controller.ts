@@ -3,11 +3,11 @@ import {
   Controller,
   Get,
   Param,
-  ParseUUIDPipe,
   Patch,
   Post,
   UseGuards,
 } from '@nestjs/common';
+import { ParseUuidParamPipe } from '../common/pipes/parse-uuid-param.pipe';
 import {
   ApiBearerAuth,
   ApiBody,
@@ -31,22 +31,22 @@ type CurrentUserPayload = {
 };
 
 /**
- * Evaluation endpoints for annual folders follow a deliberate
+ * Evaluation endpoints for annual evidence folders follow a deliberate
  * "read-wider-than-write" RBAC policy:
  *
  * - WRITE operations (evaluate section, reopen, set reviewer note) require
  *   `annual_folders:evaluate` at `type: 'global'`. Only LF and union-tier
  *   actors with the global permission can mutate evaluation state.
  *
- * - READ operations (`GET /:folderId/evaluations`) require the same permission
- *   at `type: 'active_assignment'`. Any user with an active assignment to the
- *   club can see their own folder's evaluations without being granted global
- *   write access.
+ * - READ operations (`GET /:folderId/evaluations`) accept
+ *   `annual_folders:evaluate` or `evidence_folders:read`, but
+ *   AnnualFoldersService re-validates the real folder club/territory so a
+ *   grant from another club cannot read this folder.
  *
  * Introduced by SDD `annual-folders-ownership-rework` (ADR-6). See
  * `docs/steering/runtime-sacdia.md` for the canon rationale.
  */
-@ApiTags('Annual Folders - Evaluation')
+@ApiTags('Annual Evidence Folders - Evaluation')
 @ApiBearerAuth()
 @UseGuards(JwtAuthGuard, PermissionsGuard)
 @Controller('annual-folders')
@@ -60,12 +60,18 @@ export class EvaluationController {
   // EVALUATE A SECTION
   // ========================================
 
-  @Post(':folderId/sections/:sectionId/evaluate')
+  @Post(':folderId/sections/:templateSectionId/evaluate')
   @RequirePermissions('annual_folders:evaluate')
   @AuthorizationResource({ type: 'global' })
-  @ApiOperation({ summary: 'Evaluate a section of an annual folder' })
-  @ApiParam({ name: 'folderId', description: 'Annual folder UUID' })
-  @ApiParam({ name: 'sectionId', description: 'Template section UUID' })
+  @ApiOperation({
+    summary:
+      'Validate or reject a section (apartado) of an annual evidence folder',
+    description:
+      'decision APPROVED (default) needs earned_points; REJECTED needs a reason ' +
+      '(5-500 characters), only from SUBMITTED, and leaves the section at 0 points.',
+  })
+  @ApiParam({ name: 'folderId', description: 'Annual Evidence Folder UUID' })
+  @ApiParam({ name: 'templateSectionId', description: 'Template section UUID' })
   @ApiResponse({ status: 201, description: 'Section evaluated' })
   @ApiResponse({ status: 401, description: 'Missing or invalid JWT' })
   @ApiResponse({
@@ -78,8 +84,8 @@ export class EvaluationController {
   })
   @ApiResponse({ status: 404, description: 'Folder or section not found' })
   async evaluateSection(
-    @Param('folderId', ParseUUIDPipe) folderId: string,
-    @Param('sectionId', ParseUUIDPipe) sectionId: string,
+    @Param('folderId', ParseUuidParamPipe) folderId: string,
+    @Param('templateSectionId', ParseUuidParamPipe) sectionId: string,
     @Body() dto: EvaluateSectionDto,
     @CurrentUser() user: CurrentUserPayload,
   ) {
@@ -93,17 +99,58 @@ export class EvaluationController {
   }
 
   // ========================================
+  // CLOSE A FOLDER (field action)
+  // ========================================
+
+  @Post(':folderId/close')
+  @RequirePermissions('annual_folders:evaluate')
+  @AuthorizationResource({ type: 'global' })
+  @ApiOperation({
+    summary: 'Close folder (field-level action)',
+    description:
+      'Closes an annual evidence folder that is not closed, has no section ' +
+      'submitted or awaiting union confirmation, and is either ready to close ' +
+      '(every required section evaluated) or past its closing date. What was ' +
+      'not sent or was rejected stays at 0 points. ' +
+      'Requires annual_folders:evaluate and the folder local field inside the ' +
+      "actor's territory; club roles cannot close their own folder.",
+  })
+  @ApiParam({ name: 'folderId', description: 'Annual Evidence Folder UUID' })
+  @ApiResponse({ status: 201, description: 'Folder closed' })
+  @ApiResponse({
+    status: 409,
+    description: 'ANNUAL_FOLDER_NOT_CLOSABLE: the closing rule is not met',
+  })
+  @ApiResponse({
+    status: 403,
+    description:
+      'Missing annual_folders:evaluate, or folder outside the actor territory',
+  })
+  @ApiResponse({ status: 404, description: 'Folder not found' })
+  async closeFolder(
+    @Param('folderId', ParseUuidParamPipe) folderId: string,
+    @CurrentUser() user: CurrentUserPayload,
+  ) {
+    await this.evaluationService.assertFolderCloseAccess(folderId, user.sub);
+    const data = await this.annualFoldersService.closeFolder(
+      folderId,
+      user.sub,
+    );
+    return { status: 'success', data };
+  }
+
+  // ========================================
   // REOPEN A SECTION
   // ========================================
 
-  @Post(':folderId/sections/:sectionId/reopen')
+  @Post(':folderId/sections/:templateSectionId/reopen')
   @RequirePermissions('annual_folders:evaluate')
   @AuthorizationResource({ type: 'global' })
   @ApiOperation({
     summary: 'Reopen a section for re-evaluation (removes existing evaluation)',
   })
-  @ApiParam({ name: 'folderId', description: 'Annual folder UUID' })
-  @ApiParam({ name: 'sectionId', description: 'Template section UUID' })
+  @ApiParam({ name: 'folderId', description: 'Annual Evidence Folder UUID' })
+  @ApiParam({ name: 'templateSectionId', description: 'Template section UUID' })
   @ApiResponse({ status: 201, description: 'Section reopened' })
   @ApiResponse({ status: 401, description: 'Missing or invalid JWT' })
   @ApiResponse({
@@ -116,8 +163,8 @@ export class EvaluationController {
   })
   @ApiResponse({ status: 404, description: 'Folder or evaluation not found' })
   async reopenSection(
-    @Param('folderId', ParseUUIDPipe) folderId: string,
-    @Param('sectionId', ParseUUIDPipe) sectionId: string,
+    @Param('folderId', ParseUuidParamPipe) folderId: string,
+    @Param('templateSectionId', ParseUuidParamPipe) sectionId: string,
     @CurrentUser() user: CurrentUserPayload,
   ) {
     const data = await this.evaluationService.reopenSection(
@@ -132,7 +179,7 @@ export class EvaluationController {
   // CONFIRM UNION EVALUATION
   // ========================================
 
-  @Post(':folderId/sections/:sectionId/confirm-union')
+  @Post(':folderId/sections/:templateSectionId/confirm-union')
   @RequirePermissions('annual_folders:evaluate')
   @AuthorizationResource({ type: 'global' })
   @ApiOperation({
@@ -142,8 +189,8 @@ export class EvaluationController {
       'was pre-approved at local-field level. An optional note can be provided to document the ' +
       'rationale for any override. Requires annual_folders:evaluate at global scope.',
   })
-  @ApiParam({ name: 'folderId', description: 'Annual folder UUID' })
-  @ApiParam({ name: 'sectionId', description: 'Template section UUID' })
+  @ApiParam({ name: 'folderId', description: 'Annual Evidence Folder UUID' })
+  @ApiParam({ name: 'templateSectionId', description: 'Template section UUID' })
   @ApiBody({ type: ConfirmUnionDto })
   @ApiResponse({
     status: 201,
@@ -175,8 +222,8 @@ export class EvaluationController {
     description: 'Folder or section evaluation not found',
   })
   async confirmUnion(
-    @Param('folderId', ParseUUIDPipe) folderId: string,
-    @Param('sectionId', ParseUUIDPipe) sectionId: string,
+    @Param('folderId', ParseUuidParamPipe) folderId: string,
+    @Param('templateSectionId', ParseUuidParamPipe) sectionId: string,
     @Body() dto: ConfirmUnionDto,
     @CurrentUser() user: CurrentUserPayload,
   ) {
@@ -201,17 +248,24 @@ export class EvaluationController {
   })
   @AuthorizationResource({ type: 'active_assignment' })
   @ApiOperation({ summary: 'Get all section evaluations for a folder' })
-  @ApiParam({ name: 'folderId', description: 'Annual folder UUID' })
+  @ApiParam({ name: 'folderId', description: 'Annual Evidence Folder UUID' })
   @ApiResponse({ status: 200, description: 'List of section evaluations' })
   @ApiResponse({ status: 401, description: 'Missing or invalid JWT' })
   @ApiResponse({
     status: 403,
-    description: 'Requires annual_folders:evaluate or evidence_folders:read permission',
+    description:
+      'Requires annual_folders:evaluate or evidence_folders:read permission',
   })
   @ApiResponse({ status: 404, description: 'Folder not found' })
   async getFolderEvaluations(
-    @Param('folderId', ParseUUIDPipe) folderId: string,
+    @Param('folderId', ParseUuidParamPipe) folderId: string,
+    @CurrentUser() user: CurrentUserPayload,
   ) {
+    await this.annualFoldersService.assertFolderReadAccessForUser(
+      folderId,
+      user.sub,
+      ['annual_folders:evaluate', 'evidence_folders:read'],
+    );
     const data = await this.evaluationService.getFolderEvaluations(folderId);
     return { status: 'success', data };
   }
@@ -272,7 +326,7 @@ export class EvaluationController {
     description: 'Missing annual_folders:evaluate permission',
   })
   async setReviewerNote(
-    @Param('evidenceId', ParseUUIDPipe) evidenceId: string,
+    @Param('evidenceId', ParseUuidParamPipe) evidenceId: string,
     @Body() dto: SetReviewerNoteDto,
     @CurrentUser() user: CurrentUserPayload,
   ) {

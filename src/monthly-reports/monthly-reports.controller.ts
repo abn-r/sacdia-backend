@@ -10,10 +10,10 @@ import {
   Req,
   Res,
   ParseIntPipe,
-  ParseUUIDPipe,
   HttpCode,
   HttpStatus,
 } from '@nestjs/common';
+import { ParseUuidParamPipe } from '../common/pipes/parse-uuid-param.pipe';
 import {
   ApiTags,
   ApiOperation,
@@ -25,18 +25,14 @@ import {
 } from '@nestjs/swagger';
 import type { Response } from 'express';
 import { MonthlyReportsService } from './monthly-reports.service';
-import { MonthlyReportsPdfService } from './monthly-reports-pdf.service';
-import { UpdateManualDataDto } from './dto';
+import { MonthlyReportArtifactsService } from './monthly-report-artifacts.service';
+import { monthlyReportContentDisposition } from './monthly-report-download-filename';
+import { ListMonthlyReportsAdminQueryDto, UpdateManualDataDto } from './dto';
 import {
   AuthorizationResource,
-  GlobalRoles,
   RequirePermissions,
 } from '../common/decorators';
-import {
-  GlobalRolesGuard,
-  JwtAuthGuard,
-  PermissionsGuard,
-} from '../common/guards';
+import { JwtAuthGuard, PermissionsGuard } from '../common/guards';
 
 @ApiTags('monthly-reports')
 @ApiBearerAuth()
@@ -46,7 +42,7 @@ import {
 export class MonthlyReportsController {
   constructor(
     private readonly monthlyReportsService: MonthlyReportsService,
-    private readonly monthlyReportsPdfService: MonthlyReportsPdfService,
+    private readonly monthlyReportArtifactsService: MonthlyReportArtifactsService,
   ) {}
 
   // ========================================
@@ -75,7 +71,7 @@ export class MonthlyReportsController {
   })
   @ApiResponse({ status: 404, description: 'Matrícula no encontrada' })
   async preview(
-    @Param('enrollmentId', ParseUUIDPipe) enrollmentId: string,
+    @Param('enrollmentId', ParseUuidParamPipe) enrollmentId: string,
     @Query('month', ParseIntPipe) month: number,
     @Query('year', ParseIntPipe) year: number,
   ) {
@@ -92,7 +88,7 @@ export class MonthlyReportsController {
   // ========================================
 
   @Post(':enrollmentId')
-  @RequirePermissions('reports:read')
+  @RequirePermissions('reports:submit')
   @AuthorizationResource({ type: 'monthly_report', idParam: 'enrollmentId' })
   @ApiOperation({
     summary: 'Obtener o crear borrador de informe mensual',
@@ -111,16 +107,19 @@ export class MonthlyReportsController {
   @ApiResponse({ status: 201, description: 'Informe borrador creado' })
   @ApiResponse({ status: 404, description: 'Matrícula no encontrada' })
   async getOrCreateDraft(
-    @Param('enrollmentId', ParseUUIDPipe) enrollmentId: string,
+    @Param('enrollmentId', ParseUuidParamPipe) enrollmentId: string,
     @Query('month', ParseIntPipe) month: number,
     @Query('year', ParseIntPipe) year: number,
+    @Res({ passthrough: true }) res: Response,
   ) {
-    const data = await this.monthlyReportsService.getOrCreateDraft(
-      enrollmentId,
-      month,
-      year,
-    );
-    return { status: 'success', data };
+    const { report, created } =
+      await this.monthlyReportsService.getOrCreateDraftWithCreated(
+        enrollmentId,
+        month,
+        year,
+      );
+    res.status(created ? HttpStatus.CREATED : HttpStatus.OK);
+    return { status: 'success', data: report };
   }
 
   // ========================================
@@ -128,7 +127,7 @@ export class MonthlyReportsController {
   // ========================================
 
   @Patch(':reportId/manual-data')
-  @RequirePermissions('reports:read')
+  @RequirePermissions('reports:submit')
   @AuthorizationResource({ type: 'monthly_report', idParam: 'reportId' })
   @ApiOperation({
     summary: 'Actualizar datos manuales del informe',
@@ -148,12 +147,14 @@ export class MonthlyReportsController {
   })
   @ApiResponse({ status: 404, description: 'Informe no encontrado' })
   async updateManualData(
-    @Param('reportId', ParseUUIDPipe) reportId: string,
+    @Param('reportId', ParseUuidParamPipe) reportId: string,
     @Body() dto: UpdateManualDataDto,
+    @Req() req: any,
   ) {
     const data = await this.monthlyReportsService.updateManualData(
       reportId,
       dto,
+      req.user?.sub,
     );
     return { status: 'success', data };
   }
@@ -163,13 +164,14 @@ export class MonthlyReportsController {
   // ========================================
 
   @Post(':reportId/generate')
-  @HttpCode(HttpStatus.OK)
-  @RequirePermissions('reports:read')
+  @HttpCode(HttpStatus.ACCEPTED)
+  @RequirePermissions('reports:submit')
   @AuthorizationResource({ type: 'monthly_report', idParam: 'reportId' })
   @ApiOperation({
     summary: 'Generar informe (congelar datos)',
     description:
-      'Congela los datos auto-calculados en snapshot_data y cambia el estado a "generated". Solo informes en borrador.',
+      'Encola el congelamiento de snapshot_data, el PDF en R2 y el cambio a "generated". ' +
+      'La respuesta vuelve al encolar. Poll GET :reportId hasta status generated. Solo informes en borrador.',
   })
   @ApiParam({
     name: 'reportId',
@@ -177,21 +179,27 @@ export class MonthlyReportsController {
     type: 'string',
     format: 'uuid',
   })
-  @ApiResponse({ status: 200, description: 'Informe generado con snapshot' })
+  @ApiResponse({
+    status: 202,
+    description: 'Generación encolada (o corrida inline si Redis no está)',
+  })
   @ApiResponse({
     status: 400,
     description: 'Solo se pueden generar informes en borrador',
   })
   @ApiResponse({ status: 404, description: 'Informe no encontrado' })
   async generate(
-    @Param('reportId', ParseUUIDPipe) reportId: string,
+    @Param('reportId', ParseUuidParamPipe) reportId: string,
     @Req() req: any,
   ) {
-    const data = await this.monthlyReportsService.generate(
+    const data = await this.monthlyReportsService.enqueueGenerate(
       reportId,
       req.user.sub,
     );
-    return { status: 'success', data };
+    return {
+      status: 'queued' in data && data.queued ? 'accepted' : 'success',
+      data,
+    };
   }
 
   // ========================================
@@ -200,7 +208,7 @@ export class MonthlyReportsController {
 
   @Post(':reportId/submit')
   @HttpCode(HttpStatus.OK)
-  @RequirePermissions('reports:read')
+  @RequirePermissions('reports:submit')
   @AuthorizationResource({ type: 'monthly_report', idParam: 'reportId' })
   @ApiOperation({
     summary: 'Enviar informe al campo',
@@ -220,7 +228,7 @@ export class MonthlyReportsController {
   })
   @ApiResponse({ status: 404, description: 'Informe no encontrado' })
   async submit(
-    @Param('reportId', ParseUUIDPipe) reportId: string,
+    @Param('reportId', ParseUuidParamPipe) reportId: string,
     @Req() req: any,
   ) {
     const data = await this.monthlyReportsService.submit(
@@ -236,7 +244,11 @@ export class MonthlyReportsController {
 
   @Get('enrollment/:enrollmentId')
   @RequirePermissions('reports:read')
-  @AuthorizationResource({ type: 'monthly_report', idParam: 'enrollmentId' })
+  @AuthorizationResource({
+    type: 'monthly_report',
+    idParam: 'enrollmentId',
+    coordinatorSections: true,
+  })
   @ApiOperation({
     summary: 'Listar informes de una matrícula',
     description:
@@ -256,7 +268,7 @@ export class MonthlyReportsController {
   @ApiResponse({ status: 200, description: 'Lista de informes' })
   @ApiResponse({ status: 404, description: 'Matrícula no encontrada' })
   async listReports(
-    @Param('enrollmentId', ParseUUIDPipe) enrollmentId: string,
+    @Param('enrollmentId', ParseUuidParamPipe) enrollmentId: string,
     @Query('status') status?: string,
   ) {
     const data = await this.monthlyReportsService.listReports(
@@ -272,11 +284,15 @@ export class MonthlyReportsController {
 
   @Get(':reportId/pdf')
   @RequirePermissions('reports:download')
-  @AuthorizationResource({ type: 'monthly_report', idParam: 'reportId' })
+  @AuthorizationResource({
+    type: 'monthly_report',
+    idParam: 'reportId',
+    coordinatorSections: true,
+  })
   @ApiOperation({
     summary: 'Descargar informe mensual en PDF',
     description:
-      'Genera y descarga el informe mensual en formato PDF. Solo disponible para informes con estado "generated" o "submitted".',
+      'Descarga el artefacto PDF privado almacenado en R2. Si falta o está desactualizado, el backend lo repara desde el snapshot congelado. Solo disponible para informes con estado "generated" o "submitted". El archivo se llama informe-mensual-{club}-{tipo}-{mes}-{año}.pdf.',
   })
   @ApiParam({
     name: 'reportId',
@@ -292,14 +308,19 @@ export class MonthlyReportsController {
   })
   @ApiResponse({ status: 404, description: 'Informe no encontrado' })
   async downloadPdf(
-    @Param('reportId', ParseUUIDPipe) reportId: string,
+    @Param('reportId', ParseUuidParamPipe) reportId: string,
     @Res() res: Response,
   ) {
-    const pdfBuffer = await this.monthlyReportsPdfService.generatePdf(reportId);
+    const pdfBuffer =
+      await this.monthlyReportArtifactsService.getStoredPdfBuffer(reportId);
+    const filename =
+      await this.monthlyReportArtifactsService.resolveDownloadFilename(
+        reportId,
+      );
 
     res.set({
       'Content-Type': 'application/pdf',
-      'Content-Disposition': `attachment; filename="informe-mensual-${reportId}.pdf"`,
+      'Content-Disposition': monthlyReportContentDisposition(filename),
       'Content-Length': pdfBuffer.length,
     });
 
@@ -307,47 +328,137 @@ export class MonthlyReportsController {
   }
 
   // ========================================
+  // REGENERATE STORED PDF ARTIFACT
+  // ========================================
+
+  @Post(':reportId/regenerate')
+  @HttpCode(HttpStatus.ACCEPTED)
+  @RequirePermissions('reports:write')
+  @AuthorizationResource({ type: 'monthly_report', idParam: 'reportId' })
+  @ApiOperation({
+    summary: 'Regenerar el PDF almacenado del informe mensual',
+    description:
+      'Encola el rerender del PDF desde el snapshot congelado. La respuesta vuelve al encolar. ' +
+      'GET :reportId/pdf repara el artefacto si el worker aún no terminó. ' +
+      'Solo disponible para informes generados o enviados.',
+  })
+  @ApiParam({
+    name: 'reportId',
+    description: 'ID del informe mensual',
+    type: 'string',
+    format: 'uuid',
+  })
+  @ApiResponse({
+    status: 202,
+    description: 'Regeneración encolada (o corrida inline si Redis no está)',
+  })
+  @ApiResponse({
+    status: 400,
+    description:
+      'Solo se pueden regenerar informes generados o enviados con snapshot',
+  })
+  @ApiResponse({ status: 404, description: 'Informe no encontrado' })
+  async regenerate(@Param('reportId', ParseUuidParamPipe) reportId: string) {
+    const data = await this.monthlyReportsService.enqueueRegenerate(reportId);
+    return {
+      status: 'queued' in data && data.queued ? 'accepted' : 'success',
+      data,
+    };
+  }
+
+  // ========================================
   // LIST REPORTS FOR ADMIN (multi-club supervision)
   // ========================================
 
   @Get('admin/list')
-  @UseGuards(JwtAuthGuard, GlobalRolesGuard, PermissionsGuard)
-  @GlobalRoles('admin', 'coordinator', 'assistant-admin')
   @RequirePermissions('reports:read')
-  @AuthorizationResource({ type: 'global' })
+  @AuthorizationResource({ type: 'active_assignment' })
   @ApiOperation({ summary: 'Listar reportes multi-club (admin/coordinator)' })
-  @ApiQuery({ name: 'club_type_id', required: false, type: Number })
-  @ApiQuery({ name: 'local_field_id', required: false, type: Number })
-  @ApiQuery({ name: 'year', required: false, type: Number })
-  @ApiQuery({ name: 'month', required: false, type: Number })
-  @ApiQuery({
-    name: 'status',
-    required: false,
-    enum: ['draft', 'generated', 'submitted'],
+  @ApiResponse({
+    status: 400,
+    description: 'Query inválida (status, month, year, page o limit)',
   })
-  @ApiQuery({ name: 'page', required: false, type: Number })
-  @ApiQuery({ name: 'limit', required: false, type: Number })
   async listForAdmin(
     @Req() req: any,
-    @Query('club_type_id', new ParseIntPipe({ optional: true }))
-    clubTypeId?: number,
-    @Query('local_field_id', new ParseIntPipe({ optional: true }))
-    localFieldId?: number,
-    @Query('year', new ParseIntPipe({ optional: true })) year?: number,
-    @Query('month', new ParseIntPipe({ optional: true })) month?: number,
-    @Query('status') status?: string,
-    @Query('page', new ParseIntPipe({ optional: true })) page?: number,
-    @Query('limit', new ParseIntPipe({ optional: true })) limit?: number,
+    @Query() query: ListMonthlyReportsAdminQueryDto,
   ) {
     const data = await this.monthlyReportsService.listForAdmin(req.user.sub, {
-      clubTypeId,
-      localFieldId,
+      clubTypeId: query.club_type_id,
+      divisionId: query.division_id,
+      unionId: query.union_id,
+      localFieldId: query.local_field_id,
+      year: query.year,
+      month: query.month,
+      status: query.status,
+      page: query.page,
+      limit: query.limit,
+    });
+    return { status: 'success', data };
+  }
+
+  // ========================================
+  // SECTION MONTH (panel)
+  // ========================================
+
+  @Get('sections/:sectionId/:year/:month')
+  @RequirePermissions('reports:read')
+  @AuthorizationResource({
+    type: 'club_section',
+    idParam: 'sectionId',
+    coordinatorSections: true,
+  })
+  @ApiOperation({
+    summary: 'Informe mensual de una sección (exista o no)',
+    description:
+      'Fila de entrega, sección, lo que registra el sistema (snapshot o vista previa en vivo) y los datos del club. Solo lectura.',
+  })
+  @ApiResponse({ status: 200 })
+  @ApiResponse({ status: 404, description: 'Sección o año no encontrado' })
+  async getSectionMonth(
+    @Param('sectionId', ParseIntPipe) sectionId: number,
+    @Param('year', ParseIntPipe) year: number,
+    @Param('month', ParseIntPipe) month: number,
+  ) {
+    const data = await this.monthlyReportsService.getSectionMonth(
+      sectionId,
       year,
       month,
-      status,
-      page,
-      limit,
-    });
+    );
+    return { status: 'success', data };
+  }
+
+  @Post('sections/:sectionId/:year/:month/deliver')
+  @HttpCode(HttpStatus.OK)
+  @RequirePermissions('reports:update')
+  @AuthorizationResource({ type: 'club_section', idParam: 'sectionId' })
+  @ApiOperation({
+    summary: 'Generar y entregar ahora un informe mensual atrasado',
+    description:
+      'Crea el borrador si falta, lo genera y lo entrega a nombre del club (delivered_via = manual). ' +
+      'Solo roles territoriales dentro de su territorio, después del corte y con el año abierto.',
+  })
+  @ApiResponse({ status: 200, description: 'Fila del informe entregado' })
+  @ApiResponse({
+    status: 400,
+    description: 'MONTHLY_REPORT_PERIOD_OPEN: el corte no ha pasado',
+  })
+  @ApiResponse({
+    status: 409,
+    description:
+      'MONTHLY_REPORT_ALREADY_DELIVERED o MONTHLY_REPORT_YEAR_CLOSED',
+  })
+  async deliverLate(
+    @Req() req: any,
+    @Param('sectionId', ParseIntPipe) sectionId: number,
+    @Param('year', ParseIntPipe) year: number,
+    @Param('month', ParseIntPipe) month: number,
+  ) {
+    const data = await this.monthlyReportsService.deliverLate(
+      req.user.sub,
+      sectionId,
+      year,
+      month,
+    );
     return { status: 'success', data };
   }
 
@@ -357,7 +468,11 @@ export class MonthlyReportsController {
 
   @Get(':reportId')
   @RequirePermissions('reports:read')
-  @AuthorizationResource({ type: 'monthly_report', idParam: 'reportId' })
+  @AuthorizationResource({
+    type: 'monthly_report',
+    idParam: 'reportId',
+    coordinatorSections: true,
+  })
   @ApiOperation({
     summary: 'Obtener informe mensual',
     description:
@@ -371,7 +486,7 @@ export class MonthlyReportsController {
   })
   @ApiResponse({ status: 200, description: 'Informe completo' })
   @ApiResponse({ status: 404, description: 'Informe no encontrado' })
-  async getReport(@Param('reportId', ParseUUIDPipe) reportId: string) {
+  async getReport(@Param('reportId', ParseUuidParamPipe) reportId: string) {
     const data = await this.monthlyReportsService.getReport(reportId);
     return { status: 'success', data };
   }

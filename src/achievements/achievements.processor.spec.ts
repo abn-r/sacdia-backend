@@ -15,6 +15,7 @@ describe('AchievementsProcessor', () => {
   const mockPrismaService: any = {
     achievement_event_log: {
       findMany: jest.fn(),
+      findUnique: jest.fn().mockResolvedValue({ processed: false }),
       update: jest.fn(),
     },
     achievements: {
@@ -135,7 +136,7 @@ describe('AchievementsProcessor', () => {
 
     const mockAchievement = {
       achievement_id: 1,
-      name: 'Participante Frecuente',
+      name: 'Primer Honor',
       type: 'THRESHOLD',
       active: true,
       repeatable: false,
@@ -280,9 +281,15 @@ describe('AchievementsProcessor', () => {
       );
       expect(mockNotificationsService.notifySafe).toHaveBeenCalledWith(
         'user-1',
-        '¡Logro desbloqueado!',
-        `Completaste: ${mockAchievement.name}`,
-        expect.objectContaining({ achievement_id: '1' }),
+        '¡Nuevo logro en tu camino!',
+        'Sumaste un nuevo logro: Primera Especialidad',
+        expect.objectContaining({
+          achievement_id: '1',
+          achievement_name: mockAchievement.name,
+          points: '50',
+          tier: 'BRONZE',
+          type: 'achievement_unlocked',
+        }),
         'achievements:unlock',
       );
     });
@@ -454,7 +461,7 @@ describe('AchievementsProcessor', () => {
 
     const mockAchievement = {
       achievement_id: 10,
-      name: 'Retro Achievement',
+      name: 'Coleccionista de Honores',
       type: 'THRESHOLD',
       active: true,
       tier: 'SILVER',
@@ -588,9 +595,15 @@ describe('AchievementsProcessor', () => {
 
       expect(mockNotificationsService.notifySafe).toHaveBeenCalledWith(
         'user-1',
-        '¡Logro desbloqueado!',
-        `Completaste: ${mockAchievement.name}`,
-        expect.objectContaining({ achievement_id: '10' }),
+        '¡Nuevo logro en tu camino!',
+        'Sumaste un nuevo logro: Coleccionista de Especialidades',
+        expect.objectContaining({
+          achievement_id: '10',
+          achievement_name: mockAchievement.name,
+          points: '75',
+          tier: 'SILVER',
+          type: 'achievement_unlocked',
+        }),
         'achievements:retroactive',
       );
     });

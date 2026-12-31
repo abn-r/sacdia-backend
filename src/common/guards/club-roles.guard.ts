@@ -4,6 +4,14 @@ import { AuthorizationContextService } from '../services/authorization-context.s
 import { AppForbiddenException } from '../errors/app.exception';
 import { ErrorCode } from '../errors/error-codes';
 import { PrismaService } from '../../prisma/prisma.service';
+import { TemporalContextFactory } from '../clock/temporal-context.factory';
+import type { ClubRoleName } from '../authorization/generated/role-names';
+import { ClubAssignmentEffectivityPolicy } from '../authorization/club-assignment-effectivity.policy';
+import {
+  CLUB_ASSIGNMENT_LOCAL_FIELD_SELECT,
+  CLUB_ASSIGNMENT_TEMPORAL_FIELDS,
+  toTemporalLocalField,
+} from '../authorization/club-assignment-temporal';
 import {
   AUTHORIZATION_RESOURCE_KEY,
   type AuthorizationResourceMetadata,
@@ -11,21 +19,18 @@ import {
 
 export const CLUB_ROLES_KEY = 'club_roles';
 
-export type ClubRoleType =
-  | 'director'
-  | 'deputy-director'
-  | 'secretary'
-  | 'treasurer'
-  | 'counselor'
-  | 'instructor'
-  | 'captain'
-  | 'member';
+export type ClubRoleType = ClubRoleName;
 
 const CLUB_ROLE_ALIASES: Record<string, string> = {
   subdirector: 'deputy-director',
+  'sub-director': 'deputy-director',
+  sub_director: 'deputy-director',
   secretario: 'secretary',
   tesorero: 'treasurer',
   consejero: 'counselor',
+  'secretario-tesorero': 'secretary-treasurer',
+  secretario_tesorero: 'secretary-treasurer',
+  secretary_treasurer: 'secretary-treasurer',
 };
 
 function normalizeClubRoleName(roleName: string): string {
@@ -39,6 +44,8 @@ export class ClubRolesGuard implements CanActivate {
     private readonly reflector: Reflector,
     private readonly authorizationContext: AuthorizationContextService,
     private readonly prisma: PrismaService,
+    private readonly assignmentEffectivity: ClubAssignmentEffectivityPolicy,
+    private readonly temporalContexts: TemporalContextFactory,
   ) {}
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
@@ -147,7 +154,7 @@ export class ClubRolesGuard implements CanActivate {
       return null;
     }
 
-    const assignment = await this.prisma.club_role_assignments.findFirst({
+    const assignments = await this.prisma.club_role_assignments.findMany({
       where: {
         user_id: enrollment.user_id,
         active: true,
@@ -158,9 +165,29 @@ export class ClubRolesGuard implements CanActivate {
         },
       },
       select: {
-        club_sections: { select: { main_club_id: true } },
+        active: true,
+        status: true,
+        ...CLUB_ASSIGNMENT_TEMPORAL_FIELDS,
+        club_sections: {
+          select: {
+            main_club_id: true,
+            clubs:
+              CLUB_ASSIGNMENT_LOCAL_FIELD_SELECT.club_sections.select.clubs,
+          },
+        },
       },
     });
+
+    // Vigencia temporal (inicio/fin/expiracion) con la fecha de negocio del
+    // Campo Local del club; toda decision pasa por la policy.
+    const assignment = assignments.find((candidate) =>
+      this.assignmentEffectivity.isEffective(
+        candidate,
+        this.temporalContexts.forLocalField(
+          toTemporalLocalField(candidate.club_sections?.clubs?.local_fields),
+        ),
+      ),
+    );
 
     return assignment?.club_sections?.main_club_id ?? null;
   }

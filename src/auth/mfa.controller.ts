@@ -18,7 +18,9 @@ import type { Request } from 'express';
 import { JwtAuthGuard } from '../common/guards/jwt-auth.guard';
 import { MfaGuard } from '../common/guards/mfa.guard';
 import { SkipMfaCheck } from '../common/decorators/skip-mfa-check.decorator';
+import { SkipPermissions } from '../common/decorators/skip-permissions.decorator';
 import { MfaService } from '../common/services/mfa.service';
+import { namedThrottle } from '../config/throttler.helpers';
 import { EnrollMfaDto, VerifyMfaDto, DisableMfaDto } from './dto/mfa.dto';
 
 /**
@@ -51,6 +53,7 @@ import { EnrollMfaDto, VerifyMfaDto, DisableMfaDto } from './dto/mfa.dto';
 @ApiTags('auth')
 @Controller('auth/mfa')
 @UseGuards(JwtAuthGuard, MfaGuard)
+@SkipPermissions()
 @ApiBearerAuth()
 export class MfaController {
   constructor(private readonly mfaService: MfaService) {}
@@ -96,7 +99,8 @@ export class MfaController {
   })
   @ApiResponse({
     status: 403,
-    description: 'Forbidden — token requires aal2 (complete MFA verification first)',
+    description:
+      'Forbidden — token requires aal2 (complete MFA verification first)',
   })
   async enrollMfa(@Req() req: Request, @Body() dto: EnrollMfaDto) {
     const userId = (req.user as any).userId as string;
@@ -113,7 +117,7 @@ export class MfaController {
   @SkipMfaCheck()
   // Strict rate limit: 5 attempts per minute — TOTP is 6-digit so brute force is feasible
   // without this guard. Allows for reasonable typos while blocking automated attacks.
-  @Throttle({ default: { ttl: 60000, limit: 5 } })
+  @Throttle(namedThrottle({ ttl: 60000, limit: 5 }))
   @ApiOperation({
     summary: 'Verificar código TOTP',
     description:
@@ -142,9 +146,15 @@ export class MfaController {
     status: 401,
     description: 'TOTP no enrolado o código inválido',
   })
+  @ApiResponse({
+    status: 429,
+    description:
+      'Throttled, o AUTH_MFA_LOCKED: demasiados códigos incorrectos para el usuario ' +
+      '(bloqueo progresivo 15 min, se duplica hasta 24 h; `retry_after_seconds`)',
+  })
   async verifyMfa(@Req() req: Request, @Body() dto: VerifyMfaDto) {
     const userId = (req.user as any).userId as string;
-    const email = (req.user as any).email as string;
+    const email = (req.user as any).email as string | null;
     // Forward the `sid` claim from the aal1 token so the resulting aal2 JWT
     // preserves the BA session ID — required for is_current in GET /auth/sessions.
     const sessionId = (req.user as any).sid as string | null | undefined;
@@ -179,7 +189,8 @@ export class MfaController {
   })
   @ApiResponse({
     status: 403,
-    description: 'Forbidden — token requires aal2 (MFA already completed) to disable MFA',
+    description:
+      'Forbidden — token requires aal2 (MFA already completed) to disable MFA',
   })
   async disableMfa(@Req() req: Request, @Body() dto: DisableMfaDto) {
     const userId = (req.user as any).userId as string;

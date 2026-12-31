@@ -8,12 +8,13 @@ import {
   Query,
   Body,
   ParseIntPipe,
-  ParseUUIDPipe,
   UploadedFile,
   UseGuards,
   UseInterceptors,
 } from '@nestjs/common';
+import { ParseUuidParamPipe } from '../common/pipes/parse-uuid-param.pipe';
 import { FileInterceptor } from '@nestjs/platform-express';
+import { DEFAULT_UPLOAD_OPTIONS } from '../common/constants/upload-limits.constants';
 import 'multer';
 import {
   FileValidationPipe,
@@ -34,6 +35,7 @@ import { EnrollClassDto, UpdateProgressDto } from './dto';
 import {
   AuthorizationResource,
   CurrentUser,
+  Public,
   RequirePermissions,
 } from '../common/decorators';
 import {
@@ -42,6 +44,7 @@ import {
   PermissionsGuard,
 } from '../common/guards';
 import { PaginationDto } from '../common/dto/pagination.dto';
+import { ActingScope } from '../auth/acting-for/acting-scope.decorator';
 
 type CurrentUserPayload = {
   sub: string;
@@ -49,6 +52,10 @@ type CurrentUserPayload = {
 
 @ApiTags('classes')
 @Controller('classes')
+// @Public exime del guard JWT global; OptionalJwtAuthGuard puebla req.user
+// cuando llega token. Las rutas con @UseGuards(JwtAuthGuard) locales siguen
+// exigiendo auth (el guard local ignora @Public).
+@Public()
 @UseGuards(OptionalJwtAuthGuard)
 export class ClassesController {
   constructor(private readonly classesService: ClassesService) {}
@@ -118,6 +125,22 @@ export class ClassesController {
   async getModules(@Param('classId', ParseIntPipe) classId: number) {
     return this.classesService.getModules(classId);
   }
+
+  @Get(':classId/honors')
+  @ApiOperation({
+    summary: 'Obtener especialidades relacionadas a una clase',
+    description:
+      'Lista relaciones activas class_honors (REQUIRED/RECOMMENDED/ELECTIVE). Informativas: no bloquean investidura. Con JWT opcional incluye user_status desde users_honors.',
+  })
+  @ApiParam({ name: 'classId', type: Number })
+  @ApiResponse({ status: 200, description: 'Especialidades de la clase' })
+  @ApiResponse({ status: 404, description: 'Clase no encontrada' })
+  async getClassHonors(
+    @Param('classId', ParseIntPipe) classId: number,
+    @CurrentUser() currentUser?: CurrentUserPayload,
+  ) {
+    return this.classesService.getClassHonors(classId, currentUser?.sub);
+  }
 }
 
 // ========================================
@@ -132,6 +155,7 @@ export class UserClassesController {
   constructor(private readonly classesService: ClassesService) {}
 
   @Get()
+  @ActingScope('self:read')
   @RequirePermissions('classes:read')
   @AuthorizationResource({ type: 'user', ownerParam: 'userId' })
   @ApiOperation({
@@ -147,13 +171,14 @@ export class UserClassesController {
   })
   @ApiResponse({ status: 200, description: 'Inscripciones del usuario' })
   async getEnrollments(
-    @Param('userId', ParseUUIDPipe) userId: string,
+    @Param('userId', ParseUuidParamPipe) userId: string,
     @Query('yearId', new ParseIntPipe({ optional: true })) yearId?: number,
   ) {
     return this.classesService.getUserEnrollments(userId, yearId);
   }
 
   @Post('enroll')
+  @ActingScope('classes:write')
   @RequirePermissions('classes:submit_progress')
   @AuthorizationResource({ type: 'user', ownerParam: 'userId' })
   @ApiOperation({
@@ -163,7 +188,7 @@ export class UserClassesController {
   @ApiParam({ name: 'userId', type: String })
   @ApiResponse({ status: 201, description: 'Inscripción creada' })
   async enroll(
-    @Param('userId', ParseUUIDPipe) userId: string,
+    @Param('userId', ParseUuidParamPipe) userId: string,
     @Body() dto: EnrollClassDto,
   ) {
     return this.classesService.enrollUser(
@@ -174,8 +199,9 @@ export class UserClassesController {
   }
 
   @Get(':classId/progress')
+  @ActingScope('self:read')
   @RequirePermissions('classes:read')
-  @AuthorizationResource({ type: 'user', ownerParam: 'userId' })
+  @AuthorizationResource({ type: 'active_assignment' })
   @ApiOperation({
     summary: 'Obtener progreso del usuario en una clase',
     description:
@@ -200,17 +226,24 @@ export class UserClassesController {
     description: 'La solicitud class-scoped es ambigua; enviar enrollmentId',
   })
   async getProgress(
-    @Param('userId', ParseUUIDPipe) userId: string,
+    @Param('userId', ParseUuidParamPipe) userId: string,
     @Param('classId', ParseIntPipe) classId: number,
     @Query('enrollmentId', new ParseIntPipe({ optional: true }))
     enrollmentId?: number,
+    @CurrentUser() currentUser?: CurrentUserPayload,
   ) {
-    return this.classesService.getUserProgress(userId, classId, enrollmentId);
+    return this.classesService.getUserProgress(
+      userId,
+      classId,
+      enrollmentId,
+      currentUser?.sub ?? userId,
+    );
   }
 
   @Patch(':classId/progress')
+  @ActingScope('classes:write')
   @RequirePermissions('classes:submit_progress')
-  @AuthorizationResource({ type: 'user', ownerParam: 'userId' })
+  @AuthorizationResource({ type: 'active_assignment', ownerParam: 'userId' })
   @ApiOperation({
     summary: 'Actualizar progreso de sección',
     description:
@@ -228,9 +261,10 @@ export class UserClassesController {
     description: 'La solicitud class-scoped es ambigua; enviar enrollment_id',
   })
   async updateProgress(
-    @Param('userId', ParseUUIDPipe) userId: string,
+    @Param('userId', ParseUuidParamPipe) userId: string,
     @Param('classId', ParseIntPipe) classId: number,
     @Body() dto: UpdateProgressDto,
+    @CurrentUser() currentUser?: CurrentUserPayload,
   ) {
     return this.classesService.updateSectionProgress(
       userId,
@@ -240,6 +274,7 @@ export class UserClassesController {
       dto.score,
       dto.evidences,
       dto.enrollment_id,
+      currentUser?.sub ?? userId,
     );
   }
 
@@ -247,10 +282,11 @@ export class UserClassesController {
   // CLASS SECTION SUBMIT FOR VALIDATION
   // ========================================
 
-  @Post(':classId/sections/:sectionId/submit')
+  @Post(':classId/sections/:moduleSectionId/submit')
+  @ActingScope('evidence:submit')
   @UseGuards(JwtAuthGuard, PermissionsGuard)
   @RequirePermissions('classes:submit_progress')
-  @AuthorizationResource({ type: 'user', ownerParam: 'userId' })
+  @AuthorizationResource({ type: 'active_assignment', ownerParam: 'userId' })
   @ApiOperation({
     summary: 'Submit a class section for validation',
     description:
@@ -258,7 +294,7 @@ export class UserClassesController {
   })
   @ApiParam({ name: 'userId', type: String })
   @ApiParam({ name: 'classId', type: Number })
-  @ApiParam({ name: 'sectionId', type: Number })
+  @ApiParam({ name: 'moduleSectionId', type: Number })
   @ApiQuery({
     name: 'enrollmentId',
     required: false,
@@ -270,14 +306,15 @@ export class UserClassesController {
   @ApiResponse({ status: 400, description: 'No evidence files to submit' })
   @ApiResponse({ status: 404, description: 'Section progress not found' })
   async submitSection(
-    @Param('userId', ParseUUIDPipe) userId: string,
+    @Param('userId', ParseUuidParamPipe) userId: string,
     @Param('classId', ParseIntPipe) classId: number,
-    @Param('sectionId', ParseIntPipe) sectionId: number,
+    @Param('moduleSectionId', ParseIntPipe) sectionId: number,
     @Query('enrollmentId', new ParseIntPipe({ optional: true }))
     enrollmentId: number | undefined,
     @CurrentUser() currentUser: CurrentUserPayload,
   ) {
     const data = await this.classesService.submitSection(
+      userId,
       currentUser.sub,
       classId,
       sectionId,
@@ -290,11 +327,12 @@ export class UserClassesController {
   // CLASS SECTION FILE EVIDENCE
   // ========================================
 
-  @Post(':classId/sections/:sectionId/files')
+  @Post(':classId/sections/:moduleSectionId/files')
+  @ActingScope('evidence:upload')
   @UseGuards(JwtAuthGuard, PermissionsGuard)
   @RequirePermissions('classes:submit_progress')
-  @AuthorizationResource({ type: 'user', ownerParam: 'userId' })
-  @UseInterceptors(FileInterceptor('file'))
+  @AuthorizationResource({ type: 'active_assignment', ownerParam: 'userId' })
+  @UseInterceptors(FileInterceptor('file', DEFAULT_UPLOAD_OPTIONS))
   @ApiConsumes('multipart/form-data')
   @ApiOperation({
     summary: 'Upload evidence file for a class section',
@@ -303,7 +341,7 @@ export class UserClassesController {
   })
   @ApiParam({ name: 'userId', type: String })
   @ApiParam({ name: 'classId', type: Number })
-  @ApiParam({ name: 'sectionId', type: Number })
+  @ApiParam({ name: 'moduleSectionId', type: Number })
   @ApiQuery({
     name: 'enrollmentId',
     required: false,
@@ -323,9 +361,9 @@ export class UserClassesController {
   @ApiResponse({ status: 400, description: 'Invalid file or missing file' })
   @ApiResponse({ status: 404, description: 'Section or enrollment not found' })
   async uploadSectionFile(
-    @Param('userId', ParseUUIDPipe) userId: string,
+    @Param('userId', ParseUuidParamPipe) userId: string,
     @Param('classId', ParseIntPipe) classId: number,
-    @Param('sectionId', ParseIntPipe) sectionId: number,
+    @Param('moduleSectionId', ParseIntPipe) sectionId: number,
     @UploadedFile(
       new FileValidationPipe({
         allowedMimeTypes: ALLOWED_MIME_TYPES.IMAGES_AND_DOCUMENTS,
@@ -337,6 +375,7 @@ export class UserClassesController {
     @CurrentUser() currentUser: CurrentUserPayload,
   ) {
     const data = await this.classesService.uploadSectionFile(
+      userId,
       currentUser.sub,
       classId,
       sectionId,
@@ -346,17 +385,18 @@ export class UserClassesController {
     return { status: 'success', data };
   }
 
-  @Delete(':classId/sections/:sectionId/files/:fileId')
+  @Delete(':classId/sections/:moduleSectionId/files/:fileId')
+  @ActingScope('evidence:upload')
   @UseGuards(JwtAuthGuard, PermissionsGuard)
   @RequirePermissions('classes:submit_progress')
-  @AuthorizationResource({ type: 'user', ownerParam: 'userId' })
+  @AuthorizationResource({ type: 'active_assignment', ownerParam: 'userId' })
   @ApiOperation({
     summary: 'Delete evidence file for a class section',
     description: 'Soft-deletes an evidence file and removes it from R2 storage',
   })
   @ApiParam({ name: 'userId', type: String })
   @ApiParam({ name: 'classId', type: Number })
-  @ApiParam({ name: 'sectionId', type: Number })
+  @ApiParam({ name: 'moduleSectionId', type: Number })
   @ApiParam({ name: 'fileId', type: Number })
   @ApiQuery({
     name: 'enrollmentId',
@@ -368,15 +408,16 @@ export class UserClassesController {
   @ApiResponse({ status: 200, description: 'File deleted successfully' })
   @ApiResponse({ status: 404, description: 'Evidence file not found' })
   async deleteSectionFile(
-    @Param('userId', ParseUUIDPipe) userId: string,
+    @Param('userId', ParseUuidParamPipe) userId: string,
     @Param('classId', ParseIntPipe) classId: number,
-    @Param('sectionId', ParseIntPipe) sectionId: number,
+    @Param('moduleSectionId', ParseIntPipe) sectionId: number,
     @Param('fileId', ParseIntPipe) fileId: number,
     @Query('enrollmentId', new ParseIntPipe({ optional: true }))
     enrollmentId: number | undefined,
     @CurrentUser() currentUser: CurrentUserPayload,
   ) {
     const data = await this.classesService.deleteSectionFile(
+      userId,
       currentUser.sub,
       classId,
       sectionId,

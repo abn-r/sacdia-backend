@@ -5,11 +5,29 @@ import {
 } from '../common/services/file-storage.service';
 import type { FileStorageService } from '../common/services/file-storage.service';
 import { PrismaService } from '../prisma/prisma.service';
+import { AuthorizationContextService } from '../common/services/authorization-context.service';
+import { CoordinationService } from '../coordination/coordination.service';
 import {
   AppBadRequestException,
+  AppConflictException,
+  AppForbiddenException,
   AppNotFoundException,
 } from '../common/errors/app.exception';
 import { ErrorCode } from '../common/errors/error-codes';
+import {
+  isLocalFieldInActorScope,
+  LOCAL_FIELD_ROLES,
+  memberInLocalFieldWhere,
+  resolveActorTerritoryScope,
+  toTerritoryId,
+  usersWhereForActor,
+} from '../common/authorization/actor-territory-scope';
+import { MemberTerritoryScopeService } from '../common/authorization/member-territory-scope.service';
+import { decodeMultipartFileName } from '../common/utils/multipart-file-name';
+import { GlobalRole } from '../common/authorization/roles';
+import { businessToday } from '../common/clock/business-today';
+import { findSectionReference } from '../common/reference-data/reference-data';
+import { signMemberPhoto } from '../common/services/member-photo';
 
 type InsuranceMutationInput = {
   insurance_type?: string;
@@ -32,6 +50,7 @@ type MemberSnapshot = {
   paternal_last_name?: string | null;
   maternal_last_name?: string | null;
   user_image?: string | null;
+  gender?: string | null;
   enrollments?: EnrollmentSnapshot[];
 };
 
@@ -55,6 +74,15 @@ type InsuranceSnapshot = {
   modified_by_name?: string | null;
 };
 
+/** The insurance shown for a member is the active one modified last. */
+const LATEST_ACTIVE_INSURANCE = {
+  orderBy: [{ modified_at: 'desc' }, { created_at: 'desc' }],
+  include: {
+    created_by: { select: { name: true } },
+    modified_by: { select: { name: true } },
+  },
+};
+
 @Injectable()
 export class InsuranceService {
   private readonly logger = new Logger(InsuranceService.name);
@@ -64,6 +92,9 @@ export class InsuranceService {
     private readonly prisma: PrismaService,
     @Inject(FILE_STORAGE_SERVICE)
     private readonly fileStorage: FileStorageService,
+    private readonly authorizationContext: AuthorizationContextService,
+    private readonly coordinationService: CoordinationService,
+    private readonly memberScope: MemberTerritoryScopeService,
   ) {}
 
   private get db(): any {
@@ -90,9 +121,11 @@ export class InsuranceService {
             paternal_last_name: true,
             maternal_last_name: true,
             user_image: true,
+            gender: true,
             enrollments: {
               where: {
                 active: true,
+                record_kind: 'OPERATIONAL',
               },
               orderBy: {
                 ecclesiastical_year_id: 'desc',
@@ -117,29 +150,27 @@ export class InsuranceService {
 
     const uniqueMembers = this.uniqueMembers(assignments);
 
-    const result = await Promise.all(
-      uniqueMembers.map(async (member) => {
-        const insurance = await this.loadLatestActiveInsurance(member.user_id);
-        return this.mapMemberInsurance(member, insurance);
-      }),
+    const insuranceByUser = await this.loadLatestActiveInsurances(
+      uniqueMembers.map((member) => member.user_id),
     );
 
-    return result;
+    return Promise.all(
+      uniqueMembers.map((member) =>
+        this.mapMemberInsurance(
+          member,
+          insuranceByUser.get(member.user_id) ?? null,
+        ),
+      ),
+    );
   }
 
   private async validateClubSection(
     clubId: number,
     sectionId: number,
   ): Promise<void> {
-    const section = await this.db.club_sections.findFirst({
-      where: {
-        club_section_id: sectionId,
-        main_club_id: clubId,
-      },
-      select: { club_section_id: true },
-    });
+    const section = await findSectionReference(this.prisma, sectionId);
 
-    if (!section) {
+    if (!section || section.main_club_id !== clubId) {
       throw new AppNotFoundException(ErrorCode.CLUB_SECTION_NOT_FOUND);
     }
   }
@@ -151,10 +182,34 @@ export class InsuranceService {
     }
 
     const insurance = await this.loadLatestActiveInsurance(memberId);
-    return this.mapMemberInsuranceDetail(member, insurance, true);
+    const detail = await this.mapMemberInsuranceDetail(member, insurance, true);
+    // Dual-read: si el miembro tiene una assignment ACTIVA del capacity model,
+    // la vigencia proviene de ahí (el bridge member_insurances la refleja).
+    const activeAssignment = await this.db.insurance_assignments.findFirst({
+      where: {
+        user_id: memberId,
+        status: 'ACTIVE',
+        valid_until: { gte: businessToday() },
+      },
+      orderBy: { valid_until: 'desc' },
+      select: {
+        insurance_assignment_id: true,
+        valid_from: true,
+        valid_until: true,
+      },
+    });
+    return {
+      ...detail,
+      coverage_source: activeAssignment ? 'capacity_model' : 'legacy',
+      active_assignment: activeAssignment ?? null,
+    };
   }
 
-  async getExpiringInsurances(daysAhead: number, localFieldId?: number) {
+  async getExpiringInsurances(
+    actorUserId: string,
+    daysAhead: number,
+    localFieldId?: number,
+  ) {
     const now = new Date();
     const cutoff = new Date(now);
     cutoff.setDate(cutoff.getDate() + daysAhead);
@@ -165,13 +220,8 @@ export class InsuranceService {
         gte: now,
         lte: cutoff,
       },
+      ...(await this.buildExpiringScopeWhere(actorUserId, localFieldId)),
     };
-
-    if (localFieldId !== undefined) {
-      whereClause.users = {
-        local_field_id: localFieldId,
-      };
-    }
 
     const insurances = await this.db.member_insurances.findMany({
       where: whereClause,
@@ -202,7 +252,7 @@ export class InsuranceService {
                 club_sections: {
                   select: {
                     club_section_id: true,
-                    name: true,
+                    club_types: { select: { name: true } },
                     clubs: {
                       select: {
                         club_id: true,
@@ -243,7 +293,10 @@ export class InsuranceService {
         local_field_id: user?.local_field_id ?? null,
         club: club ? { club_id: club.club_id, name: club.name } : null,
         club_section: section
-          ? { club_section_id: section.club_section_id, name: section.name }
+          ? {
+              club_section_id: section.club_section_id,
+              name: section.club_types?.name ?? null,
+            }
           : null,
         insurance_type: ins.insurance_type ?? null,
         policy_number: ins.policy_number ?? null,
@@ -257,132 +310,136 @@ export class InsuranceService {
     });
   }
 
-  async createInsurance(
-    memberId: string,
-    dto: InsuranceMutationInput,
-    file?: Express.Multer.File,
-    currentUserId?: string,
-  ) {
-    if (!currentUserId) {
-      throw new AppBadRequestException(
-        ErrorCode.INSURANCE_CURRENT_USER_REQUIRED,
+  private async buildExpiringScopeWhere(
+    actorUserId: string,
+    localFieldId?: number,
+  ): Promise<Record<string, unknown>> {
+    const resolved =
+      await this.authorizationContext.resolveUserAuthorization(actorUserId);
+    const roleNames = new Set(
+      resolved.authorization.grants.global_roles.map((grant) =>
+        grant.role_name.toLowerCase(),
+      ),
+    );
+
+    if (roleNames.has(GlobalRole.SUPER_ADMIN)) {
+      if (localFieldId === undefined) {
+        return {};
+      }
+
+      return {
+        users: memberInLocalFieldWhere(
+          localFieldId,
+          await this.memberScope.effectiveAssignmentForLocalField(localFieldId),
+        ),
+      };
+    }
+
+    if (
+      roleNames.has(GlobalRole.ADMIN) ||
+      roleNames.has(GlobalRole.ASSISTANT_ADMIN)
+    ) {
+      // Territorial like the director of their anchor level; no anchor, no reach.
+      const tier = resolveActorTerritoryScope(resolved);
+      if (tier.level === 'unconfigured' || tier.level === 'open') {
+        throw new AppForbiddenException(ErrorCode.ADMIN_USER_SCOPE_MISSING);
+      }
+      const inTerritory = usersWhereForActor(
+        tier,
+        await this.memberScope.effectiveAssignmentForScope(tier),
       );
+      if (localFieldId === undefined) {
+        return { users: inTerritory };
+      }
+      if (!(await isLocalFieldInActorScope(this.prisma, localFieldId, tier))) {
+        throw new AppForbiddenException(ErrorCode.GUARD_PERMISSION_DENIED);
+      }
+      return {
+        users: {
+          AND: [
+            inTerritory,
+            memberInLocalFieldWhere(
+              localFieldId,
+              await this.memberScope.effectiveAssignmentForLocalField(
+                localFieldId,
+              ),
+            ),
+          ],
+        },
+      };
     }
 
-    const member = await this.loadMemberSnapshot(memberId);
-    if (!member) {
-      throw new AppNotFoundException(ErrorCode.INSURANCE_MEMBER_NOT_FOUND);
+    if ([...LOCAL_FIELD_ROLES].some((role) => roleNames.has(role))) {
+      const actorFieldId = toTerritoryId(
+        resolved.authorization.effective.scope.global.local_field?.id,
+      );
+      if (actorFieldId === undefined) {
+        throw new AppForbiddenException(ErrorCode.ADMIN_USER_SCOPE_MISSING);
+      }
+      if (localFieldId !== undefined && localFieldId !== actorFieldId) {
+        throw new AppForbiddenException(ErrorCode.GUARD_PERMISSION_DENIED);
+      }
+      return {
+        users: memberInLocalFieldWhere(
+          actorFieldId,
+          await this.memberScope.effectiveAssignmentForLocalField(actorFieldId),
+        ),
+      };
     }
 
-    const fileData = await this.uploadEvidenceFile(memberId, file);
-    const insuranceType = this.normalizeInsuranceType(dto.insurance_type);
-    if (!insuranceType) {
-      throw new AppBadRequestException(ErrorCode.INSURANCE_TYPE_REQUIRED);
+    if (
+      roleNames.has(GlobalRole.COORDINATOR) ||
+      roleNames.has(GlobalRole.ZONE_COORDINATOR) ||
+      roleNames.has(GlobalRole.GENERAL_COORDINATOR)
+    ) {
+      const sectionIds =
+        await this.coordinationService.getEffectiveCoordinatorSectionIds(
+          actorUserId,
+        );
+      if (sectionIds.length === 0) {
+        throw new AppForbiddenException(ErrorCode.ADMIN_USER_SCOPE_MISSING);
+      }
+
+      return {
+        users: {
+          club_role_assignments: {
+            some: {
+              club_section_id: { in: sectionIds },
+              active: true,
+            },
+          },
+        },
+      };
     }
 
-    await this.db.member_insurances.create({
-      data: {
-        user_id: memberId,
-        insurance_type: insuranceType,
-        policy_number: this.normalizeNullableString(dto.policy_number),
-        provider: this.normalizeNullableString(dto.provider),
-        start_date: this.parseDateOrThrow(dto.start_date, 'start_date'),
-        end_date: this.parseDateOrThrow(dto.end_date, 'end_date'),
-        coverage_amount: this.parseCoverageAmount(dto.coverage_amount),
-        active: dto.active === undefined ? true : this.parseBoolean(dto.active),
-        created_by_id: currentUserId,
-        ...(fileData
-          ? {
-              evidence_file_url: fileData.url,
-              evidence_file_name: fileData.name,
-            }
-          : {}),
-      },
-    });
+    throw new AppForbiddenException(ErrorCode.GUARD_PERMISSION_DENIED);
+  }
 
-    return this.mapMemberInsuranceDetail(
-      member,
-      await this.loadLatestActiveInsurance(memberId),
+  /**
+   * Retired: insurance is annual and only comes from an approved field payment
+   * order. Manual registration (policy number, provider, free dates) is closed
+   * for everyone.
+   */
+  createInsurance(
+    _memberId: string,
+    _dto: InsuranceMutationInput,
+    _file?: Express.Multer.File,
+    _currentUserId?: string,
+  ): Promise<never> {
+    return Promise.reject(
+      new AppConflictException(ErrorCode.FIELD_PAYMENT_ORDER_LEGACY_DISABLED),
     );
   }
 
-  async updateInsurance(
-    insuranceId: number,
-    dto: InsuranceMutationInput,
-    file?: Express.Multer.File,
-    currentUserId?: string,
-  ) {
-    if (!currentUserId) {
-      throw new AppBadRequestException(
-        ErrorCode.INSURANCE_CURRENT_USER_REQUIRED,
-      );
-    }
-
-    const existing = await this.db.member_insurances.findUnique({
-      where: { insurance_id: insuranceId },
-      select: {
-        insurance_id: true,
-        user_id: true,
-      },
-    });
-
-    if (!existing) {
-      throw new AppNotFoundException(ErrorCode.INSURANCE_NOT_FOUND);
-    }
-
-    const fileData = await this.uploadEvidenceFile(existing.user_id, file);
-    const updateData: Record<string, any> = {
-      modified_by_id: currentUserId,
-    };
-
-    if (dto.insurance_type !== undefined) {
-      updateData.insurance_type = this.normalizeInsuranceType(
-        dto.insurance_type,
-      );
-    }
-    if (dto.policy_number !== undefined) {
-      updateData.policy_number = this.normalizeNullableString(
-        dto.policy_number,
-      );
-    }
-    if (dto.provider !== undefined) {
-      updateData.provider = this.normalizeNullableString(dto.provider);
-    }
-    if (dto.start_date !== undefined) {
-      updateData.start_date = this.parseDateOrThrow(
-        dto.start_date,
-        'start_date',
-      );
-    }
-    if (dto.end_date !== undefined) {
-      updateData.end_date = this.parseDateOrThrow(dto.end_date, 'end_date');
-    }
-    if (dto.coverage_amount !== undefined) {
-      updateData.coverage_amount = this.parseCoverageAmount(
-        dto.coverage_amount,
-      );
-    }
-    if (dto.active !== undefined) {
-      updateData.active = this.parseBoolean(dto.active);
-    }
-    if (fileData) {
-      updateData.evidence_file_url = fileData.url;
-      updateData.evidence_file_name = fileData.name;
-    }
-
-    await this.db.member_insurances.update({
-      where: { insurance_id: insuranceId },
-      data: updateData,
-    });
-
-    const member = await this.loadMemberSnapshot(existing.user_id);
-    if (!member) {
-      throw new AppNotFoundException(ErrorCode.INSURANCE_MEMBER_NOT_FOUND);
-    }
-
-    return this.mapMemberInsuranceDetail(
-      member,
-      await this.loadLatestActiveInsurance(existing.user_id),
+  /** Retired together with {@link createInsurance}. */
+  updateInsurance(
+    _insuranceId: number,
+    _dto: InsuranceMutationInput,
+    _file?: Express.Multer.File,
+    _currentUserId?: string,
+  ): Promise<never> {
+    return Promise.reject(
+      new AppConflictException(ErrorCode.FIELD_PAYMENT_ORDER_LEGACY_DISABLED),
     );
   }
 
@@ -398,6 +455,7 @@ export class InsuranceService {
         enrollments: {
           where: {
             active: true,
+            record_kind: 'OPERATIONAL',
           },
           orderBy: {
             ecclesiastical_year_id: 'desc',
@@ -431,29 +489,24 @@ export class InsuranceService {
         user_id: memberId,
         active: true,
       },
-      orderBy: [
-        {
-          modified_at: 'desc',
-        },
-        {
-          created_at: 'desc',
-        },
-      ],
-      include: {
-        created_by: {
-          select: {
-            name: true,
-          },
-        },
-        modified_by: {
-          select: {
-            name: true,
-          },
-        },
-      },
+      ...LATEST_ACTIVE_INSURANCE,
     });
 
     return (insurance ?? null) as InsuranceSnapshot | null;
+  }
+
+  /** `loadLatestActiveInsurance` of many members in one query, by user id. */
+  private async loadLatestActiveInsurances(
+    memberIds: string[],
+  ): Promise<Map<string, InsuranceSnapshot>> {
+    if (memberIds.length === 0) return new Map();
+    const insurances: InsuranceSnapshot[] =
+      await this.db.member_insurances.findMany({
+        where: { user_id: { in: memberIds }, active: true },
+        distinct: ['user_id'],
+        ...LATEST_ACTIVE_INSURANCE,
+      });
+    return new Map(insurances.map((row) => [row.user_id, row]));
   }
 
   private async mapMemberInsurance(
@@ -461,9 +514,9 @@ export class InsuranceService {
     insurance: InsuranceSnapshot | null,
   ) {
     const currentClass = this.extractCurrentClass(member.enrollments);
-    const userImage = await this.resolvePrivateAssetUrl(
-      StorageBucketAlias.USER_PROFILES,
-      member.user_image ?? null,
+    const userImage = await signMemberPhoto(
+      this.fileStorage,
+      member.user_image,
     );
 
     const response: Record<string, any> = {
@@ -472,7 +525,8 @@ export class InsuranceService {
       paternal_last_name: member.paternal_last_name ?? null,
       maternal_last_name: member.maternal_last_name ?? null,
       user_image: userImage,
-      insurance: insurance ? this.mapInsurance(insurance) : null,
+      gender: member.gender ?? null,
+      insurance: insurance ? await this.mapInsurance(insurance) : null,
     };
 
     if (currentClass) {
@@ -488,9 +542,9 @@ export class InsuranceService {
     includeExpiryInfo = false,
   ) {
     const currentClass = this.extractCurrentClass(member.enrollments);
-    const userImage = await this.resolvePrivateAssetUrl(
-      StorageBucketAlias.USER_PROFILES,
-      member.user_image ?? null,
+    const userImage = await signMemberPhoto(
+      this.fileStorage,
+      member.user_image,
     );
 
     const user = {
@@ -503,7 +557,7 @@ export class InsuranceService {
 
     let mappedInsurance: Record<string, any> | null = null;
     if (insurance) {
-      mappedInsurance = this.mapInsurance(insurance);
+      mappedInsurance = await this.mapInsurance(insurance);
       if (includeExpiryInfo && insurance.end_date) {
         const now = new Date();
         const endDate = new Date(insurance.end_date);
@@ -530,7 +584,7 @@ export class InsuranceService {
     return response;
   }
 
-  private mapInsurance(insurance: InsuranceSnapshot) {
+  private async mapInsurance(insurance: InsuranceSnapshot) {
     return {
       insurance_id: insurance.insurance_id,
       insurance_type: insurance.insurance_type ?? null,
@@ -540,7 +594,9 @@ export class InsuranceService {
       end_date: insurance.end_date ?? null,
       coverage_amount: this.normalizeCoverageAmount(insurance.coverage_amount),
       active: insurance.active ?? null,
-      evidence_file_url: insurance.evidence_file_url ?? null,
+      evidence_file_url: await this.resolveLegacyEvidenceUrl(
+        insurance.evidence_file_url,
+      ),
       evidence_file_name: insurance.evidence_file_name ?? null,
       created_at: insurance.created_at ?? null,
       modified_at: insurance.modified_at ?? null,
@@ -549,6 +605,24 @@ export class InsuranceService {
       modified_by_name:
         insurance.modified_by?.name ?? insurance.modified_by_name ?? null,
     };
+  }
+
+  private async resolveLegacyEvidenceUrl(
+    value: string | null | undefined,
+  ): Promise<string | null> {
+    if (!value?.trim()) return null;
+    const normalized = value.trim();
+    const key = /^https?:\/\//i.test(normalized)
+      ? this.fileStorage.extractKeyFromPublicUrl(
+          StorageBucketAlias.INSURANCE_EVIDENCE,
+          normalized,
+        )
+      : normalized;
+    if (!key) return null;
+    return this.resolvePrivateAssetUrl(
+      StorageBucketAlias.INSURANCE_EVIDENCE,
+      key,
+    );
   }
 
   private extractCurrentClass(enrollments?: EnrollmentSnapshot[] | null) {
@@ -574,6 +648,7 @@ export class InsuranceService {
         paternal_last_name: member?.paternal_last_name ?? null,
         maternal_last_name: member?.maternal_last_name ?? null,
         user_image: member?.user_image ?? null,
+        gender: member?.gender ?? null,
         enrollments: member?.enrollments ?? [],
       });
     }
@@ -600,7 +675,7 @@ export class InsuranceService {
 
     return {
       url: uploaded.url,
-      name: file.originalname || key,
+      name: decodeMultipartFileName(file.originalname) || key,
     };
   }
 
@@ -672,7 +747,7 @@ export class InsuranceService {
 
   private parseDateOrThrow(
     value: string | Date | undefined | null,
-    field: string,
+    _field: string,
   ) {
     if (value === undefined || value === null || value === '') {
       throw new AppBadRequestException(ErrorCode.INSURANCE_DATE_REQUIRED);
@@ -722,10 +797,10 @@ export class InsuranceService {
       });
     } catch (error) {
       this.logger.warn(
-        `Failed to generate signed URL for ${bucketAlias}. Returning original value.`,
+        `Failed to generate signed URL for ${bucketAlias}. Returning null.`,
         error,
       );
-      return value;
+      return null;
     }
   }
 }

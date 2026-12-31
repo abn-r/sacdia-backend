@@ -1,5 +1,6 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { AnnualFoldersService } from '../annual-folders.service';
+import { AuthorizationContextService } from '../../common/services/authorization-context.service';
 import { PrismaService } from '../../prisma/prisma.service';
 import { FILE_STORAGE_SERVICE } from '../../common/services/file-storage.service';
 import { ErrorCode } from '../../common/errors/error-codes';
@@ -42,6 +43,7 @@ describe('AnnualFoldersService — setReviewerNote', () => {
   const mockEvidenceTerritoryShape = {
     annual_folder: {
       club_enrollment: {
+        club_section_id: 163,
         club_section: {
           clubs: {
             club_id: 10,
@@ -77,6 +79,7 @@ describe('AnnualFoldersService — setReviewerNote', () => {
         AnnualFoldersService,
         { provide: PrismaService, useValue: mockPrismaService },
         { provide: FILE_STORAGE_SERVICE, useValue: mockFileStorageService },
+        { provide: AuthorizationContextService, useValue: {} },
       ],
     }).compile();
 

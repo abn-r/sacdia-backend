@@ -35,9 +35,26 @@ import type {
   DataExportStatus,
 } from './dto/data-export-response.dto';
 import { CronRunLogger } from '../common/services/cron-run-logger.service';
+import { CronRunLock } from '../common/services/cron-run-lock.service';
 
 const PRESIGNED_URL_TTL_SECONDS = 15 * 60; // 15 minutes
 const EXPORT_COOLDOWN_HOURS = 24;
+const CLEANUP_BATCH_SIZE = 100;
+
+/**
+ * Run-lock TTL of the daily cleanup (dead-process safety net only; released in
+ * `finally`). It deletes R2 objects in batches of 100, so the worst case is a
+ * backlog of expired exports: 30 minutes is far above that, far below 24 h.
+ */
+const CLEANUP_RUN_LOCK_TTL_MS = 30 * 60 * 1000;
+
+function chunk<T>(items: T[], size: number): T[][] {
+  const chunks: T[][] = [];
+  for (let index = 0; index < items.length; index += size) {
+    chunks.push(items.slice(index, index + size));
+  }
+  return chunks;
+}
 
 @Injectable()
 export class DataExportService {
@@ -52,6 +69,7 @@ export class DataExportService {
     private readonly dataExportsQueue: Queue | undefined,
     private readonly cronLogger: CronRunLogger,
     private readonly emailService: EmailService,
+    private readonly runLock: CronRunLock,
   ) {}
 
   // ---------------------------------------------------------------------------
@@ -357,6 +375,9 @@ export class DataExportService {
         sessions,
         notificationPreferences,
         evidenceFiles,
+        legalAcceptances,
+        guardianships,
+        dependentProfile,
       ] = await Promise.all([
         this.prisma.users.findUnique({
           where: { user_id: userId },
@@ -496,6 +517,55 @@ export class DataExportService {
             user_honor_id: true,
           },
         }),
+
+        this.prisma.legal_acceptances.findMany({
+          where: { user_id: userId },
+          select: {
+            document_type: true,
+            document_version: true,
+            accepted_at: true,
+            method: true,
+            ip_address: true,
+            user_agent: true,
+          },
+          orderBy: { accepted_at: 'desc' },
+        }),
+
+        // Family profiles: guardianships where the user is the minor or the
+        // guardian. Link code hashes, consent evidence file keys and external
+        // contact data are deliberately NOT selected.
+        this.prisma.guardianships.findMany({
+          where: {
+            OR: [{ dependent_user_id: userId }, { guardian_user_id: userId }],
+          },
+          select: {
+            guardianship_id: true,
+            dependent_user_id: true,
+            guardian_user_id: true,
+            is_custodian: true,
+            custodian_club_id: true,
+            is_primary: true,
+            consent_status: true,
+            sworn_declaration_at: true,
+            verification_method: true,
+            verified_at: true,
+            revoked_at: true,
+            revoked_reason: true,
+            created_at: true,
+            relationship_type: { select: { name: true } },
+          },
+          orderBy: { created_at: 'asc' },
+        }),
+
+        this.prisma.dependent_profiles.findUnique({
+          where: { user_id: userId },
+          select: {
+            created_by_user_id: true,
+            created_at: true,
+            frozen_at: true,
+            purge_after: true,
+          },
+        }),
       ]);
 
       // Step 4: Build JSON payload
@@ -504,7 +574,7 @@ export class DataExportService {
           export_id: exportId,
           generated_at: new Date().toISOString(),
           format: 'json',
-          schema_version: '1.0.0',
+          schema_version: '1.2.0',
           app_version: process.env.npm_package_version ?? 'unknown',
           notice:
             'Evidence files (documents, images) are not included in this export. ' +
@@ -528,12 +598,30 @@ export class DataExportService {
           user_agent: s.userAgent,
         })),
         notification_preferences: notificationPreferences,
+        legal_acceptances: legalAcceptances,
+        family: {
+          dependent_profile: dependentProfile,
+          as_dependent: guardianships
+            .filter((row) => row.dependent_user_id === userId)
+            .map(({ relationship_type, ...row }) => ({
+              ...row,
+              relationship_type: relationship_type?.name ?? null,
+            })),
+          as_guardian: guardianships
+            .filter((row) => row.guardian_user_id === userId)
+            .map(({ relationship_type, ...row }) => ({
+              ...row,
+              relationship_type: relationship_type?.name ?? null,
+            })),
+        },
         evidence_files_metadata: evidenceFiles,
       };
 
       // Step 5: Serialize and checksum
-      const jsonString = JSON.stringify(exportPayload, null, 2);
-      const buffer = Buffer.from(jsonString, 'utf-8');
+      const buffer = Buffer.from(
+        JSON.stringify(exportPayload, null, 2),
+        'utf-8',
+      );
       const sha256 = crypto.createHash('sha256').update(buffer).digest('hex');
 
       // Step 6: Upload to R2
@@ -568,7 +656,6 @@ export class DataExportService {
             userId,
             email: user.email,
             exportId,
-            deepLink: `sacdia://data-export/${exportId}`,
             expiresAt,
           })
           .catch((err: Error) => {
@@ -619,6 +706,14 @@ export class DataExportService {
 
   @Cron('0 4 * * *', { timeZone: 'UTC' })
   async cleanupExpiredExports(): Promise<void> {
+    await this.runLock.runExclusive(
+      'data-export-cleanup',
+      CLEANUP_RUN_LOCK_TTL_MS,
+      () => this.runExportsCleanup(),
+    );
+  }
+
+  private async runExportsCleanup(): Promise<void> {
     this.logger.log('DataExport cleanup cron started');
 
     await this.cronLogger.track('data-export-cleanup', async () => {
@@ -636,29 +731,33 @@ export class DataExportService {
       let markedExpiredCount = 0;
       let r2DeletedCount = 0;
 
-      for (const row of expiredReady) {
-        // Delete R2 object first (best effort)
-        if (row.r2_key) {
-          await this.fileStorage
-            .deleteMany(StorageBucketAlias.DATA_EXPORTS, [row.r2_key])
-            .then(() => r2DeletedCount++)
-            .catch((err: Error) => {
-              this.logger.warn(
-                `Failed to delete R2 object for exportId=${row.export_id}: ${err.message}`,
-              );
-            });
-        }
-
-        // Mark as expired
-        await this.prisma.data_export_requests
-          .update({
-            where: { export_id: row.export_id },
-            data: { status: 'expired' },
-          })
-          .then(() => markedExpiredCount++)
+      const r2Keys = expiredReady.flatMap((row) =>
+        row.r2_key ? [row.r2_key] : [],
+      );
+      for (const keys of chunk(r2Keys, CLEANUP_BATCH_SIZE)) {
+        await this.fileStorage
+          .deleteMany(StorageBucketAlias.DATA_EXPORTS, keys)
+          .then(() => (r2DeletedCount += keys.length))
           .catch((err: Error) => {
             this.logger.warn(
-              `Failed to mark exportId=${row.export_id} as expired: ${err.message}`,
+              `Failed to delete ${keys.length} R2 data export objects: ${err.message}`,
+            );
+          });
+      }
+
+      for (const exportIds of chunk(
+        expiredReady.map((row) => row.export_id),
+        CLEANUP_BATCH_SIZE,
+      )) {
+        await this.prisma.data_export_requests
+          .updateMany({
+            where: { export_id: { in: exportIds }, status: 'ready' },
+            data: { status: 'expired' },
+          })
+          .then(({ count }) => (markedExpiredCount += count))
+          .catch((err: Error) => {
+            this.logger.warn(
+              `Failed to mark ${exportIds.length} data exports as expired: ${err.message}`,
             );
           });
       }

@@ -1,18 +1,12 @@
-import {
-  IsString,
-  MaxLength,
-  IsOptional,
-  IsIn,
-  IsInt,
-  IsUrl,
-} from 'class-validator';
+import { IsString, IsOptional, IsIn, IsInt, IsUrl } from 'class-validator';
+import { MaxLengthIfString } from '../../common/validation/max-length-if-string.decorator';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
 
 export class CreateResourceDto {
   @ApiProperty({ description: 'Título del recurso', maxLength: 255 })
   @IsString()
-  @MaxLength(255)
+  @MaxLengthIfString(255)
   declare title: string;
 
   @ApiPropertyOptional({ description: 'Descripción del recurso' })
@@ -44,15 +38,15 @@ export class CreateResourceDto {
 
   @ApiProperty({
     description: 'Nivel de alcance del recurso',
-    enum: ['system', 'union', 'local_field'],
+    enum: ['system', 'division', 'union', 'local_field'],
   })
   @IsString()
-  @IsIn(['system', 'union', 'local_field'])
+  @IsIn(['system', 'division', 'union', 'local_field'])
   declare scope_level: string;
 
   @ApiPropertyOptional({
     description:
-      'ID del ámbito (union_id o local_field_id). NULL para scope system.',
+      'ID del ámbito (division_id, union_id o local_field_id). NULL para scope system.',
   })
   @IsOptional()
   @Type(() => Number)
@@ -65,7 +59,7 @@ export class CreateResourceDto {
   })
   @IsOptional()
   @IsUrl({ protocols: ['http', 'https'], require_protocol: true })
-  @MaxLength(1000)
+  @MaxLengthIfString(1000)
   external_url?: string;
 
   @ApiPropertyOptional({

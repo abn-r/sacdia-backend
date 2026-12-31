@@ -4,18 +4,20 @@ import {
   IsOptional,
   IsBoolean,
   IsNumber,
-  MaxLength,
+  IsDateString,
+  Min,
 } from 'class-validator';
+import { MaxLengthIfString } from '../../common/validation/max-length-if-string.decorator';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 
 export class CreateTemplateDto {
   @ApiProperty({
-    description: 'Nombre del template de carpeta anual',
+    description: 'Nombre del template de carpeta anual de evidencias',
     example: 'Carpeta Conquistadores 2026',
     maxLength: 200,
   })
   @IsString()
-  @MaxLength(200)
+  @MaxLengthIfString(200)
   declare name: string;
 
   @ApiProperty({
@@ -34,12 +36,34 @@ export class CreateTemplateDto {
   declare ecclesiastical_year_id: number;
 
   @ApiPropertyOptional({
-    description: 'Si el template está activo',
-    default: true,
+    description:
+      'Legacy flag. New templates are always created as drafts. In PATCH, true publishes a valid draft and false archives a published template.',
+    default: false,
   })
   @IsOptional()
   @IsBoolean()
   active?: boolean;
+
+  @ApiPropertyOptional({
+    description:
+      'Puntaje mínimo sugerido para aprobar la carpeta completa. El puntaje efectivo se calcula por secciones.',
+    default: 0,
+    minimum: 0,
+  })
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  minimum_points?: number;
+
+  @ApiPropertyOptional({
+    description:
+      'Fecha límite para envíos de secciones/carpeta. La evaluación sigue permitida después del cierre.',
+    example: '2026-09-30T23:59:59.000Z',
+    nullable: true,
+  })
+  @IsOptional()
+  @IsDateString()
+  closing_date?: string | null;
 
   @ApiPropertyOptional({
     required: false,

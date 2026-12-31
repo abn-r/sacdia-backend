@@ -1,9 +1,10 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Inject, Injectable, Logger } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import {
   CreateUnitDto,
   UpdateUnitDto,
   AddUnitMemberDto,
+  BulkUpsertWeeklyRecordsDto,
   CreateWeeklyRecordDto,
   UpdateWeeklyRecordDto,
 } from './dto';
@@ -17,6 +18,92 @@ import {
   AppNotFoundException,
 } from '../common/errors/app.exception';
 import { ErrorCode } from '../common/errors/error-codes';
+import { getScoringWeekPeriod } from '../common/clock/scoring-week';
+import { withSignedPhoto } from '../common/services/member-photo';
+import { signingOncePerPhoto } from '../common/services/member-photo-signer';
+import {
+  FILE_STORAGE_SERVICE,
+  type FileStorageService,
+} from '../common/services/file-storage.service';
+
+interface WeeklyRecordUserResponse {
+  user_id: string;
+  name: string | null;
+  paternal_last_name: string | null;
+  user_image: string | null;
+}
+
+interface WeeklyRecordScoreResponse {
+  category_id: number;
+  category_name: string;
+  scoring_mode: 'numeric' | 'boolean_full';
+  points: number;
+  max_points: number;
+}
+
+export interface WeeklyRecordResponse {
+  record_id: number;
+  unit_id: number | null;
+  user_id: string;
+  week: number;
+  year: number;
+  attendance: number;
+  punctuality: number;
+  points: number;
+  active: boolean;
+  created_at: Date;
+  modified_at: Date;
+  users?: WeeklyRecordUserResponse;
+  scores: WeeklyRecordScoreResponse[];
+}
+
+interface WeeklyRecordRaw extends Omit<WeeklyRecordResponse, 'scores'> {
+  weekly_record_scores?: Array<{
+    category_id: number;
+    points: number;
+    scoring_category: {
+      scoring_category_id: number;
+      name: string;
+      max_points: number;
+      scoring_mode: 'numeric' | 'boolean_full';
+    } | null;
+  }>;
+}
+
+export interface ScoringMemberResponse {
+  user_id: string;
+  name: string | null;
+  paternal_last_name: string | null;
+  maternal_last_name: string | null;
+  user_image: string | null;
+  unit_role: 'captain' | 'secretary' | 'member';
+}
+
+type ScoringUserShape = {
+  user_id: string;
+  name: string | null;
+  paternal_last_name: string | null;
+  maternal_last_name?: string | null;
+  user_image: string | null;
+};
+
+interface ScoringUnitShape {
+  captain_id: string | null;
+  secretary_id: string | null;
+  advisor_id: string | null;
+  substitute_advisor_id: string | null;
+  users_units_captain_idTousers?: ScoringUserShape | null;
+  users_units_secretary_idTousers?: ScoringUserShape | null;
+  users_units_advisor_idTousers?: AdvisorShape | null;
+  users_units_as_substitute_advisor?: AdvisorShape | null;
+  unit_members: Array<{
+    user_id: string;
+    active: boolean;
+    users: ScoringUserShape;
+  }>;
+}
+
+type AdvisorShape = { user_image: string | null };
 
 @Injectable()
 export class UnitsService {
@@ -26,6 +113,8 @@ export class UnitsService {
     private readonly prisma: PrismaService,
     private readonly scoringCategoriesService: ScoringCategoriesService,
     private readonly notificationsService: NotificationsService,
+    @Inject(FILE_STORAGE_SERVICE)
+    private readonly fileStorage: FileStorageService,
   ) {}
 
   private readonly unitInclude = {
@@ -46,6 +135,7 @@ export class UnitsService {
         user_id: true,
         name: true,
         paternal_last_name: true,
+        maternal_last_name: true,
         user_image: true,
       },
     },
@@ -54,6 +144,7 @@ export class UnitsService {
         user_id: true,
         name: true,
         paternal_last_name: true,
+        maternal_last_name: true,
         user_image: true,
       },
     },
@@ -102,7 +193,10 @@ export class UnitsService {
       where: { club_id: clubId },
       select: {
         club_id: true,
-        club_sections: { select: { club_section_id: true } },
+        club_sections: {
+          where: { active: true },
+          select: { club_section_id: true },
+        },
       },
     });
 
@@ -112,21 +206,39 @@ export class UnitsService {
 
     const sectionIds = club.club_sections.map((s) => s.club_section_id);
 
-    return this.prisma.units.findMany({
+    if (sectionIds.length === 0) {
+      return [];
+    }
+
+    const units = await this.prisma.units.findMany({
       where: {
         active: true,
-        ...(sectionIds.length > 0
-          ? { club_section_id: { in: sectionIds } }
-          : {}),
+        club_section_id: { in: sectionIds },
       },
       include: this.unitInclude,
       orderBy: { name: 'asc' },
     });
+
+    const signer = signingOncePerPhoto(this.fileStorage);
+    return Promise.all(units.map((unit) => this.signUnit(unit, signer)));
   }
 
-  async findOne(unitId: number) {
+  async findOne(unitId: number, clubId?: number) {
+    const unit = await this.signUnit(await this.loadUnit(unitId, clubId));
+
+    return { ...unit, scoring_members: this.buildScoringMembers(unit) };
+  }
+
+  /** The unit with its stored photo values: not for responses. */
+  private async loadUnit(unitId: number, clubId?: number) {
     const unit = await this.prisma.units.findFirst({
-      where: { unit_id: unitId, active: true },
+      where: {
+        unit_id: unitId,
+        active: true,
+        ...(clubId !== undefined
+          ? { club_sections: { main_club_id: clubId } }
+          : {}),
+      },
       include: this.unitInclude,
     });
 
@@ -147,22 +259,17 @@ export class UnitsService {
       throw new AppNotFoundException(ErrorCode.UNIT_CLUB_NOT_FOUND);
     }
 
-    if (dto.club_section_id) {
-      const section = await this.prisma.club_sections.findUnique({
-        where: { club_section_id: dto.club_section_id },
-        select: { main_club_id: true },
-      });
-
-      if (!section) {
-        throw new AppBadRequestException(ErrorCode.UNIT_SECTION_NOT_FOUND);
-      }
-
-      if (section.main_club_id !== clubId) {
-        throw new AppBadRequestException(ErrorCode.UNIT_SECTION_WRONG_CLUB);
-      }
+    if (!dto.club_section_id) {
+      throw new AppBadRequestException(ErrorCode.UNIT_SECTION_NOT_FOUND);
     }
 
-    return this.prisma.units.create({
+    await this.validateSectionBelongsToClub(
+      dto.club_section_id,
+      clubId,
+      dto.club_type_id,
+    );
+
+    const created = await this.prisma.units.create({
       data: {
         name: dto.name,
         captain_id: dto.captain_id,
@@ -177,10 +284,28 @@ export class UnitsService {
       },
       include: this.unitInclude,
     });
+
+    return this.signUnit(created);
   }
 
-  async update(unitId: number, dto: UpdateUnitDto) {
-    await this.findOne(unitId);
+  async update(unitId: number, dto: UpdateUnitDto, clubId?: number) {
+    const existing = await this.loadUnit(unitId, clubId);
+
+    if (dto.club_section_id !== undefined || dto.club_type_id !== undefined) {
+      const targetClubId = clubId ?? existing.club_sections?.main_club_id;
+      const targetSectionId = dto.club_section_id ?? existing.club_section_id;
+      if (targetClubId == null) {
+        throw new AppBadRequestException(ErrorCode.UNIT_SECTION_WRONG_CLUB);
+      }
+      if (targetSectionId === undefined || targetSectionId === null) {
+        throw new AppBadRequestException(ErrorCode.UNIT_SECTION_NOT_FOUND);
+      }
+      await this.validateSectionBelongsToClub(
+        targetSectionId,
+        targetClubId,
+        dto.club_type_id ?? existing.club_type_id,
+      );
+    }
 
     const updateData: any = { modified_at: new Date() };
 
@@ -197,15 +322,17 @@ export class UnitsService {
       updateData.club_section_id = dto.club_section_id;
     if (dto.active !== undefined) updateData.active = dto.active;
 
-    return this.prisma.units.update({
+    const updated = await this.prisma.units.update({
       where: { unit_id: unitId },
       data: updateData,
       include: this.unitInclude,
     });
+
+    return this.signUnit(updated);
   }
 
-  async remove(unitId: number) {
-    await this.findOne(unitId);
+  async remove(unitId: number, clubId?: number) {
+    await this.loadUnit(unitId, clubId);
 
     return this.prisma.units.update({
       where: { unit_id: unitId },
@@ -217,8 +344,8 @@ export class UnitsService {
   // MIEMBROS
   // ========================================
 
-  async addMember(unitId: number, dto: AddUnitMemberDto) {
-    const unit = await this.findOne(unitId);
+  async addMember(unitId: number, dto: AddUnitMemberDto, clubId?: number) {
+    const unit = await this.loadUnit(unitId, clubId);
 
     const userExists = await this.prisma.users.findUnique({
       where: { user_id: dto.user_id },
@@ -231,6 +358,19 @@ export class UnitsService {
 
     // Service-layer validation: user can only be in ONE active unit per club_section
     if (unit.club_section_id) {
+      const sectionAssignment =
+        await this.prisma.club_role_assignments.findFirst({
+          where: {
+            user_id: dto.user_id,
+            club_section_id: unit.club_section_id,
+            active: true,
+          },
+        });
+
+      if (!sectionAssignment) {
+        throw new AppBadRequestException(ErrorCode.UNIT_USER_NOT_IN_SECTION);
+      }
+
       const conflictingMembership = await this.prisma.unit_members.findFirst({
         where: {
           user_id: dto.user_id,
@@ -290,8 +430,8 @@ export class UnitsService {
     return result;
   }
 
-  async removeMember(unitId: number, memberId: number) {
-    const unit = await this.findOne(unitId);
+  async removeMember(unitId: number, memberId: number, clubId?: number) {
+    const unit = await this.loadUnit(unitId, clubId);
 
     const member = await this.prisma.unit_members.findFirst({
       where: { unit_member_id: memberId, unit_id: unitId },
@@ -319,39 +459,14 @@ export class UnitsService {
    * Transforms a raw Prisma weekly_records row (with weekly_record_scores included)
    * into the flat response shape expected by the frontend and Flutter clients.
    */
-  private transformWeeklyRecord(record: {
-    record_id: number;
-    user_id: string;
-    week: number;
-    year: number;
-    attendance: number;
-    punctuality: number;
-    points: number;
-    active: boolean;
-    created_at: Date;
-    modified_at: Date;
-    users?: {
-      user_id: string;
-      name: string | null;
-      paternal_last_name: string | null;
-      user_image: string | null;
-    };
-    weekly_record_scores?: Array<{
-      category_id: number;
-      points: number;
-      scoring_category: {
-        scoring_category_id: number;
-        name: string;
-        max_points: number;
-      } | null;
-    }>;
-  }) {
+  private transformWeeklyRecord(record: WeeklyRecordRaw): WeeklyRecordResponse {
     const { weekly_record_scores, ...rest } = record;
     return {
       ...rest,
       scores: (weekly_record_scores ?? []).map((wrs) => ({
         category_id: wrs.category_id,
         category_name: wrs.scoring_category?.name ?? '',
+        scoring_mode: wrs.scoring_category?.scoring_mode ?? 'numeric',
         points: wrs.points,
         max_points: wrs.scoring_category?.max_points ?? 0,
       })),
@@ -374,18 +489,128 @@ export class UnitsService {
             scoring_category_id: true,
             name: true,
             max_points: true,
+            scoring_mode: true,
           },
         },
       },
     },
   } as const;
 
-  async findWeeklyRecords(unitId: number) {
-    const unit = await this.findOne(unitId);
+  private preferUnitSpecificRecords<T extends WeeklyRecordRaw>(
+    records: T[],
+    unitId: number,
+  ): T[] {
+    const byUserWeekYear = new Map<string, T>();
 
-    const memberUserIds = unit.unit_members
-      .filter((m) => m.active)
-      .map((m) => m.user_id);
+    for (const record of records) {
+      const key = `${record.user_id}:${record.year}:${record.week}`;
+      const existing = byUserWeekYear.get(key);
+      const isUnitSpecific = record.unit_id === unitId;
+
+      if (!existing) {
+        byUserWeekYear.set(key, record);
+        continue;
+      }
+
+      if (existing.unit_id == null && isUnitSpecific) {
+        byUserWeekYear.set(key, record);
+      }
+    }
+
+    return Array.from(byUserWeekYear.values()).sort((a, b) => {
+      if (a.year !== b.year) return b.year - a.year;
+      if (a.week !== b.week) return a.week - b.week;
+      return a.user_id.localeCompare(b.user_id);
+    });
+  }
+
+  private getCurrentScoringPeriod(date = new Date()): {
+    week: number;
+    year: number;
+  } {
+    const period = getScoringWeekPeriod(date);
+    return { week: period.week, year: period.year };
+  }
+
+  private assertWeeklyRecordPeriodIsOpen(week: number, year: number): void {
+    const current = this.getCurrentScoringPeriod();
+
+    if (year !== current.year || week !== current.week) {
+      throw new AppBadRequestException(
+        ErrorCode.UNIT_WEEKLY_RECORD_PERIOD_CLOSED,
+      );
+    }
+  }
+
+  private async validateScoreEntries(
+    unit: Awaited<ReturnType<typeof this.loadUnit>>,
+    scores?: { category_id: number; points: number }[],
+  ): Promise<{
+    calculatedPoints: number;
+    validatedScores: { category_id: number; points: number }[];
+  }> {
+    let calculatedPoints = 0;
+    const validatedScores: { category_id: number; points: number }[] = [];
+
+    if (!scores || scores.length === 0) {
+      return { calculatedPoints, validatedScores };
+    }
+
+    const localFieldId = this.resolveLocalFieldForUnit(unit);
+    const availableCategories =
+      localFieldId !== null
+        ? await this.scoringCategoriesService.getActiveCategoriesForLocalField(
+            localFieldId,
+          )
+        : [];
+
+    const categoryMap = new Map(
+      availableCategories.map((c) => [c.scoring_category_id, c]),
+    );
+    const seenCategoryIds = new Set<number>();
+
+    for (const scoreEntry of scores) {
+      if (seenCategoryIds.has(scoreEntry.category_id)) {
+        throw new AppBadRequestException(
+          ErrorCode.UNIT_SCORING_CATEGORY_INVALID,
+        );
+      }
+      seenCategoryIds.add(scoreEntry.category_id);
+
+      const category = categoryMap.get(scoreEntry.category_id);
+      if (!category) {
+        throw new AppBadRequestException(
+          ErrorCode.UNIT_SCORING_CATEGORY_INVALID,
+        );
+      }
+      if (scoreEntry.points < 0 || scoreEntry.points > category.max_points) {
+        throw new AppBadRequestException(
+          ErrorCode.UNIT_SCORING_POINTS_EXCEED_MAX,
+        );
+      }
+      if (
+        category.scoring_mode === 'boolean_full' &&
+        scoreEntry.points !== 0 &&
+        scoreEntry.points !== category.max_points
+      ) {
+        throw new AppBadRequestException(
+          ErrorCode.UNIT_SCORING_BOOLEAN_POINTS_INVALID,
+        );
+      }
+      calculatedPoints += scoreEntry.points;
+      validatedScores.push({
+        category_id: scoreEntry.category_id,
+        points: scoreEntry.points,
+      });
+    }
+
+    return { calculatedPoints, validatedScores };
+  }
+
+  async findWeeklyRecords(unitId: number, clubId?: number) {
+    const unit = await this.loadUnit(unitId, clubId);
+
+    const memberUserIds = Array.from(this.scoringParticipantIds(unit));
 
     if (memberUserIds.length === 0) {
       return [];
@@ -395,36 +620,41 @@ export class UnitsService {
       where: {
         user_id: { in: memberUserIds },
         active: true,
+        OR: [{ unit_id: unitId }, { unit_id: null }],
       },
       include: this.weeklyRecordInclude,
       orderBy: [{ year: 'desc' }, { week: 'asc' }, { user_id: 'asc' }],
     });
 
-    return records.map((r) => this.transformWeeklyRecord(r));
+    return this.signRecordUsers(
+      this.preferUnitSpecificRecords(records, unitId).map((r) =>
+        this.transformWeeklyRecord(r),
+      ),
+    );
   }
 
   async createWeeklyRecord(
     unitId: number,
     dto: CreateWeeklyRecordDto,
     userId: string,
+    clubId?: number,
   ) {
-    const unit = await this.findOne(unitId);
+    this.assertWeeklyRecordPeriodIsOpen(dto.week, dto.year);
 
-    const isMember = unit.unit_members.some(
-      (m) => m.user_id === dto.user_id && m.active,
-    );
+    const unit = await this.loadUnit(unitId, clubId);
+
+    const isMember = this.scoringParticipantIds(unit).has(dto.user_id);
 
     if (!isMember) {
       throw new AppBadRequestException(ErrorCode.UNIT_MEMBER_NOT_ACTIVE);
     }
 
-    const existing = await this.prisma.weekly_records.findUnique({
+    const existing = await this.prisma.weekly_records.findFirst({
       where: {
-        user_id_week_year: {
-          user_id: dto.user_id,
-          week: dto.week,
-          year: dto.year,
-        },
+        unit_id: unitId,
+        user_id: dto.user_id,
+        week: dto.week,
+        year: dto.year,
       },
     });
 
@@ -432,47 +662,14 @@ export class UnitsService {
       throw new AppConflictException(ErrorCode.UNIT_WEEKLY_RECORD_DUPLICATE);
     }
 
-    // Validate and resolve scores if provided
-    let calculatedPoints = 0;
-    const validatedScores: { category_id: number; points: number }[] = [];
-
-    if (dto.scores && dto.scores.length > 0) {
-      const localFieldId = this.resolveLocalFieldForUnit(unit);
-      const availableCategories =
-        localFieldId !== null
-          ? await this.scoringCategoriesService.getActiveCategoriesForLocalField(
-              localFieldId,
-            )
-          : [];
-
-      const categoryMap = new Map(
-        availableCategories.map((c) => [c.scoring_category_id, c]),
-      );
-
-      for (const scoreEntry of dto.scores) {
-        const category = categoryMap.get(scoreEntry.category_id);
-        if (!category) {
-          throw new AppBadRequestException(
-            ErrorCode.UNIT_SCORING_CATEGORY_INVALID,
-          );
-        }
-        if (scoreEntry.points > category.max_points) {
-          throw new AppBadRequestException(
-            ErrorCode.UNIT_SCORING_POINTS_EXCEED_MAX,
-          );
-        }
-        calculatedPoints += scoreEntry.points;
-        validatedScores.push({
-          category_id: scoreEntry.category_id,
-          points: scoreEntry.points,
-        });
-      }
-    }
+    const { calculatedPoints, validatedScores } =
+      await this.validateScoreEntries(unit, dto.scores);
 
     // Use transaction for atomic create
-    return this.prisma.$transaction(async (tx) => {
+    const response = await this.prisma.$transaction(async (tx) => {
       const record = await tx.weekly_records.create({
         data: {
+          unit_id: unitId,
           user_id: dto.user_id,
           week: dto.week,
           year: dto.year,
@@ -508,14 +705,182 @@ export class UnitsService {
       }
       return this.transformWeeklyRecord(created);
     });
+
+    const [signed] = await this.signRecordUsers([response]);
+    return signed;
+  }
+
+  async bulkUpsertWeeklyRecords(
+    unitId: number,
+    dto: BulkUpsertWeeklyRecordsDto,
+    userId: string,
+    clubId?: number,
+  ) {
+    this.assertWeeklyRecordPeriodIsOpen(dto.week, dto.year);
+
+    const unit = await this.loadUnit(unitId, clubId);
+    const activeMemberUserIds = this.scoringParticipantIds(unit);
+    const seenUserIds = new Set<string>();
+
+    const preparedRecords: Array<{
+      user_id: string;
+      attendance: number;
+      punctuality: number;
+      calculatedPoints: number;
+      validatedScores: { category_id: number; points: number }[];
+    }> = [];
+
+    for (const entry of dto.records) {
+      if (seenUserIds.has(entry.user_id)) {
+        throw new AppBadRequestException(
+          ErrorCode.UNIT_WEEKLY_RECORD_DUPLICATE_USER,
+        );
+      }
+      seenUserIds.add(entry.user_id);
+
+      if (!activeMemberUserIds.has(entry.user_id)) {
+        throw new AppBadRequestException(ErrorCode.UNIT_MEMBER_NOT_ACTIVE);
+      }
+
+      const { calculatedPoints, validatedScores } =
+        await this.validateScoreEntries(unit, entry.scores);
+
+      preparedRecords.push({
+        user_id: entry.user_id,
+        attendance: entry.attendance ?? 0,
+        punctuality: entry.punctuality ?? 0,
+        calculatedPoints,
+        validatedScores,
+      });
+    }
+
+    const responses = await this.prisma.$transaction(
+      async (tx) => {
+        const recordByUserId = new Map<string, { record_id: number }>();
+
+        for (const entry of preparedRecords) {
+          const record = await tx.weekly_records.upsert({
+            where: {
+              unit_id_user_id_week_year: {
+                unit_id: unitId,
+                user_id: entry.user_id,
+                week: dto.week,
+                year: dto.year,
+              },
+            },
+            create: {
+              unit_id: unitId,
+              user_id: entry.user_id,
+              week: dto.week,
+              year: dto.year,
+              attendance: entry.attendance,
+              punctuality: entry.punctuality,
+              points: entry.calculatedPoints,
+              active: true,
+              created_by: userId,
+              created_at: new Date(),
+              modified_at: new Date(),
+            },
+            update: {
+              attendance: entry.attendance,
+              punctuality: entry.punctuality,
+              active: true,
+              modified_at: new Date(),
+            },
+          });
+          recordByUserId.set(entry.user_id, record);
+        }
+
+        const scoreWrites = preparedRecords.flatMap((entry) => {
+          const record = recordByUserId.get(entry.user_id)!;
+          return entry.validatedScores.map((score) => ({
+            record_id: record.record_id,
+            category_id: score.category_id,
+            points: score.points,
+          }));
+        });
+
+        if (scoreWrites.length > 0) {
+          await tx.weekly_record_scores.deleteMany({
+            where: {
+              OR: preparedRecords
+                .filter((entry) => entry.validatedScores.length > 0)
+                .map((entry) => ({
+                  record_id: recordByUserId.get(entry.user_id)!.record_id,
+                  category_id: {
+                    in: entry.validatedScores.map((score) => score.category_id),
+                  },
+                })),
+            },
+          });
+          await tx.weekly_record_scores.createMany({ data: scoreWrites });
+
+          const allScores = await tx.weekly_record_scores.findMany({
+            where: {
+              record_id: {
+                in: Array.from(recordByUserId.values()).map(
+                  (record) => record.record_id,
+                ),
+              },
+            },
+            select: { record_id: true, points: true },
+          });
+          const pointsByRecordId = new Map<number, number>();
+          for (const score of allScores) {
+            pointsByRecordId.set(
+              score.record_id,
+              (pointsByRecordId.get(score.record_id) ?? 0) + score.points,
+            );
+          }
+
+          for (const record of recordByUserId.values()) {
+            await tx.weekly_records.update({
+              where: { record_id: record.record_id },
+              data: {
+                points: pointsByRecordId.get(record.record_id) ?? 0,
+                modified_at: new Date(),
+              },
+            });
+          }
+        }
+
+        const hydratedRecords = await tx.weekly_records.findMany({
+          where: {
+            record_id: {
+              in: Array.from(recordByUserId.values()).map(
+                (record) => record.record_id,
+              ),
+            },
+          },
+          include: this.weeklyRecordInclude,
+        });
+        const hydratedByUserId = new Map(
+          hydratedRecords.map((record) => [record.user_id, record]),
+        );
+
+        return preparedRecords.map((entry) => {
+          const hydrated = hydratedByUserId.get(entry.user_id);
+          if (!hydrated) {
+            throw new AppInternalServerErrorException(
+              ErrorCode.INTERNAL_SERVER_ERROR,
+            );
+          }
+          return this.transformWeeklyRecord(hydrated);
+        });
+      },
+      { timeout: 15_000 },
+    );
+
+    return this.signRecordUsers(responses);
   }
 
   async updateWeeklyRecord(
     unitId: number,
     recordId: number,
     dto: UpdateWeeklyRecordDto,
+    clubId?: number,
   ) {
-    const unit = await this.findOne(unitId);
+    const unit = await this.loadUnit(unitId, clubId);
 
     const record = await this.prisma.weekly_records.findFirst({
       where: { record_id: recordId },
@@ -525,11 +890,18 @@ export class UnitsService {
       throw new AppNotFoundException(ErrorCode.UNIT_WEEKLY_RECORD_NOT_FOUND);
     }
 
-    // C3: Verify the record belongs to an active member of this unit
-    const isMemberOfUnit = await this.prisma.unit_members.findFirst({
-      where: { unit_id: unitId, user_id: record.user_id, active: true },
-    });
-    if (!isMemberOfUnit) {
+    this.assertWeeklyRecordPeriodIsOpen(record.week, record.year);
+
+    const recordUnitId =
+      (record as { unit_id?: number | null }).unit_id ?? null;
+    if (recordUnitId !== null && recordUnitId !== unitId) {
+      throw new AppForbiddenException(ErrorCode.UNIT_WEEKLY_RECORD_WRONG_UNIT);
+    }
+
+    // C3: Verify the record belongs to a scoring participant of this unit
+    // (active member, captain or secretary; never a counselor).
+    // Legacy records may have unit_id = null, so participation remains the fallback.
+    if (!this.scoringParticipantIds(unit).has(record.user_id)) {
       throw new AppForbiddenException(ErrorCode.UNIT_WEEKLY_RECORD_WRONG_UNIT);
     }
 
@@ -538,38 +910,11 @@ export class UnitsService {
     const validatedScores: { category_id: number; points: number }[] = [];
 
     if (dto.scores && dto.scores.length > 0) {
-      const localFieldId = this.resolveLocalFieldForUnit(unit);
-      const availableCategories =
-        localFieldId !== null
-          ? await this.scoringCategoriesService.getActiveCategoriesForLocalField(
-              localFieldId,
-            )
-          : [];
-
-      const categoryMap = new Map(
-        availableCategories.map((c) => [c.scoring_category_id, c]),
-      );
-
-      for (const scoreEntry of dto.scores) {
-        const category = categoryMap.get(scoreEntry.category_id);
-        if (!category) {
-          throw new AppBadRequestException(
-            ErrorCode.UNIT_SCORING_CATEGORY_INVALID,
-          );
-        }
-        if (scoreEntry.points > category.max_points) {
-          throw new AppBadRequestException(
-            ErrorCode.UNIT_SCORING_POINTS_EXCEED_MAX,
-          );
-        }
-        validatedScores.push({
-          category_id: scoreEntry.category_id,
-          points: scoreEntry.points,
-        });
-      }
+      const validated = await this.validateScoreEntries(unit, dto.scores);
+      validatedScores.push(...validated.validatedScores);
     }
 
-    return this.prisma.$transaction(async (tx) => {
+    const response = await this.prisma.$transaction(async (tx) => {
       // Upsert each score entry
       for (const scoreEntry of validatedScores) {
         await tx.weekly_record_scores.upsert({
@@ -613,18 +958,153 @@ export class UnitsService {
 
       return this.transformWeeklyRecord(updated);
     });
+
+    const [signed] = await this.signRecordUsers([response]);
+    return signed;
   }
 
   // ========================================
   // Helpers
   // ========================================
 
+  private async signUnit<T extends ScoringUnitShape>(
+    unit: T,
+    signer = signingOncePerPhoto(this.fileStorage),
+  ): Promise<T> {
+    const [captain, secretary, advisor, substitute, members] =
+      await Promise.all([
+        withSignedPhoto(signer, unit.users_units_captain_idTousers),
+        withSignedPhoto(signer, unit.users_units_secretary_idTousers),
+        withSignedPhoto(signer, unit.users_units_advisor_idTousers),
+        withSignedPhoto(signer, unit.users_units_as_substitute_advisor),
+        Promise.all(
+          unit.unit_members.map(async (member) => ({
+            ...member,
+            users: await withSignedPhoto(signer, member.users),
+          })),
+        ),
+      ]);
+
+    return {
+      ...unit,
+      users_units_captain_idTousers: captain,
+      users_units_secretary_idTousers: secretary,
+      users_units_advisor_idTousers: advisor,
+      users_units_as_substitute_advisor: substitute,
+      unit_members: members,
+    };
+  }
+
+  private async signRecordUsers(
+    records: WeeklyRecordResponse[],
+  ): Promise<WeeklyRecordResponse[]> {
+    const signer = signingOncePerPhoto(this.fileStorage);
+    return Promise.all(
+      records.map(async (record) =>
+        record.users
+          ? { ...record, users: await withSignedPhoto(signer, record.users) }
+          : record,
+      ),
+    );
+  }
+
+  /**
+   * Users who can receive weekly points in a unit: active members plus the
+   * captain and secretary, minus the counselors (advisor / substitute advisor),
+   * who never score even if they are also listed as members.
+   */
+  private scoringParticipantIds(unit: ScoringUnitShape): Set<string> {
+    const ids = new Set<string>();
+    for (const m of unit.unit_members) {
+      if (m.active) ids.add(m.user_id);
+    }
+    if (unit.captain_id) ids.add(unit.captain_id);
+    if (unit.secretary_id) ids.add(unit.secretary_id);
+    if (unit.advisor_id) ids.delete(unit.advisor_id);
+    if (unit.substitute_advisor_id) ids.delete(unit.substitute_advisor_id);
+    return ids;
+  }
+
+  private buildScoringMembers(unit: ScoringUnitShape): ScoringMemberResponse[] {
+    const excluded = new Set(
+      [unit.advisor_id, unit.substitute_advisor_id].filter(
+        (id): id is string => !!id,
+      ),
+    );
+    const result: ScoringMemberResponse[] = [];
+    const seen = new Set<string>();
+    const push = (
+      u: {
+        user_id: string;
+        name: string | null;
+        paternal_last_name: string | null;
+        maternal_last_name?: string | null;
+        user_image: string | null;
+      } | null,
+      role: ScoringMemberResponse['unit_role'],
+    ) => {
+      if (!u || excluded.has(u.user_id) || seen.has(u.user_id)) return;
+      seen.add(u.user_id);
+      result.push({
+        user_id: u.user_id,
+        name: u.name,
+        paternal_last_name: u.paternal_last_name,
+        maternal_last_name: u.maternal_last_name ?? null,
+        user_image: u.user_image,
+        unit_role: role,
+      });
+    };
+
+    push(unit.users_units_captain_idTousers ?? null, 'captain');
+    // Unit position label in the API response, not an RBAC role.
+    // eslint-disable-next-line local/no-role-literals
+    push(unit.users_units_secretary_idTousers ?? null, 'secretary');
+
+    const members = unit.unit_members
+      .filter((m) => m.active && m.users)
+      .map((m) => m.users)
+      .sort((a, b) =>
+        `${a.name ?? ''} ${a.paternal_last_name ?? ''}`.localeCompare(
+          `${b.name ?? ''} ${b.paternal_last_name ?? ''}`,
+          'es',
+        ),
+      );
+    for (const u of members) push(u, 'member');
+    return result;
+  }
+
+  private async validateSectionBelongsToClub(
+    sectionId: number,
+    clubId: number,
+    expectedClubTypeId?: number,
+  ): Promise<void> {
+    const section = await this.prisma.club_sections.findUnique({
+      where: { club_section_id: sectionId },
+      select: { active: true, main_club_id: true, club_type_id: true },
+    });
+
+    if (!section || !section.active) {
+      throw new AppBadRequestException(ErrorCode.UNIT_SECTION_NOT_FOUND);
+    }
+
+    if (section.main_club_id !== clubId) {
+      throw new AppBadRequestException(ErrorCode.UNIT_SECTION_WRONG_CLUB);
+    }
+
+    if (
+      expectedClubTypeId !== undefined &&
+      section.club_type_id !== expectedClubTypeId
+    ) {
+      throw new AppBadRequestException(ErrorCode.UNIT_SECTION_TYPE_MISMATCH);
+    }
+  }
+
   /**
    * Resolves the local_field_id for a given unit by traversing:
    * unit → club_section → clubs → local_field_id
    */
   private resolveLocalFieldForUnit(
-    unit: Awaited<ReturnType<typeof this.findOne>>,
+    unit: Awaited<ReturnType<typeof this.loadUnit>>,
   ): number | null {
     const localFieldId = unit.club_sections?.clubs?.local_field_id ?? null;
     return localFieldId;

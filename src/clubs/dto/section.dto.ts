@@ -71,11 +71,6 @@ export class UpdateClubSectionDto {
   @IsBoolean()
   active?: boolean;
 
-  @ApiPropertyOptional({ example: 'Club Conquistadores Central' })
-  @IsOptional()
-  @IsString()
-  name?: string;
-
   @ApiPropertyOptional({ example: '+541112345678' })
   @IsOptional()
   @IsString()

@@ -1,36 +1,53 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import {
+  AppBadRequestException,
+  AppConflictException,
   AppForbiddenException,
   AppNotFoundException,
   AppUnauthorizedException,
 } from '../common/errors/app.exception';
 import { ErrorCode } from '../common/errors/error-codes';
 import { JwtService } from '@nestjs/jwt';
-import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { AchievementsService } from '../achievements/achievements.service';
-import PDFDocument from 'pdfkit';
+import { loadPdfKit } from '../common/utils/pdfkit-loader';
 import QRCode from 'qrcode';
 import {
   AuthorizationContextService,
   type ResolvedAuthorizationProfile,
 } from '../common/services/authorization-context.service';
+import { CoordinationService } from '../coordination/coordination.service';
+import { EcclesiasticalYearService } from '../common/services/ecclesiastical-year.service';
+import {
+  clubTypeCycleRank,
+  clubTypeSectionName,
+} from '../clubs/section-display';
 import {
   FILE_STORAGE_SERVICE,
-  StorageBucketAlias,
   type FileStorageService,
 } from '../common/services/file-storage.service';
+import { QR_MEMBER_AUDIENCE } from '../common/constants/jwt-audiences';
 import type { QrMemberTokenDto } from './dto/qr-token.dto';
 import type { ScanResponseDto } from './dto/scan-qr.dto';
+import { GlobalRole } from '../common/authorization/roles';
+import { isBeforeActivityDay } from '../activities/activity-attendance-day';
+import { signMemberPhoto } from '../common/services/member-photo';
 
-const QR_MEMBER_AUDIENCE = 'sacdia:qr-member';
 const QR_MEMBER_VERSION = 1;
 const QR_MEMBER_TTL_SECONDS = 24 * 60 * 60;
-const QR_PRIVATE_ASSET_TTL_SECONDS = 300;
 const QR_CARD_TITLE = 'SACDIA';
 const QR_CARD_SUBTITLE = 'Credencial virtual';
 
-const ADMIN_SCOPE_ROLES = new Set(['admin', 'super-admin', 'coordinator']);
+const ADMIN_SCOPE_ROLES = new Set([
+  GlobalRole.ADMIN,
+  GlobalRole.SUPER_ADMIN,
+  GlobalRole.ASSISTANT_ADMIN,
+]);
+const COORDINATOR_SCOPE_ROLES = [
+  GlobalRole.COORDINATOR,
+  GlobalRole.ZONE_COORDINATOR,
+  GlobalRole.GENERAL_COORDINATOR,
+];
 
 type QrMemberPayload = {
   sub: string;
@@ -46,12 +63,33 @@ type QrEmergencyContact = {
   relationship: string;
 };
 
+type CredentialClub = {
+  name: string | null;
+  local_fields?: {
+    name: string | null;
+    unions?: { name: string | null } | null;
+  } | null;
+};
+
+const credentialClubSelect = {
+  name: true,
+  local_fields: {
+    select: {
+      name: true,
+      unions: { select: { name: true } },
+    },
+  },
+} as const;
+
 type QrMemberView = {
   user_id: string;
   full_name: string;
   avatar: string | null;
   club_name: string | null;
   section_name: string | null;
+  local_field_name: string | null;
+  union_name: string | null;
+  ecclesiastical_year: string | null;
   current_class?: string | null;
   blood_type?: string | null;
   emergency_contact?: QrEmergencyContact | null;
@@ -68,7 +106,6 @@ type QrCardVisual = {
 
 export type QrMeResponse = QrMemberTokenDto & {
   member: QrMemberView;
-  authorization: ResolvedAuthorizationProfile['authorization'];
 };
 
 export type QrCardResponse = QrMemberTokenDto & {
@@ -83,6 +120,45 @@ export type QrValidationResponse = {
   scanned_at: string;
 };
 
+type IdentityClubAssignment = {
+  assignment_id: string;
+  club_sections?: {
+    club_types?: { name: string | null } | null;
+    clubs?: CredentialClub | null;
+  } | null;
+};
+
+/**
+ * Credential identity is the highest JA-cycle club type among active
+ * assignments (Guías Mayores > Conquistadores > Aventureros), not the
+ * assignment currently selected in the section switcher.
+ */
+function pickIdentityClubAssignment(
+  assignments: IdentityClubAssignment[],
+  activeAssignmentId: string | null | undefined,
+): IdentityClubAssignment | null {
+  if (assignments.length === 0) return null;
+
+  let best = assignments[0];
+  let bestRank = clubTypeCycleRank(best.club_sections?.club_types?.name);
+
+  for (const assignment of assignments) {
+    const rank = clubTypeCycleRank(assignment.club_sections?.club_types?.name);
+    if (rank > bestRank) {
+      best = assignment;
+      bestRank = rank;
+    }
+  }
+
+  if (bestRank >= 0) return best;
+
+  return (
+    assignments.find((item) => item.assignment_id === activeAssignmentId) ??
+    assignments[0] ??
+    null
+  );
+}
+
 @Injectable()
 export class QrService {
   private readonly logger = new Logger(QrService.name);
@@ -92,6 +168,8 @@ export class QrService {
     private readonly prisma: PrismaService,
     private readonly achievementsService: AchievementsService,
     private readonly authorizationContext: AuthorizationContextService,
+    private readonly coordinationService: CoordinationService,
+    private readonly ecclesiasticalYear: EcclesiasticalYearService,
     @Inject(FILE_STORAGE_SERVICE)
     private readonly fileStorage: FileStorageService,
   ) {}
@@ -123,8 +201,7 @@ export class QrService {
 
     return {
       ...this.generateMemberToken(userId),
-      member,
-      authorization: resolved.authorization,
+      member: this.omitFirstAidFields(member),
     };
   }
 
@@ -139,14 +216,34 @@ export class QrService {
 
     const enrichedMember: QrMemberView = {
       ...member,
-      ...cardExtras,
+      current_class: cardExtras.current_class,
+      blood_type: cardExtras.blood_type,
+      emergency_contact: null,
+    };
+
+    const cardMember: QrMemberView = {
+      ...enrichedMember,
+      ecclesiastical_year: await this.resolveEcclesiasticalYearLabel(),
     };
 
     return {
       ...this.generateMemberToken(userId),
-      member: enrichedMember,
-      visual: this.buildCardVisual(resolved, enrichedMember),
+      member: cardMember,
+      visual: this.buildCardVisual(resolved, cardMember),
     };
+  }
+
+  private async resolveEcclesiasticalYearLabel(): Promise<string | null> {
+    try {
+      const year = await this.ecclesiasticalYear.getCurrentYear();
+      return String(year.start_date.getUTCFullYear());
+    } catch (error) {
+      this.logger.warn(
+        'No se pudo resolver el año eclesiástico de la credencial',
+        error,
+      );
+      return null;
+    }
   }
 
   async generateMyCardPdf(userId: string): Promise<Buffer> {
@@ -158,10 +255,15 @@ export class QrService {
       avatarBuffer = await this.fetchAvatarBuffer(card.member.avatar);
     }
 
+    const PDFDocument = loadPdfKit();
     const doc = new PDFDocument({
-      size: 'A6',
+      // The card layout is drawn at fixed positions for A5 (419.53 x 595.28 pt).
+      // A6 cut the QR and pushed every later block onto its own page.
+      size: 'A5',
       layout: 'portrait',
-      margins: { top: 24, bottom: 24, left: 24, right: 24 },
+      // Bottom margin 0: blocks near the footer are placed absolutely and
+      // must not trigger pdfkit's automatic page break.
+      margins: { top: 24, bottom: 0, left: 24, right: 24 },
       info: {
         Title: `${QR_CARD_TITLE} - ${card.member.full_name}`,
         Author: 'SACDIA',
@@ -255,9 +357,10 @@ export class QrService {
    * Validates a scanned QR token and optionally registers attendance on an
    * activity. Signature, audience, version and expiry are enforced before
    * any DB write. When `activityId` is supplied, the caller must also be
-   * assigned to the activity's section (or an admin/coordinator) — this
+   * assigned to the activity's section (or an admin) — this
    * replicates the activity-scope check done by the regular attendance
-   * endpoint via `@AuthorizationResource`.
+   * endpoint via `@AuthorizationResource`. Coordinators may scan only
+   * inside `coordinator_assignments`.
    */
   async scanMemberToken(
     token: string,
@@ -298,8 +401,8 @@ export class QrService {
           select: {
             club_sections: {
               select: {
-                name: true,
-                clubs: { select: { name: true } },
+                club_types: { select: { name: true } },
+                clubs: { select: credentialClubSelect },
               },
             },
           },
@@ -312,8 +415,12 @@ export class QrService {
       throw new AppNotFoundException(ErrorCode.QR_MEMBER_NOT_FOUND);
     }
 
-    const signedAvatar = await this.resolveProfilePicture(user.user_image);
+    const signedAvatar = await signMemberPhoto(
+      this.fileStorage,
+      user.user_image,
+    );
 
+    const extras = await this.resolveCardExtras(payload.sub);
     const member = this.buildMemberView({
       user_id: user.user_id,
       name: user.name,
@@ -322,6 +429,9 @@ export class QrService {
       user_image: signedAvatar,
       club_role_assignments: user.club_role_assignments,
       email: null,
+      current_class: extras.current_class,
+      blood_type: extras.blood_type,
+      emergency_contact: extras.emergency_contact,
     });
 
     let attendance: ScanResponseDto['attendance'] = null;
@@ -373,7 +483,9 @@ export class QrService {
       where: { activity_id: activityId },
       select: {
         activity_id: true,
+        platform: true,
         attendees: true,
+        activity_date: true,
         activity_type_id: true,
         is_joint: true,
         club_section_id: true,
@@ -382,17 +494,25 @@ export class QrService {
           select: {
             club_section_id: true,
             main_club_id: true,
+            clubs: { select: { local_fields: { select: { timezone: true } } } },
           },
         },
         activity_instances: {
           where: { active: true },
-          select: { club_section_id: true },
+          select: {
+            club_section_id: true,
+            club_sections: { select: { main_club_id: true } },
+          },
         },
       },
     });
 
     if (!activity) {
       throw new AppNotFoundException(ErrorCode.QR_ACTIVITY_NOT_FOUND);
+    }
+
+    if (activity.platform === 1) {
+      throw new AppBadRequestException(ErrorCode.QR_ACTIVITY_VIRTUAL_NO_SCAN);
     }
 
     await this.assertCallerCanManageActivity(callerUserId, activity);
@@ -411,11 +531,21 @@ export class QrService {
       };
     }
 
+    if (
+      isBeforeActivityDay(
+        activity.activity_date,
+        activity.club_sections?.clubs?.local_fields?.timezone,
+        new Date(),
+      )
+    ) {
+      throw new AppConflictException(ErrorCode.ACTIVITY_ATTENDANCE_NOT_OPEN);
+    }
+
     const next = [...current, memberUserId];
     await this.prisma.activities.update({
       where: { activity_id: activityId },
       data: {
-        attendees: next as Prisma.InputJsonValue,
+        attendees: next,
         modified_at: new Date(),
       },
     });
@@ -448,32 +578,55 @@ export class QrService {
   /**
    * Enforces the same activity-scope rule as `@AuthorizationResource(activity)`
    * used by `/activities/:id/attendance`: the caller must either (a) hold a
-   * global role that owns every activity (`admin`/`super-admin`/`coordinator`)
-   * or (b) have an active assignment in the activity's section (or any of the
-   * participating sections, for joint activities).
+   * global admin role, (b) coordinate one of the activity's sections, or
+   * (c) have an active club assignment in the activity's section (or any of
+   * the participating sections, for joint activities).
    */
   private async assertCallerCanManageActivity(
     callerUserId: string,
     activity: {
       is_joint: boolean;
       club_section_id: number | null;
-      club_sections: { club_section_id: number } | null;
-      activity_instances: { club_section_id: number | null }[];
+      club_sections: {
+        club_section_id: number;
+        main_club_id?: number | null;
+      } | null;
+      activity_instances: {
+        club_section_id: number | null;
+        club_sections?: { main_club_id: number | null } | null;
+      }[];
     },
   ): Promise<void> {
-    const assignments = await this.prisma.club_role_assignments.findMany({
-      where: { user_id: callerUserId, active: true },
-      select: {
-        club_section_id: true,
-        roles: { select: { role_name: true } },
-      },
-    });
-
-    const hasAdminRole = assignments.some(
-      (a) =>
-        a.roles?.role_name != null && ADMIN_SCOPE_ROLES.has(a.roles.role_name),
-    );
-    if (hasAdminRole) return;
+    if (
+      await this.authorizationContext.hasAnyGlobalRole(callerUserId, [
+        ...ADMIN_SCOPE_ROLES,
+      ])
+    ) {
+      // Super-admin is national. Admin / assistant-admin are territorial: they
+      // manage the activity only when one of its clubs sits inside their
+      // anchor; otherwise they fall through to the coordinator / club checks.
+      if (
+        await this.authorizationContext.hasAnyGlobalRole(callerUserId, [
+          GlobalRole.SUPER_ADMIN,
+        ])
+      ) {
+        return;
+      }
+      const clubIds = new Set<number>();
+      const ownClubId = activity.club_sections?.main_club_id;
+      if (typeof ownClubId === 'number') clubIds.add(ownClubId);
+      for (const inst of activity.activity_instances) {
+        const clubId = inst.club_sections?.main_club_id;
+        if (typeof clubId === 'number') clubIds.add(clubId);
+      }
+      for (const clubId of clubIds) {
+        if (
+          await this.authorizationContext.canManageClub(callerUserId, clubId)
+        ) {
+          return;
+        }
+      }
+    }
 
     const allowedSections = new Set<number>();
     if (activity.is_joint) {
@@ -492,6 +645,29 @@ export class QrService {
       throw new AppForbiddenException(ErrorCode.QR_ACTIVITY_SCOPE_INVALID);
     }
 
+    if (
+      await this.authorizationContext.hasAnyGlobalRole(
+        callerUserId,
+        COORDINATOR_SCOPE_ROLES,
+      )
+    ) {
+      const coordinatorSectionIds =
+        await this.coordinationService.getEffectiveCoordinatorSectionIds(
+          callerUserId,
+        );
+      if (coordinatorSectionIds.some((id) => allowedSections.has(id))) {
+        return;
+      }
+      throw new AppForbiddenException(ErrorCode.QR_ACCESS_DENIED);
+    }
+
+    const assignments = await this.prisma.club_role_assignments.findMany({
+      where: { user_id: callerUserId, active: true },
+      select: {
+        club_section_id: true,
+      },
+    });
+
     const callerSections = new Set(
       assignments
         .map((a) => a.club_section_id)
@@ -507,9 +683,9 @@ export class QrService {
   }
 
   /**
-   * Fetches the three extra fields used exclusively by the credential card:
-   * current_class, blood_type, and emergency_contact.
-   * Single query — no N+1.
+   * Class + first-aid extras. Blood/emergency belong on staff validate/scan,
+   * not on `/qr/me`. The printable card keeps blood_type only (first aid if
+   * the card is found); emergency_contact stays off the shareable artifact.
    */
   private async resolveCardExtras(userId: string): Promise<{
     current_class: string | null;
@@ -574,29 +750,34 @@ export class QrService {
   private async resolveMemberView(
     resolved: ResolvedAuthorizationProfile,
   ): Promise<QrMemberView> {
-    const signedAvatar = await this.resolveProfilePicture(
+    const signedAvatar = await signMemberPhoto(
+      this.fileStorage,
       resolved.profile.user_image,
     );
 
     const activeAssignmentId =
       resolved.authorization.active_assignment.assignment_id;
-    const activeAssignment = activeAssignmentId
-      ? await this.prisma.club_role_assignments.findFirst({
-          where: {
-            assignment_id: activeAssignmentId,
-            user_id: resolved.profile.user_id,
-            active: true,
-          },
-          select: {
-            club_sections: {
-              select: {
-                name: true,
-                clubs: { select: { name: true } },
-              },
+    const assignments =
+      (await this.prisma.club_role_assignments.findMany({
+        where: {
+          user_id: resolved.profile.user_id,
+          active: true,
+        },
+        select: {
+          assignment_id: true,
+          club_sections: {
+            select: {
+              club_types: { select: { name: true } },
+              clubs: { select: credentialClubSelect },
             },
           },
-        })
-      : null;
+        },
+      })) ?? [];
+
+    const identityAssignment = pickIdentityClubAssignment(
+      assignments,
+      activeAssignmentId,
+    );
 
     return this.buildMemberView({
       user_id: resolved.profile.user_id,
@@ -607,10 +788,10 @@ export class QrService {
       email: resolved.profile.email,
       fallback_club_name: resolved.legacy.club?.club_name ?? null,
       fallback_section_name: resolved.legacy.club?.club_type ?? null,
-      club_role_assignments: activeAssignment
+      club_role_assignments: identityAssignment
         ? [
             {
-              club_sections: activeAssignment.club_sections,
+              club_sections: identityAssignment.club_sections,
             },
           ]
         : [],
@@ -625,8 +806,8 @@ export class QrService {
     user_image: string | null;
     club_role_assignments: Array<{
       club_sections?: {
-        name: string | null;
-        clubs?: { name: string | null } | null;
+        club_types?: { name: string | null } | null;
+        clubs?: CredentialClub | null;
       } | null;
     }>;
     email: string | null;
@@ -646,18 +827,31 @@ export class QrService {
       .trim();
 
     const assignment = input.club_role_assignments[0];
-    const sectionName = assignment?.club_sections?.name ?? null;
-    const clubName = assignment?.club_sections?.clubs?.name ?? null;
+    const sectionName = clubTypeSectionName(
+      assignment?.club_sections?.club_types?.name,
+    );
+    const club = assignment?.club_sections?.clubs;
 
     return {
       user_id: input.user_id,
       full_name: fullName || input.email || input.user_id,
       avatar: input.user_image ?? null,
-      club_name: clubName ?? input.fallback_club_name ?? null,
+      club_name: club?.name ?? input.fallback_club_name ?? null,
       section_name: sectionName ?? input.fallback_section_name ?? null,
+      local_field_name: club?.local_fields?.name ?? null,
+      union_name: club?.local_fields?.unions?.name ?? null,
+      ecclesiastical_year: null,
       current_class: input.current_class ?? null,
       blood_type: input.blood_type ?? null,
       emergency_contact: input.emergency_contact ?? null,
+    };
+  }
+
+  private omitFirstAidFields(member: QrMemberView): QrMemberView {
+    return {
+      ...member,
+      blood_type: null,
+      emergency_contact: null,
     };
   }
 
@@ -669,51 +863,55 @@ export class QrService {
       title: QR_CARD_TITLE,
       subtitle: QR_CARD_SUBTITLE,
       primary_line: member.full_name,
-      secondary_line: resolved.profile.email,
+      // Dependent profiles have no email: never print an email, fall back to the club line.
+      secondary_line:
+        resolved.profile.email ??
+        member.section_name ??
+        member.club_name ??
+        QR_CARD_SUBTITLE,
       club_name: member.club_name,
       section_name: member.section_name,
     };
   }
 
-  private async resolveProfilePicture(
-    userImage: string | null | undefined,
-  ): Promise<string | null> {
-    if (!userImage) return null;
-
-    try {
-      return await this.fileStorage.getSignedDownloadUrl(
-        StorageBucketAlias.USER_PROFILES,
-        userImage,
-        {
-          expiresInSeconds: QR_PRIVATE_ASSET_TTL_SECONDS,
-        },
-      );
-    } catch (error) {
-      this.logger.warn(
-        'Failed to generate signed URL for QR profile picture. Returning null.',
-        error,
-      );
-      return null;
-    }
-  }
-
   // ── PDF rendering ──────────────────────────────────────────────────────────
 
   /**
-   * Derives the sectional code (AV / CQ / GM) from the combined lowercased
-   * club_name + section_name strings. Mirrors the logic in
-   * `credencial_view_model.dart:_seccionFromCard`. Order matters: AV is
-   * checked before CQ because "aventurero" contains no overlap with "conq".
+   * Derives the sectional code (AV / CQ / GM).
+   * Mirrors `credencial_view_model.dart:_seccionFromCard`:
+   * section name first, then club name; GM > CQ > AV inside a string.
    */
   private static resolveSeccionCode(
     clubName: string | null | undefined,
     sectionName: string | null | undefined,
   ): 'AV' | 'CQ' | 'GM' {
-    const source = `${clubName ?? ''} ${sectionName ?? ''}`.toLowerCase();
-    if (source.includes('avent')) return 'AV';
-    if (source.includes('guia') || source.includes('guía') || source.includes('mayor')) return 'GM';
-    if (source.includes('conq')) return 'CQ';
-    return 'CQ'; // default — most common section in SACDIA
+    return (
+      QrService.seccionFromName(sectionName) ??
+      QrService.seccionFromName(clubName) ??
+      'CQ'
+    );
+  }
+
+  private static seccionFromName(
+    raw: string | null | undefined,
+  ): 'AV' | 'CQ' | 'GM' | null {
+    if (!raw) return null;
+    const source = raw.toLowerCase();
+    if (
+      source.includes('guia') ||
+      source.includes('guía') ||
+      source.includes('mayor') ||
+      source.includes('master guide')
+    ) {
+      return 'GM';
+    }
+    if (source.includes('conq') || source.includes('pathfinder')) {
+      return 'CQ';
+    }
+    if (source.includes('avent') || source.includes('adventurer')) {
+      return 'AV';
+    }
+    return null;
   }
 
   /** Palette keyed by SeccionCode. */
@@ -742,7 +940,7 @@ export class QrService {
   }
 
   private async drawCardPdf(
-    doc: InstanceType<typeof PDFDocument>,
+    doc: PDFKit.PDFDocument,
     card: QrCardResponse,
     avatarBuffer: Buffer | null,
   ): Promise<void> {
@@ -753,8 +951,8 @@ export class QrService {
     const palette = QrService.SECTION_PALETTE[seccion];
     const folio = QrService.deriveFolio(card.token);
 
-    // A6 portrait: 419.53 x 595.28 pt. Inner width with 18pt margins on each side.
-    const pageW = 419.53;
+    // A5 portrait (419.53 x 595.28 pt). Inner width with 18pt margins on each side.
+    const pageW = doc.page.width;
     const marginH = 18;
     const contentW = pageW - marginH * 2;
 
@@ -766,7 +964,9 @@ export class QrService {
     doc.rect(0, 0, pageW, headerH).fill(palette.primaryDark);
 
     // Accent strip on the right edge
-    doc.rect(pageW - accentStripW, 0, accentStripW, headerH).fill(palette.accent);
+    doc
+      .rect(pageW - accentStripW, 0, accentStripW, headerH)
+      .fill(palette.accent);
 
     // 4pt accent bottom border
     doc.rect(0, headerH - 4, pageW - accentStripW, 4).fill(palette.accent);
@@ -813,7 +1013,9 @@ export class QrService {
       // Clip to circle, draw image, restore
       doc.save();
       doc.circle(avatarCx, avatarCy, avatarRadius).clip();
-      doc.image(avatarBuffer, marginH, cursor, { fit: [avatarSize, avatarSize] });
+      doc.image(avatarBuffer, marginH, cursor, {
+        fit: [avatarSize, avatarSize],
+      });
       doc.restore();
     } else {
       // Filled circle in section primary colour
@@ -866,9 +1068,14 @@ export class QrService {
         .fillColor('#374151')
         .font('Helvetica')
         .fontSize(12)
-        .text(card.member.current_class, textX, headerH + 16 + avatarSize - doc.currentLineHeight(true) - 2, {
-          width: textW,
-        });
+        .text(
+          card.member.current_class,
+          textX,
+          headerH + 16 + avatarSize - doc.currentLineHeight(true) - 2,
+          {
+            width: textW,
+          },
+        );
     }
 
     // Thin rule below identity block
@@ -895,7 +1102,10 @@ export class QrService {
     });
 
     const qrX = marginH + (contentW - qrSize) / 2;
-    doc.image(qrBuffer, qrX, cursor, { fit: [qrSize, qrSize], align: 'center' });
+    doc.image(qrBuffer, qrX, cursor, {
+      fit: [qrSize, qrSize],
+      align: 'center',
+    });
     cursor += qrSize + 10;
 
     // Folio label below QR
@@ -911,12 +1121,17 @@ export class QrService {
     const labelColor = '#6B7280';
     const valueColor = '#111827';
 
-    interface GridItem { label: string; value: string }
+    interface GridItem {
+      label: string;
+      value: string;
+    }
     const gridItems: GridItem[] = [
-      { label: 'CLUB', value: card.member.club_name ?? 'N/A' },
-      { label: 'SECCIÓN', value: card.member.section_name ?? 'N/A' },
+      { label: 'CLUB', value: card.member.club_name ?? '—' },
+      { label: 'CAMPO', value: card.member.local_field_name ?? '—' },
+      { label: 'UNIÓN', value: card.member.union_name ?? '—' },
+      { label: 'VIGENCIA', value: card.member.ecclesiastical_year ?? '—' },
+      { label: 'SECCIÓN', value: card.member.section_name ?? '—' },
       { label: 'SANGRE', value: card.member.blood_type ?? '—' },
-      { label: 'FOLIO', value: folio },
     ];
 
     for (let i = 0; i < gridItems.length; i += 2) {
@@ -953,53 +1168,10 @@ export class QrService {
       cursor += 30;
     }
 
-    // ── 5. Emergency contact card (conditional) ────────────────────────────
-    if (card.member.emergency_contact) {
-      const ec = card.member.emergency_contact;
-      cursor += 6;
-      const ecH = 54;
-      const ecAccentW = 6;
+    // Emergency contact is staff-only (validate/scan). Not printed.
 
-      // Box fill
-      doc.rect(marginH, cursor, contentW, ecH).fill('#FBE9EC');
-
-      // Red accent strip on left
-      doc.rect(marginH, cursor, ecAccentW, ecH).fill('#C8102E');
-
-      // Label: "EMERGENCIA · {RELATIONSHIP}" uppercase
-      const ecRelation = ec.relationship.toUpperCase();
-      doc
-        .fillColor('#6B7280')
-        .font('Helvetica')
-        .fontSize(9)
-        .text(
-          `EMERGENCIA · ${ecRelation}`,
-          marginH + ecAccentW + 8,
-          cursor + 6,
-          { width: contentW - ecAccentW - 10 },
-        );
-
-      // Contact name
-      doc
-        .fillColor('#111827')
-        .font('Helvetica-Bold')
-        .fontSize(12)
-        .text(ec.name, marginH + ecAccentW + 8, cursor + 18, {
-          width: contentW - ecAccentW - 10,
-        });
-
-      // Phone number (red, monospace)
-      doc
-        .fillColor('#C8102E')
-        .font('Courier')
-        .fontSize(12)
-        .text(ec.phone, marginH + ecAccentW + 8, cursor + 34, {
-          width: contentW - ecAccentW - 10,
-        });
-    }
-
-    // ── 6. Footer ─────────────────────────────────────────────────────────
-    const pageH = 595.28;
+    // ── 5. Footer ─────────────────────────────────────────────────────────
+    const pageH = doc.page.height;
     const footerY = pageH - 42;
 
     doc

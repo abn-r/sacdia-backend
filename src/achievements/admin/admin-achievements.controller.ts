@@ -14,6 +14,7 @@ import {
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import 'multer';
+import { FileValidationPipe } from '../../common/pipes/file-validation.pipe';
 import { AppBadRequestException } from '../../common/errors/app.exception';
 import { ErrorCode } from '../../common/errors/error-codes';
 import {
@@ -44,11 +45,12 @@ import {
   UpdateCategoryDto,
 } from '../dto';
 import { AdminAchievementsService } from './admin-achievements.service';
+import { GlobalRole } from '../../common/authorization/roles';
 
 @ApiTags('Admin - Achievements')
 @ApiBearerAuth()
 @UseGuards(JwtAuthGuard, GlobalRolesGuard, PermissionsGuard)
-@GlobalRoles('admin', 'super-admin')
+@GlobalRoles(GlobalRole.ADMIN, GlobalRole.SUPER_ADMIN)
 @AuthorizationResource({ type: 'global' })
 @Controller('admin/achievements')
 export class AdminAchievementsController {
@@ -71,6 +73,24 @@ export class AdminAchievementsController {
   async getStats() {
     const data = await this.adminAchievementsService.getStats();
     return { status: 'success', data };
+  }
+
+  /**
+   * GET /api/v1/admin/achievements/events
+   * The event names criteria may reference (same set the system emits).
+   */
+  @Get('events')
+  @RequirePermissions('achievements:manage')
+  @ApiOperation({ summary: 'List the achievement events the system emits' })
+  @ApiResponse({
+    status: 200,
+    description: 'data: string[] with the supported event names',
+  })
+  getEvents() {
+    return {
+      status: 'success',
+      data: this.adminAchievementsService.getEvents(),
+    };
   }
 
   // ===========================================================================
@@ -165,7 +185,11 @@ export class AdminAchievementsController {
   })
   @ApiQuery({ name: 'page', required: false, type: Number })
   @ApiQuery({ name: 'limit', required: false, type: Number })
-  @ApiResponse({ status: 200, description: 'Paginated list of achievements' })
+  @ApiResponse({
+    status: 200,
+    description:
+      'Paginated list of achievements; each item adds earned_count (users who completed it) and in_progress_count (users with progress > 0 not completed)',
+  })
   async getAchievements(
     @Query('type') type?: achievement_type,
     @Query('categoryId', new ParseIntPipe({ optional: true }))
@@ -199,7 +223,8 @@ export class AdminAchievementsController {
   @ApiResponse({ status: 201, description: 'Achievement created' })
   @ApiResponse({
     status: 400,
-    description: 'Validation error or invalid criteria',
+    description:
+      'Validation error, ACHIEVEMENT_CRITERIA_INVALID (criteria the handler rejects) or ACHIEVEMENT_EVENT_UNKNOWN (criteria references an event the system does not emit)',
   })
   @ApiResponse({
     status: 404,
@@ -237,7 +262,8 @@ export class AdminAchievementsController {
   @ApiResponse({ status: 200, description: 'Achievement updated' })
   @ApiResponse({
     status: 400,
-    description: 'Invalid criteria or circular prerequisite',
+    description:
+      'ACHIEVEMENT_CRITERIA_INVALID, ACHIEVEMENT_EVENT_UNKNOWN or circular prerequisite',
   })
   @ApiResponse({ status: 404, description: 'Achievement not found' })
   async updateAchievement(
@@ -284,7 +310,7 @@ export class AdminAchievementsController {
   @ApiOperation({
     summary: 'Upload badge image for an achievement',
     description:
-      'Accepts PNG or WebP. SVG is intentionally rejected for public badges. Max size: 2 MB. Stores the file in R2 and updates badge_image_key.',
+      'Accepts PNG or WebP. SVG is rejected. MIME must match magic bytes. Max size: 2 MB. Stores the file in R2 and updates badge_image_key.',
   })
   @ApiParam({ name: 'achievementId', type: Number })
   @ApiBody({
@@ -324,7 +350,13 @@ export class AdminAchievementsController {
   @ApiResponse({ status: 404, description: 'Achievement not found' })
   async uploadBadgeImage(
     @Param('achievementId', ParseIntPipe) achievementId: number,
-    @UploadedFile() file: Express.Multer.File,
+    @UploadedFile(
+      new FileValidationPipe({
+        maxSize: 2 * 1024 * 1024,
+        allowedMimeTypes: ['image/png', 'image/webp'],
+      }),
+    )
+    file: Express.Multer.File,
   ) {
     if (!file) {
       throw new AppBadRequestException(

@@ -14,18 +14,32 @@ import { CamporeeScoreService } from '../score-calculators/camporee-score';
 import { EvidenceScoreService } from '../score-calculators/evidence-score';
 import { WeightsResolverService } from '../score-calculators/weights-resolver';
 import { CompositeScoreService } from '../score-calculators/composite-score';
+import { InstitutionalHierarchyService } from '../../common/services/institutional-hierarchy.service';
+import { AnnualRankingProgressSnapshotService } from '../../rankings/annual-ranking-progress/services/annual-ranking-progress-snapshot.service';
 
 describe('RankingsService', () => {
   let service: RankingsService;
+  const mockProgressSnapshot = { refreshYear: jest.fn() };
 
-  // Forward-declare so we can reference it inside $transaction
-  let mockPrismaService: {
+  const mockHierarchyService: {
+    resolveAsOf: jest.Mock;
+    snapshotForClub: jest.Mock;
+  } = {
+    resolveAsOf: jest.fn(),
+    snapshotForClub: jest.fn(),
+  };
+
+  // $transaction passes the same mock as the transaction client so all
+  // individual table mocks are accessible inside the callback.
+  // Typed up front so $transaction can pass the mock back as its own tx client
+  const mockPrismaService: {
     $transaction: jest.Mock;
     $executeRaw: jest.Mock;
     ecclesiastical_years: { findUnique: jest.Mock; findFirst: jest.Mock };
-    annual_folders: { findMany: jest.Mock };
+    annual_folders: { findMany: jest.Mock; update: jest.Mock };
     award_categories: { findMany: jest.Mock };
     system_config: { findUnique: jest.Mock };
+    hierarchy_contexts: { findUnique: jest.Mock };
     club_annual_rankings: {
       upsert: jest.Mock;
       deleteMany: jest.Mock;
@@ -37,17 +51,13 @@ describe('RankingsService', () => {
     club_sections: { findMany: jest.Mock };
     classes: { findMany: jest.Mock };
     enrollments: { findMany: jest.Mock };
-    enrollmentRanking: { upsert: jest.Mock; aggregate: jest.Mock };
+    enrollmentRanking: {
+      upsert: jest.Mock;
+      aggregate: jest.Mock;
+      deleteMany: jest.Mock;
+    };
     sectionRanking: { upsert: jest.Mock };
-  };
-
-  let mockMemberCompositeScore: { calculate: jest.Mock };
-  let mockSectionAggregation: { aggregate: jest.Mock };
-  let mockSystemConfig: { get: jest.Mock };
-
-  // $transaction passes the same mock as the transaction client so all
-  // individual table mocks are accessible inside the callback.
-  mockPrismaService = {
+  } = {
     $transaction: jest.fn().mockImplementation((cb) => cb(mockPrismaService)),
     $executeRaw: jest.fn().mockResolvedValue(0),
     ecclesiastical_years: {
@@ -56,11 +66,15 @@ describe('RankingsService', () => {
     },
     annual_folders: {
       findMany: jest.fn(),
+      update: jest.fn(),
     },
     award_categories: {
       findMany: jest.fn(),
     },
     system_config: {
+      findUnique: jest.fn(),
+    },
+    hierarchy_contexts: {
       findUnique: jest.fn(),
     },
     club_annual_rankings: {
@@ -87,16 +101,23 @@ describe('RankingsService', () => {
     enrollmentRanking: {
       upsert: jest.fn(),
       aggregate: jest.fn(),
+      deleteMany: jest.fn().mockResolvedValue({ count: 0 }),
     },
     sectionRanking: {
       upsert: jest.fn(),
     },
   };
 
-  mockMemberCompositeScore = { calculate: jest.fn() };
-  mockSectionAggregation = { aggregate: jest.fn() };
+  const mockMemberCompositeScore: { calculate: jest.Mock } = {
+    calculate: jest.fn(),
+  };
+  const mockSectionAggregation: { aggregate: jest.Mock } = {
+    aggregate: jest.fn(),
+  };
   // Default: get() returns null → kill-switches disabled (feature ON by default)
-  mockSystemConfig = { get: jest.fn().mockResolvedValue(null) };
+  const mockSystemConfig: { get: jest.Mock } = {
+    get: jest.fn().mockResolvedValue(null),
+  };
 
   // Score calculator mocks — defaults reset in beforeEach after clearAllMocks
   const folderScore = { calc: jest.fn() };
@@ -122,6 +143,7 @@ describe('RankingsService', () => {
   const clubHierarchy = {
     club_enrollment_id: 'enroll-1',
     club_section: {
+      club_section_id: 20,
       club_type_id: 2,
       main_club_id: 10,
       clubs: {
@@ -145,6 +167,15 @@ describe('RankingsService', () => {
       active_enrollment_count: 0,
     });
     mockSystemConfig.get.mockResolvedValue(null);
+    mockHierarchyService.resolveAsOf.mockResolvedValue({
+      local_field_id: 1,
+      union_id: 5,
+    });
+    mockHierarchyService.snapshotForClub.mockResolvedValue({
+      hierarchy_context_id: 'ctx-snapshot-1',
+    });
+    mockPrismaService.annual_folders.update.mockResolvedValue({});
+    mockPrismaService.hierarchy_contexts.findUnique.mockResolvedValue(null);
     mockPrismaService.$executeRaw.mockResolvedValue(0);
 
     // Re-establish default return values for score calculator mocks
@@ -199,12 +230,20 @@ describe('RankingsService', () => {
           provide: SystemConfigService,
           useValue: mockSystemConfig,
         },
+        {
+          provide: InstitutionalHierarchyService,
+          useValue: mockHierarchyService,
+        },
         { provide: FolderScoreService, useValue: folderScore },
         { provide: FinanceScoreService, useValue: financeScore },
         { provide: CamporeeScoreService, useValue: camporeeScore },
         { provide: EvidenceScoreService, useValue: evidenceScore },
         { provide: WeightsResolverService, useValue: weightsResolver },
         { provide: CompositeScoreService, useValue: compositeScore },
+        {
+          provide: AnnualRankingProgressSnapshotService,
+          useValue: mockProgressSnapshot,
+        },
       ],
     }).compile();
 
@@ -213,6 +252,54 @@ describe('RankingsService', () => {
 
   it('should be defined', () => {
     expect(service).toBeDefined();
+  });
+
+  // ================================================================
+  // getBreakdown: folder points follow the same rule as recalcFolderTotals
+  // ================================================================
+  describe('getBreakdown (folder detail SQL)', () => {
+    it('sums VALIDATED, PREAPPROVED_LF and CLOSED_YEAR rows the field validated', async () => {
+      const prisma = mockPrismaService as any;
+      prisma.club_enrollments.findUniqueOrThrow = jest.fn().mockResolvedValue({
+        club_section: {
+          club_section_id: 20,
+          club_type_id: 2,
+          clubs: { club_id: 10 },
+        },
+      });
+      prisma.club_annual_rankings.findFirst = jest.fn().mockResolvedValue(null);
+      prisma.ecclesiastical_years.findUnique.mockResolvedValue({
+        start_date: new Date('2026-01-01'),
+        end_date: new Date('2026-12-31'),
+      });
+      prisma.$queryRaw = jest.fn().mockResolvedValue([]);
+      prisma.$queryRaw.mockResolvedValueOnce([
+        { earned: 310n, max: 500n, sections: 6n },
+      ]);
+      (service as any).financeScore.getMonthsStatus = jest
+        .fn()
+        .mockResolvedValue({ monthsWithMovements: [], missedMonths: [] });
+      evidenceScore.counts = jest
+        .fn()
+        .mockResolvedValue({ validated: 0, rejected: 0, pending: 0 });
+
+      const result = await service.getBreakdown('enroll-1', 2026);
+
+      expect(result.components.folder).toMatchObject({
+        earned_points: 310,
+        max_points: 500,
+        sections_evaluated: 6,
+      });
+      const [strings] = prisma.$queryRaw.mock.calls[0] as [
+        TemplateStringsArray,
+      ];
+      const sql = strings.join('?').replace(/\s+/g, ' ');
+      expect(sql).toContain("'VALIDATED'::annual_folder_section_status_enum");
+      expect(sql).toContain(
+        "'PREAPPROVED_LF'::annual_folder_section_status_enum",
+      );
+      expect(sql).toMatch(/CLOSED_YEAR.*e\.lf_approved_at IS NOT NULL/);
+    });
   });
 
   // ================================================================
@@ -227,12 +314,14 @@ describe('RankingsService', () => {
       max: number,
       pct: number,
       clubTypeId = 2,
+      hierarchyContextId: string | null = null,
     ) => ({
       annual_folder_id: id,
       club_enrollment_id: clubEnrollmentId,
       total_earned_points: earned,
       total_max_points: max,
       progress_percentage: pct,
+      hierarchy_context_id: hierarchyContextId,
       folder_template: {
         club_type_id: clubTypeId,
         ecclesiastical_year_id: 2026,
@@ -338,6 +427,113 @@ describe('RankingsService', () => {
         }),
       );
       expect(result.updated).toBe(1);
+    });
+
+    it('uses historical hierarchy context for camporee scoring scope', async () => {
+      mockPrismaService.ecclesiastical_years.findFirst.mockResolvedValue(
+        mockActiveYear,
+      );
+      mockPrismaService.annual_folders.findMany.mockResolvedValue([
+        buildFolder('folder-1', 'enroll-1', 90, 100, 90),
+      ]);
+      mockPrismaService.award_categories.findMany.mockResolvedValue([]);
+      mockPrismaService.club_annual_rankings.upsert.mockResolvedValue({});
+      mockPrismaService.club_annual_rankings.findMany.mockResolvedValue([]);
+      mockHierarchyService.resolveAsOf.mockResolvedValue({
+        local_field_id: 88,
+        union_id: 99,
+      });
+
+      await service.recalculateRankings();
+
+      expect(camporeeScore.calc).toHaveBeenCalledWith(20, 88, 99, 2026);
+      expect(mockHierarchyService.resolveAsOf).toHaveBeenCalledWith(
+        { type: 'club', id: 10 },
+        expect.any(Date),
+      );
+    });
+
+    it('stores immutable hierarchy snapshot for folders and ranking rows when context is missing', async () => {
+      mockPrismaService.ecclesiastical_years.findFirst.mockResolvedValue(
+        mockActiveYear,
+      );
+      mockPrismaService.annual_folders.findMany.mockResolvedValue([
+        buildFolder('folder-1', 'enroll-1', 90, 100, 90),
+      ]);
+      mockPrismaService.award_categories.findMany.mockResolvedValue([]);
+      mockPrismaService.club_annual_rankings.findMany.mockResolvedValue([]);
+      mockPrismaService.club_annual_rankings.upsert.mockResolvedValue({});
+
+      await service.recalculateRankings();
+
+      expect(mockHierarchyService.snapshotForClub).toHaveBeenCalledWith(
+        10,
+        expect.any(Date),
+      );
+      expect(mockPrismaService.annual_folders.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { annual_folder_id: 'folder-1' },
+          data: { hierarchy_context_id: 'ctx-snapshot-1' },
+        }),
+      );
+      expect(
+        mockPrismaService.club_annual_rankings.upsert,
+      ).toHaveBeenCalledWith(
+        expect.objectContaining({
+          create: expect.objectContaining({
+            hierarchy_context_id: 'ctx-snapshot-1',
+          }),
+          update: expect.objectContaining({
+            hierarchy_context_id: 'ctx-snapshot-1',
+          }),
+        }),
+      );
+    });
+
+    it('uses stored hierarchy snapshot instead of as-of resolution when context exists', async () => {
+      mockPrismaService.ecclesiastical_years.findFirst.mockResolvedValue(
+        mockActiveYear,
+      );
+      mockPrismaService.annual_folders.findMany.mockResolvedValue([
+        buildFolder('folder-1', 'enroll-1', 90, 100, 90, 2, 'ctx-fixed'),
+      ]);
+      mockPrismaService.award_categories.findMany.mockResolvedValue([]);
+      mockPrismaService.club_annual_rankings.findMany.mockResolvedValue([]);
+      mockPrismaService.club_annual_rankings.upsert.mockResolvedValue({});
+      mockPrismaService.hierarchy_contexts.findUnique.mockResolvedValue({
+        local_field_id: 77,
+        union_id: 88,
+      });
+      mockHierarchyService.resolveAsOf.mockRejectedValue(
+        new Error('should not run when snapshot exists'),
+      );
+
+      await service.recalculateRankings();
+
+      expect(
+        mockPrismaService.hierarchy_contexts.findUnique,
+      ).toHaveBeenCalled();
+      expect(mockHierarchyService.resolveAsOf).not.toHaveBeenCalled();
+      expect(camporeeScore.calc).toHaveBeenCalledWith(20, 77, 88, 2026);
+    });
+
+    it('skips composite scoring without aborting when historical hierarchy is unavailable', async () => {
+      mockPrismaService.ecclesiastical_years.findFirst.mockResolvedValue(
+        mockActiveYear,
+      );
+      mockPrismaService.annual_folders.findMany.mockResolvedValue([
+        buildFolder('folder-1', 'enroll-1', 90, 100, 90),
+      ]);
+      mockPrismaService.award_categories.findMany.mockResolvedValue([]);
+      mockPrismaService.club_annual_rankings.findMany.mockResolvedValue([]);
+      mockHierarchyService.resolveAsOf.mockRejectedValue(
+        new Error('history unavailable'),
+      );
+
+      const result = await service.recalculateRankings();
+
+      expect(result.updated).toBe(0);
+      expect(camporeeScore.calc).not.toHaveBeenCalled();
     });
 
     it('should create category-specific rankings when composite qualifies (non-legacy)', async () => {
@@ -479,64 +675,38 @@ describe('RankingsService', () => {
       expect(result.updated).toBe(1);
     });
 
-    it('should assign dense rank positions using composite_score_pct (ties get same rank)', async () => {
+    it('should assign dense rank positions in SQL instead of loading all ranking rows', async () => {
       mockPrismaService.ecclesiastical_years.findFirst.mockResolvedValue(
         mockActiveYear,
       );
       mockPrismaService.annual_folders.findMany.mockResolvedValue([
         buildFolder('folder-1', 'enroll-1', 90, 100, 90, 2),
-        buildFolder('folder-2', 'enroll-2', 90, 100, 90, 2), // tied with folder-1
+        buildFolder('folder-2', 'enroll-2', 90, 100, 90, 2),
         buildFolder('folder-3', 'enroll-3', 70, 100, 70, 2),
       ]);
       mockPrismaService.award_categories.findMany.mockResolvedValue([]);
       mockPrismaService.club_annual_rankings.upsert.mockResolvedValue({});
 
-      // assignRankPositions now fetches composite_score_pct, ordered desc
-      mockPrismaService.club_annual_rankings.findMany.mockResolvedValue([
-        {
-          ranking_id: 'r-1',
-          club_type_id: 2,
-          award_category_id: GENERAL_CATEGORY_ID,
-          composite_score_pct: 90,
-        },
-        {
-          ranking_id: 'r-2',
-          club_type_id: 2,
-          award_category_id: GENERAL_CATEGORY_ID,
-          composite_score_pct: 90,
-        },
-        {
-          ranking_id: 'r-3',
-          club_type_id: 2,
-          award_category_id: GENERAL_CATEGORY_ID,
-          composite_score_pct: 70,
-        },
-      ]);
-      mockPrismaService.club_annual_rankings.update.mockResolvedValue({});
-
       await service.recalculateRankings();
 
-      // All three ranking records should be updated with rank positions
+      expect(mockPrismaService.$executeRaw).toHaveBeenCalled();
+      expect(
+        mockPrismaService.club_annual_rankings.findMany,
+      ).not.toHaveBeenCalledWith(
+        expect.objectContaining({ where: { ecclesiastical_year_id: 2026 } }),
+      );
       expect(
         mockPrismaService.club_annual_rankings.update,
-      ).toHaveBeenCalledTimes(3);
+      ).not.toHaveBeenCalled();
 
-      const updateCalls =
-        mockPrismaService.club_annual_rankings.update.mock.calls.map(
-          ([call]) => ({
-            ranking_id: call.where.ranking_id,
-            rank_position: call.data.rank_position,
-          }),
-        );
-
-      // Dense ranking: r-1 and r-2 tied → both rank 1; r-3 is next → rank 2 (not 3)
-      const r1 = updateCalls.find((c) => c.ranking_id === 'r-1');
-      const r2 = updateCalls.find((c) => c.ranking_id === 'r-2');
-      const r3 = updateCalls.find((c) => c.ranking_id === 'r-3');
-
-      expect(r1?.rank_position).toBe(1);
-      expect(r2?.rank_position).toBe(1);
-      expect(r3?.rank_position).toBe(2); // dense: 2, not 3
+      const [sqlParts, yearId] =
+        mockPrismaService.$executeRaw.mock.calls.at(-1)!;
+      const sql = Array.from(sqlParts as TemplateStringsArray).join(' ');
+      expect(yearId).toBe(2026);
+      expect(sql).toContain('DENSE_RANK() OVER');
+      expect(sql).toContain('PARTITION BY');
+      expect(sql).toContain('local_field_id');
+      expect(sql).toContain('composite_score_pct DESC');
     });
 
     it('should handle max_points boundary (points equal to max_points still qualify) for legacy categories', async () => {
@@ -713,6 +883,7 @@ describe('RankingsService', () => {
       {
         ranking_id: 'r-1',
         rank_position: 1,
+        club_enrollment_id: 'enroll-1',
         club_type_id: 2,
         ecclesiastical_year_id: 2026,
         award_category_id: null,
@@ -725,6 +896,7 @@ describe('RankingsService', () => {
         evidence_score_pct: 95,
         composite_score_pct: 82,
         composite_calculated_at: new Date('2026-01-15T10:00:00Z'),
+        hierarchy_context: { local_field_id: 10 },
         award_category: null,
         club_enrollment: {
           club_section: {
@@ -735,6 +907,7 @@ describe('RankingsService', () => {
       {
         ranking_id: 'r-2',
         rank_position: 2,
+        club_enrollment_id: 'enroll-2',
         club_type_id: 2,
         ecclesiastical_year_id: 2026,
         award_category_id: null,
@@ -747,6 +920,7 @@ describe('RankingsService', () => {
         evidence_score_pct: 70,
         composite_score_pct: 60,
         composite_calculated_at: null,
+        hierarchy_context: { local_field_id: 10 },
         award_category: null,
         club_enrollment: {
           club_section: {
@@ -767,6 +941,22 @@ describe('RankingsService', () => {
       expect(result[0].rank_position).toBe(1);
       expect(result[0].club_name).toBe('Club Alfa');
       expect(result[1].rank_position).toBe(2);
+    });
+
+    it('should include identifiers required by ranking detail links', async () => {
+      mockPrismaService.club_annual_rankings.findMany.mockResolvedValue(
+        mockRankingRecords,
+      );
+
+      const result = await service.getRankings(2, 2026);
+
+      expect(result[0]).toEqual(
+        expect.objectContaining({
+          club_enrollment_id: 'enroll-1',
+          ecclesiastical_year_id: 2026,
+          local_field_id: 10,
+        }),
+      );
     });
 
     it('should include component and composite score fields in each entry', async () => {
@@ -846,6 +1036,24 @@ describe('RankingsService', () => {
       ).toHaveBeenCalledWith(
         expect.objectContaining({
           where: expect.objectContaining({ award_category_id: 'cat-gold' }),
+        }),
+      );
+    });
+
+    it('should filter by local_field_id when provided', async () => {
+      mockPrismaService.club_annual_rankings.findMany.mockResolvedValue(
+        mockRankingRecords,
+      );
+
+      await service.getRankings(2, 2026, undefined, 10);
+
+      expect(
+        mockPrismaService.club_annual_rankings.findMany,
+      ).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            hierarchy_context: { local_field_id: 10 },
+          }),
         }),
       );
     });
@@ -1133,6 +1341,20 @@ describe('RankingsService', () => {
       expect(mockPrismaService.enrollmentRanking.upsert).toHaveBeenCalledTimes(
         1,
       );
+      expect(mockHierarchyService.snapshotForClub).toHaveBeenCalledWith(
+        10,
+        expect.any(Date),
+      );
+      expect(mockPrismaService.enrollmentRanking.upsert).toHaveBeenCalledWith(
+        expect.objectContaining({
+          create: expect.objectContaining({
+            hierarchy_context_id: 'ctx-snapshot-1',
+          }),
+          update: expect.objectContaining({
+            hierarchy_context_id: 'ctx-snapshot-1',
+          }),
+        }),
+      );
     });
 
     it('recalculateSectionAggregates: per-section error skips', async () => {
@@ -1157,6 +1379,16 @@ describe('RankingsService', () => {
 
       // Only the successful section triggers an upsert
       expect(mockPrismaService.sectionRanking.upsert).toHaveBeenCalledTimes(1);
+      expect(mockPrismaService.sectionRanking.upsert).toHaveBeenCalledWith(
+        expect.objectContaining({
+          create: expect.objectContaining({
+            hierarchy_context_id: 'ctx-snapshot-1',
+          }),
+          update: expect.objectContaining({
+            hierarchy_context_id: 'ctx-snapshot-1',
+          }),
+        }),
+      );
     });
   });
 
@@ -1294,10 +1526,19 @@ describe('RankingsService', () => {
         mockPrismaService.enrollmentRanking.aggregate,
       ).not.toHaveBeenCalled();
 
-      // findMany has no last_progress_change filter
+      // findMany has no last_progress_change filter and skips historical certificates
       const findManyCall =
         mockPrismaService.enrollments.findMany.mock.calls[0][0];
       expect(findManyCall.where).not.toHaveProperty('last_progress_change');
+      expect(findManyCall.where.record_kind).toBe('OPERATIONAL');
+      expect(
+        mockPrismaService.enrollmentRanking.deleteMany,
+      ).toHaveBeenCalledWith({
+        where: {
+          ecclesiastical_year_id: 2026,
+          enrollment: { record_kind: 'HISTORICAL_CERTIFICATE' },
+        },
+      });
 
       // Both enrollments processed
       expect(mockPrismaService.enrollmentRanking.upsert).toHaveBeenCalledTimes(
@@ -1324,6 +1565,7 @@ describe('RankingsService', () => {
           where: expect.objectContaining({
             ecclesiastical_year_id: 2026,
             active: true,
+            record_kind: 'OPERATIONAL',
             class_id: { in: [5] },
             last_progress_change: { gt: prevRecalc },
           }),
@@ -1354,6 +1596,10 @@ describe('RankingsService', () => {
       expect(sqlStrings).toContain('NULLS LAST');
       expect(sqlStrings).toContain('enrollment_rankings');
       expect(sqlStrings).toContain('ecclesiastical_year_id');
+      // Members are listed per section, so each section ranks from 1.
+      expect(sqlStrings).toMatch(
+        /PARTITION BY club_id, club_section_id, ecclesiastical_year_id/,
+      );
       // Verify yearId 2026 is passed as a bound parameter (second element of call args)
       expect(callArgs[1]).toBe(2026);
     });
@@ -1373,6 +1619,120 @@ describe('RankingsService', () => {
       expect(sqlStrings).toContain('section_rankings');
       expect(sqlStrings).toContain('ecclesiastical_year_id');
       expect(callArgs[1]).toBe(2026);
+    });
+  });
+
+  describe('enqueueRecalculation', () => {
+    it('enqueues a club-only job when Redis is available', async () => {
+      const add = jest.fn().mockResolvedValue({ id: 'job-1' });
+      (service as any).rankingsQueue = { add };
+      mockPrismaService.ecclesiastical_years.findUnique.mockResolvedValue(
+        mockActiveYear,
+      );
+
+      await expect(
+        service.enqueueRecalculation({ yearId: 2026 }),
+      ).resolves.toEqual({
+        queued: true,
+        ecclesiastical_year_id: 2026,
+      });
+
+      expect(add).toHaveBeenCalledWith(
+        'rankings.recalculate',
+        expect.objectContaining({
+          yearId: 2026,
+        }),
+        expect.objectContaining({ attempts: 5 }),
+      );
+      expect(add.mock.calls[0][1].includeMemberRankings).toBeUndefined();
+      expect(mockProgressSnapshot.refreshYear).not.toHaveBeenCalled();
+    });
+
+    it('refreshes the progress snapshot after the inline club run (no Redis)', async () => {
+      (service as any).rankingsQueue = null;
+      mockProgressSnapshot.refreshYear.mockReset();
+      const order: string[] = [];
+      jest
+        .spyOn(service, 'recalculateRankings')
+        .mockImplementation(async () => {
+          order.push('club');
+          return { updated: 4 };
+        });
+      mockProgressSnapshot.refreshYear.mockImplementation(async () => {
+        order.push('snapshot');
+        return { yearId: 2026, upserted: 2, deleted: 0, failed: 0 };
+      });
+      mockPrismaService.ecclesiastical_years.findUnique.mockResolvedValue(
+        mockActiveYear,
+      );
+
+      await expect(
+        service.enqueueRecalculation({ yearId: 2026 }),
+      ).resolves.toEqual(
+        expect.objectContaining({ queued: false, rankings_updated: 4 }),
+      );
+      expect(order).toEqual(['club', 'snapshot']);
+      expect(mockProgressSnapshot.refreshYear).toHaveBeenCalledWith(2026);
+    });
+
+    it('keeps the inline club result when the snapshot refresh throws', async () => {
+      (service as any).rankingsQueue = null;
+      mockProgressSnapshot.refreshYear.mockReset();
+      jest
+        .spyOn(service, 'recalculateRankings')
+        .mockResolvedValue({ updated: 4 });
+      mockProgressSnapshot.refreshYear.mockRejectedValue(new Error('boom'));
+      mockPrismaService.ecclesiastical_years.findUnique.mockResolvedValue(
+        mockActiveYear,
+      );
+
+      await expect(
+        service.enqueueRecalculation({ yearId: 2026 }),
+      ).resolves.toEqual(
+        expect.objectContaining({ queued: false, rankings_updated: 4 }),
+      );
+    });
+
+    it('refreshes the progress snapshot in the cron fallback (no Redis)', async () => {
+      (service as any).rankingsQueue = null;
+      mockProgressSnapshot.refreshYear.mockReset();
+      jest
+        .spyOn(service, 'recalculateRankings')
+        .mockResolvedValue({ updated: 1 });
+      mockProgressSnapshot.refreshYear.mockResolvedValue({
+        yearId: 2026,
+        upserted: 1,
+        deleted: 0,
+        failed: 0,
+      });
+
+      await service.handleRankingsRecalculation();
+
+      expect(mockProgressSnapshot.refreshYear).toHaveBeenCalledWith(undefined);
+    });
+
+    it('enqueues includeMemberRankings for the member HTTP path', async () => {
+      const add = jest.fn().mockResolvedValue({ id: 'job-1' });
+      (service as any).rankingsQueue = { add };
+      mockPrismaService.ecclesiastical_years.findUnique.mockResolvedValue(
+        mockActiveYear,
+      );
+
+      await service.enqueueRecalculation({
+        yearId: 2026,
+        mode: 'delta',
+        includeMemberRankings: true,
+      });
+
+      expect(add).toHaveBeenCalledWith(
+        'rankings.recalculate',
+        expect.objectContaining({
+          yearId: 2026,
+          mode: 'delta',
+          includeMemberRankings: true,
+        }),
+        expect.any(Object),
+      );
     });
   });
 });

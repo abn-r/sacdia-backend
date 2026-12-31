@@ -9,12 +9,12 @@ import {
   Put,
   Request,
   UseGuards,
-  ParseUUIDPipe,
   Query,
   ParseIntPipe,
   DefaultValuePipe,
   ParseEnumPipe,
 } from '@nestjs/common';
+import { ParseUuidParamPipe } from '../common/pipes/parse-uuid-param.pipe';
 import { AppBadRequestException } from '../common/errors/app.exception';
 import { ErrorCode } from '../common/errors/error-codes';
 import {
@@ -33,10 +33,14 @@ import {
   IsOptional,
   IsObject,
   IsBoolean,
+  IsIn,
+  MaxLength,
 } from 'class-validator';
+import { FCM_TOKEN_KINDS, type FcmTokenKind } from './fcm-targets';
 import {
   AuthorizationResource,
   RequirePermissions,
+  SkipPermissions,
 } from '../common/decorators';
 import {
   JwtAuthGuard,
@@ -44,6 +48,7 @@ import {
   PermissionsGuard,
 } from '../common/guards';
 import { NOTIFICATION_CATEGORIES } from './notification-categories.constants';
+import { ActingScope } from '../auth/acting-for/acting-scope.decorator';
 
 enum ClubInstanceType {
   adventurers = 'adventurers',
@@ -57,13 +62,11 @@ class UpdatePreferenceDto {
   declare enabled: boolean;
 }
 
-class SendNotificationDto {
+/** Club send from the app: only the title is capped (DB VarChar(255)). */
+class ClubNotificationDto {
   @IsString()
   @IsNotEmpty()
-  declare userId: string;
-
-  @IsString()
-  @IsNotEmpty()
+  @MaxLength(255)
   declare title: string;
 
   @IsString()
@@ -75,24 +78,15 @@ class SendNotificationDto {
   data?: Record<string, string>;
 }
 
-class BroadcastNotificationDto {
-  @IsString()
-  @IsNotEmpty()
-  declare title: string;
-
-  @IsString()
-  @IsNotEmpty()
-  declare body: string;
-
-  @IsObject()
-  @IsOptional()
-  data?: Record<string, string>;
-}
-
-class RegisterFcmTokenDto {
+export class RegisterFcmTokenDto {
   @IsString()
   @IsNotEmpty()
   declare token: string;
+
+  /** What `token` holds. Omitted by old app versions: a registration token. */
+  @IsIn(FCM_TOKEN_KINDS)
+  @IsOptional()
+  kind?: FcmTokenKind;
 
   @IsString()
   @IsOptional()
@@ -110,52 +104,27 @@ class RegisterFcmTokenDto {
 export class NotificationsController {
   constructor(
     private notificationsService: NotificationsService,
-    private fcmTokensService: FcmTokensService,
     private preferencesService: NotificationPreferencesService,
   ) {}
 
-  @Post('send')
-  @RequirePermissions('notifications:send')
-  @AuthorizationResource({ type: 'global' })
-  @ApiOperation({ summary: 'Send notification to specific user' })
-  @ApiResponse({ status: 201, description: 'Notification queued' })
-  @ApiResponse({ status: 401, description: 'Missing or invalid JWT' })
-  @ApiResponse({ status: 403, description: 'Insufficient permissions — requires notifications:send' })
-  async sendToUser(@Body() dto: SendNotificationDto, @Request() req) {
-    return this.notificationsService.sendToUser(
-      dto,
-      req.user.sub,
-      'admin:manual_send',
-    );
-  }
-
-  @Post('broadcast')
-  @RequirePermissions('notifications:broadcast')
-  @AuthorizationResource({ type: 'global' })
-  @ApiOperation({ summary: 'Send notification to all users' })
-  @ApiResponse({ status: 201, description: 'Broadcast queued' })
-  @ApiResponse({ status: 401, description: 'Missing or invalid JWT' })
-  @ApiResponse({ status: 403, description: 'Insufficient permissions — requires notifications:broadcast' })
-  async broadcast(@Body() dto: BroadcastNotificationDto, @Request() req) {
-    return this.notificationsService.broadcast(
-      dto,
-      req.user.sub,
-      'admin:broadcast',
-    );
-  }
-
   @Post('club/:instanceType/:instanceId')
   @RequirePermissions('notifications:club')
-  @AuthorizationResource({ type: 'active_assignment' }) // TODO(rbac): verify notifications:club is club-scoped in seed
+  @AuthorizationResource({
+    type: 'active_assignment',
+    bind: [{ kind: 'club_section', source: 'param', field: 'instanceId' }],
+  })
   @ApiOperation({ summary: 'Send notification to club members' })
   @ApiResponse({ status: 201, description: 'Club notification queued' })
   @ApiResponse({ status: 401, description: 'Missing or invalid JWT' })
-  @ApiResponse({ status: 403, description: 'Insufficient permissions — requires notifications:club' })
+  @ApiResponse({
+    status: 403,
+    description: 'Insufficient permissions — requires notifications:club',
+  })
   async sendToClub(
     @Param('instanceType', new ParseEnumPipe(ClubInstanceType))
     instanceType: ClubInstanceType,
     @Param('instanceId', ParseIntPipe) instanceId: number,
-    @Body() dto: BroadcastNotificationDto,
+    @Body() dto: ClubNotificationDto,
     @Request() req,
   ) {
     return this.notificationsService.sendToClubMembers(
@@ -163,18 +132,45 @@ export class NotificationsController {
       dto,
       req.user.sub,
       'admin:club_send',
+      instanceType,
     );
   }
 
-  @RequirePermissions('notifications:send')
   @Get('history')
-  @ApiResponse({ status: 200, description: 'Paginated notification audit log' })
+  @ActingScope('self:read')
+  @SkipPermissions()
+  @ApiResponse({
+    status: 200,
+    description:
+      "Paginated inbox of the caller (every role, admins included). Items { delivery_id, read_at, created_at, log_id, title, body, type, target_type, target_id, source }; `target_id` is the club section id for target_type club_section | section_role (the app uses it to open the right section), the recipient's own user id for target_type user, and null for any other target type.",
+    schema: {
+      example: {
+        data: [
+          {
+            delivery_id: '3f1c0f6e-0a57-4a53-9d0c-6f1f4b0d2a11',
+            read_at: null,
+            created_at: '2026-10-28T15:04:00.000Z',
+            log_id: 412,
+            title: 'Nueva persona esperando aprobación',
+            body: 'Hay una solicitud de membresía lista para revisar en tu sección.',
+            type: 'SECTION_ROLE',
+            target_type: 'section_role',
+            target_id: '166',
+            source: 'membership_requests:new_request',
+          },
+        ],
+        total: 1,
+        page: 1,
+        limit: 20,
+        totalPages: 1,
+      },
+    },
+  })
   @ApiResponse({ status: 401, description: 'Missing or invalid JWT' })
-  @ApiResponse({ status: 403, description: 'Insufficient permissions — requires notifications:send' })
   @ApiOperation({
     summary: 'Get paginated notification history',
     description:
-      'Admins see notification audit logs scoped to their territory/scope; super-admin receives the unfiltered audit trail. Regular users see only their own notifications (target_type=user).',
+      'Every caller sees only their own inbox (notification_deliveries), admins included. The send audit lives under /admin/notifications/sends.',
   })
   async getHistory(
     @Query('page', new DefaultValuePipe(1), ParseIntPipe) page: number,
@@ -194,6 +190,8 @@ export class NotificationsController {
   // ---------------------------------------------------------------------------
 
   @Get('unread-count')
+  @ActingScope('self:read')
+  @SkipPermissions()
   @UseGuards(JwtAuthGuard)
   @ApiResponse({ status: 401, description: 'Missing or invalid JWT' })
   @ApiOperation({
@@ -211,6 +209,8 @@ export class NotificationsController {
   }
 
   @Patch('read-all')
+  @ActingScope('self:read')
+  @SkipPermissions()
   @UseGuards(JwtAuthGuard)
   @ApiResponse({ status: 401, description: 'Missing or invalid JWT' })
   @ApiOperation({
@@ -228,6 +228,8 @@ export class NotificationsController {
   }
 
   @Patch(':deliveryId/read')
+  @ActingScope('self:read')
+  @SkipPermissions()
   @UseGuards(JwtAuthGuard)
   @ApiOperation({
     summary: 'Mark a single notification delivery as read',
@@ -244,7 +246,7 @@ export class NotificationsController {
     description: 'Delivery not found or not owned by caller',
   })
   async markRead(
-    @Param('deliveryId', ParseUUIDPipe) deliveryId: string,
+    @Param('deliveryId', ParseUuidParamPipe) deliveryId: string,
     @Request() req,
   ) {
     return this.notificationsService.markDeliveryRead(deliveryId, req.user.sub);
@@ -255,6 +257,7 @@ export class NotificationsController {
   // ---------------------------------------------------------------------------
 
   @Get('preferences')
+  @SkipPermissions()
   @UseGuards(JwtAuthGuard)
   @ApiResponse({ status: 200, description: 'User notification preferences' })
   @ApiResponse({ status: 401, description: 'Missing or invalid JWT' })
@@ -271,6 +274,7 @@ export class NotificationsController {
   }
 
   @Put('preferences/:category')
+  @SkipPermissions()
   @UseGuards(JwtAuthGuard)
   @ApiResponse({ status: 200, description: 'Preference updated' })
   @ApiResponse({ status: 400, description: 'Invalid notification category' })
@@ -302,6 +306,7 @@ export class NotificationsController {
 @ApiBearerAuth()
 @UseGuards(JwtAuthGuard)
 @Controller('fcm-tokens')
+@SkipPermissions()
 export class FcmTokensController {
   constructor(private fcmTokensService: FcmTokensService) {}
 
@@ -327,7 +332,7 @@ export class FcmTokensController {
   @ApiResponse({ status: 401, description: 'Missing or invalid JWT' })
   @ApiResponse({ status: 404, description: 'Token record not found' })
   async unregisterToken(
-    @Param('id', ParseUUIDPipe) id: string,
+    @Param('id', ParseUuidParamPipe) id: string,
     @Request() req,
   ) {
     return this.fcmTokensService.unregisterTokenById(id, req.user.sub);
@@ -344,11 +349,17 @@ export class FcmTokensController {
   // Backwards compatible endpoint for admin/owner access
   @Get('user/:userId')
   @UseGuards(OwnerOrAdminGuard)
-  @ApiOperation({ summary: 'Get FCM tokens by user ID (owner/admin only)' })
+  @ApiOperation({
+    summary:
+      'Get FCM tokens by user ID (owner or admin/assistant-admin/super-admin)',
+  })
   @ApiResponse({ status: 200, description: 'List of FCM tokens for user' })
   @ApiResponse({ status: 401, description: 'Missing or invalid JWT' })
-  @ApiResponse({ status: 403, description: 'Forbidden — must be owner or admin' })
-  async getUserTokens(@Param('userId', ParseUUIDPipe) userId: string) {
+  @ApiResponse({
+    status: 403,
+    description: 'Forbidden — must be owner or admin',
+  })
+  async getUserTokens(@Param('userId', ParseUuidParamPipe) userId: string) {
     return this.fcmTokensService.getUserTokens(userId);
   }
 }

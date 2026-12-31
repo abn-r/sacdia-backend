@@ -20,21 +20,6 @@
  *   PATCH  /admin/class-sections/:id
  *   DELETE /admin/class-sections/:id
  *
- *   GET    /admin/folders
- *   POST   /admin/folders
- *   PATCH  /admin/folders/:id
- *   DELETE /admin/folders/:id
- *
- *   GET    /admin/folder-modules
- *   POST   /admin/folder-modules
- *   PATCH  /admin/folder-modules/:id
- *   DELETE /admin/folder-modules/:id
- *
- *   GET    /admin/folder-sections
- *   POST   /admin/folder-sections
- *   PATCH  /admin/folder-sections/:id
- *   DELETE /admin/folder-sections/:id
- *
  *   GET    /admin/finance-categories
  *   POST   /admin/finance-categories
  *   PATCH  /admin/finance-categories/:id
@@ -67,13 +52,20 @@ import {
   Post,
   Query,
   Req,
+  UploadedFile,
   UseGuards,
+  UseInterceptors,
 } from '@nestjs/common';
+import { FileInterceptor } from '@nestjs/platform-express';
+import 'multer';
 import type { Request as ExpressRequest } from 'express';
 import {
   ApiBearerAuth,
+  ApiBody,
+  ApiConsumes,
   ApiOperation,
   ApiQuery,
+  ApiResponse,
   ApiTags,
 } from '@nestjs/swagger';
 import {
@@ -87,6 +79,7 @@ import {
   PermissionsGuard,
 } from '../common/guards';
 import { AdminPhaseECatalogsService } from './admin-phase-e-catalogs.service';
+import { HonorAssetsService } from './honor-assets.service';
 import {
   CreateClassDto,
   UpdateClassDto,
@@ -94,12 +87,6 @@ import {
   UpdateClassModuleDto,
   CreateClassSectionDto,
   UpdateClassSectionDto,
-  CreateFolderDto,
-  UpdateFolderDto,
-  CreateFolderModuleDto,
-  UpdateFolderModuleDto,
-  CreateFolderSectionDto,
-  UpdateFolderSectionDto,
   CreateFinanceCategoryDto,
   UpdateFinanceCategoryDto,
   CreateInventoryCategoryDto,
@@ -108,16 +95,26 @@ import {
   UpdateHonorCatalogDto,
   CreateMasterHonorDto,
   UpdateMasterHonorDto,
+  CreateClassHonorDto,
+  UpdateClassHonorDto,
+  CreateClassPrerequisiteDto,
+  UploadHonorAssetQueryDto,
 } from './dto/phase-e-catalogs.dto';
+import { GlobalRole } from '../common/authorization/roles';
+import { canChangeCatalogStatus } from './catalog-status.policy';
+import { filterBySearch } from '../common/search/accent-insensitive';
 
 @ApiTags('Admin - Phase E Catalogs (i18n)')
 @ApiBearerAuth()
 @UseGuards(JwtAuthGuard, GlobalRolesGuard, PermissionsGuard)
-@GlobalRoles('admin', 'super-admin')
+@GlobalRoles(GlobalRole.ADMIN, GlobalRole.SUPER_ADMIN)
 @AuthorizationResource({ type: 'global' })
 @Controller('admin')
 export class AdminPhaseECatalogsController {
-  constructor(private readonly catalogsService: AdminPhaseECatalogsService) {}
+  constructor(
+    private readonly catalogsService: AdminPhaseECatalogsService,
+    private readonly honorAssets: HonorAssetsService,
+  ) {}
 
   private getActorId(
     request: ExpressRequest & { user: { sub: string } },
@@ -134,8 +131,12 @@ export class AdminPhaseECatalogsController {
   @ApiOperation({
     summary: 'List all classes with their full translations (admin editor)',
   })
-  async findAllClasses() {
-    const data = await this.catalogsService.findAllClasses();
+  async findAllClasses(@Query('search') search?: string) {
+    const data = filterBySearch(
+      await this.catalogsService.findAllClasses(),
+      search,
+      (item) => [item.name],
+    );
     return { status: 'success', data };
   }
 
@@ -165,6 +166,7 @@ export class AdminPhaseECatalogsController {
       id,
       dto,
       this.getActorId(req),
+      canChangeCatalogStatus(req, { deletePermission: 'catalogs:delete' }),
     );
     return { status: 'success', data };
   }
@@ -178,6 +180,160 @@ export class AdminPhaseECatalogsController {
   ) {
     const data = await this.catalogsService.deleteClass(
       id,
+      this.getActorId(req),
+    );
+    return { status: 'success', data };
+  }
+
+  // ==========================================================================
+  // CLASS HONORS  →  /admin/classes/:classId/honors
+  // ==========================================================================
+
+  @Get('classes/:classId/honors')
+  @RequirePermissions('catalogs:read')
+  @ApiOperation({
+    summary: 'List class-honor relations for a class (includes inactive)',
+  })
+  @ApiQuery({
+    name: 'active',
+    required: false,
+    type: Boolean,
+    description: 'Optional filter by active flag',
+  })
+  async findClassHonors(
+    @Param('classId', ParseIntPipe) classId: number,
+    @Query('active') active?: string,
+  ) {
+    const activeFilter =
+      active === undefined
+        ? undefined
+        : active === 'true'
+          ? true
+          : active === 'false'
+            ? false
+            : undefined;
+    const data = await this.catalogsService.findClassHonors(
+      classId,
+      activeFilter,
+    );
+    return { status: 'success', data };
+  }
+
+  @Post('classes/:classId/honors')
+  @RequirePermissions('catalogs:create')
+  @ApiOperation({ summary: 'Create a class-honor relation' })
+  async createClassHonor(
+    @Param('classId', ParseIntPipe) classId: number,
+    @Body() dto: CreateClassHonorDto,
+    @Req() req: ExpressRequest & { user: { sub: string } },
+  ) {
+    const data = await this.catalogsService.createClassHonor(
+      classId,
+      dto,
+      this.getActorId(req),
+    );
+    return { status: 'success', data };
+  }
+
+  @Patch('classes/:classId/honors/:classHonorId')
+  @RequirePermissions('catalogs:update')
+  @ApiOperation({
+    summary: 'Update class-honor module assignment (null clears the module)',
+  })
+  async updateClassHonor(
+    @Param('classId', ParseIntPipe) classId: number,
+    @Param('classHonorId', ParseIntPipe) classHonorId: number,
+    @Body() dto: UpdateClassHonorDto,
+    @Req() req: ExpressRequest & { user: { sub: string } },
+  ) {
+    const data = await this.catalogsService.updateClassHonor(
+      classId,
+      classHonorId,
+      dto,
+      this.getActorId(req),
+    );
+    return { status: 'success', data };
+  }
+
+  @Delete('classes/:classId/honors/:classHonorId')
+  @RequirePermissions('catalogs:delete')
+  @ApiOperation({ summary: 'Soft-delete a class-honor relation' })
+  async deleteClassHonor(
+    @Param('classId', ParseIntPipe) classId: number,
+    @Param('classHonorId', ParseIntPipe) classHonorId: number,
+    @Req() req: ExpressRequest & { user: { sub: string } },
+  ) {
+    const data = await this.catalogsService.deleteClassHonor(
+      classId,
+      classHonorId,
+      this.getActorId(req),
+    );
+    return { status: 'success', data };
+  }
+
+  // ==========================================================================
+  // CLASS PREREQUISITES  →  /admin/classes/:classId/prerequisites
+  // ==========================================================================
+
+  @Get('classes/:classId/prerequisites')
+  @RequirePermissions('catalogs:read')
+  @ApiOperation({
+    summary: 'List class prerequisites (includes inactive)',
+  })
+  @ApiQuery({
+    name: 'active',
+    required: false,
+    type: Boolean,
+    description: 'Optional filter by active flag',
+  })
+  async findClassPrerequisites(
+    @Param('classId', ParseIntPipe) classId: number,
+    @Query('active') active?: string,
+  ) {
+    const activeFilter =
+      active === undefined
+        ? undefined
+        : active === 'true'
+          ? true
+          : active === 'false'
+            ? false
+            : undefined;
+    const data = await this.catalogsService.findClassPrerequisites(
+      classId,
+      activeFilter,
+    );
+    return { status: 'success', data };
+  }
+
+  @Post('classes/:classId/prerequisites')
+  @RequirePermissions('catalogs:create')
+  @ApiOperation({
+    summary: 'Create a class prerequisite with cycle validation',
+  })
+  async createClassPrerequisite(
+    @Param('classId', ParseIntPipe) classId: number,
+    @Body() dto: CreateClassPrerequisiteDto,
+    @Req() req: ExpressRequest & { user: { sub: string } },
+  ) {
+    const data = await this.catalogsService.createClassPrerequisite(
+      classId,
+      dto,
+      this.getActorId(req),
+    );
+    return { status: 'success', data };
+  }
+
+  @Delete('classes/:classId/prerequisites/:prerequisiteId')
+  @RequirePermissions('catalogs:delete')
+  @ApiOperation({ summary: 'Soft-delete a class prerequisite' })
+  async deleteClassPrerequisite(
+    @Param('classId', ParseIntPipe) classId: number,
+    @Param('prerequisiteId', ParseIntPipe) prerequisiteId: number,
+    @Req() req: ExpressRequest & { user: { sub: string } },
+  ) {
+    const data = await this.catalogsService.deleteClassPrerequisite(
+      classId,
+      prerequisiteId,
       this.getActorId(req),
     );
     return { status: 'success', data };
@@ -199,9 +355,16 @@ export class AdminPhaseECatalogsController {
     type: Number,
     description: 'Filter by class_id',
   })
-  async findAllClassModules(@Query('classId') classId?: string) {
-    const data = await this.catalogsService.findAllClassModules(
-      classId ? Number(classId) : undefined,
+  async findAllClassModules(
+    @Query('classId') classId?: string,
+    @Query('search') search?: string,
+  ) {
+    const data = filterBySearch(
+      await this.catalogsService.findAllClassModules(
+        classId ? Number(classId) : undefined,
+      ),
+      search,
+      (item) => [item.name],
     );
     return { status: 'success', data };
   }
@@ -234,6 +397,7 @@ export class AdminPhaseECatalogsController {
       id,
       dto,
       this.getActorId(req),
+      canChangeCatalogStatus(req, { deletePermission: 'catalogs:delete' }),
     );
     return { status: 'success', data };
   }
@@ -268,9 +432,16 @@ export class AdminPhaseECatalogsController {
     type: Number,
     description: 'Filter by module_id',
   })
-  async findAllClassSections(@Query('moduleId') moduleId?: string) {
-    const data = await this.catalogsService.findAllClassSections(
-      moduleId ? Number(moduleId) : undefined,
+  async findAllClassSections(
+    @Query('moduleId') moduleId?: string,
+    @Query('search') search?: string,
+  ) {
+    const data = filterBySearch(
+      await this.catalogsService.findAllClassSections(
+        moduleId ? Number(moduleId) : undefined,
+      ),
+      search,
+      (item) => [item.name],
     );
     return { status: 'success', data };
   }
@@ -305,6 +476,7 @@ export class AdminPhaseECatalogsController {
       id,
       dto,
       this.getActorId(req),
+      canChangeCatalogStatus(req, { deletePermission: 'catalogs:delete' }),
     );
     return { status: 'success', data };
   }
@@ -324,206 +496,6 @@ export class AdminPhaseECatalogsController {
   }
 
   // ==========================================================================
-  // FOLDERS  →  /admin/folders
-  // ==========================================================================
-
-  @Get('folders')
-  @RequirePermissions('catalogs:read')
-  @ApiOperation({
-    summary: 'List all folders with their full translations (admin editor)',
-  })
-  async findAllFolders() {
-    const data = await this.catalogsService.findAllFolders();
-    return { status: 'success', data };
-  }
-
-  @Post('folders')
-  @RequirePermissions('catalogs:create')
-  @ApiOperation({ summary: 'Create a folder with optional translations' })
-  async createFolder(
-    @Body() dto: CreateFolderDto,
-    @Req() req: ExpressRequest & { user: { sub: string } },
-  ) {
-    const data = await this.catalogsService.createFolder(
-      dto,
-      this.getActorId(req),
-    );
-    return { status: 'success', data };
-  }
-
-  @Patch('folders/:id')
-  @RequirePermissions('catalogs:update')
-  @ApiOperation({ summary: 'Update a folder and upsert/delete translations' })
-  async updateFolder(
-    @Param('id', ParseIntPipe) id: number,
-    @Body() dto: UpdateFolderDto,
-    @Req() req: ExpressRequest & { user: { sub: string } },
-  ) {
-    const data = await this.catalogsService.updateFolder(
-      id,
-      dto,
-      this.getActorId(req),
-    );
-    return { status: 'success', data };
-  }
-
-  @Delete('folders/:id')
-  @RequirePermissions('catalogs:delete')
-  @ApiOperation({ summary: 'Soft-delete a folder (active = false)' })
-  async deleteFolder(
-    @Param('id', ParseIntPipe) id: number,
-    @Req() req: ExpressRequest & { user: { sub: string } },
-  ) {
-    const data = await this.catalogsService.deleteFolder(
-      id,
-      this.getActorId(req),
-    );
-    return { status: 'success', data };
-  }
-
-  // ==========================================================================
-  // FOLDER MODULES  →  /admin/folder-modules
-  // ==========================================================================
-
-  @Get('folder-modules')
-  @RequirePermissions('catalogs:read')
-  @ApiOperation({
-    summary:
-      'List all folder modules with their full translations (admin editor)',
-  })
-  @ApiQuery({
-    name: 'folderId',
-    required: false,
-    type: Number,
-    description: 'Filter by folder_id',
-  })
-  async findAllFolderModules(@Query('folderId') folderId?: string) {
-    const data = await this.catalogsService.findAllFolderModules(
-      folderId ? Number(folderId) : undefined,
-    );
-    return { status: 'success', data };
-  }
-
-  @Post('folder-modules')
-  @RequirePermissions('catalogs:create')
-  @ApiOperation({
-    summary: 'Create a folder module with optional translations',
-  })
-  async createFolderModule(
-    @Body() dto: CreateFolderModuleDto,
-    @Req() req: ExpressRequest & { user: { sub: string } },
-  ) {
-    const data = await this.catalogsService.createFolderModule(
-      dto,
-      this.getActorId(req),
-    );
-    return { status: 'success', data };
-  }
-
-  @Patch('folder-modules/:id')
-  @RequirePermissions('catalogs:update')
-  @ApiOperation({
-    summary: 'Update a folder module and upsert/delete translations',
-  })
-  async updateFolderModule(
-    @Param('id', ParseIntPipe) id: number,
-    @Body() dto: UpdateFolderModuleDto,
-    @Req() req: ExpressRequest & { user: { sub: string } },
-  ) {
-    const data = await this.catalogsService.updateFolderModule(
-      id,
-      dto,
-      this.getActorId(req),
-    );
-    return { status: 'success', data };
-  }
-
-  @Delete('folder-modules/:id')
-  @RequirePermissions('catalogs:delete')
-  @ApiOperation({ summary: 'Soft-delete a folder module (active = false)' })
-  async deleteFolderModule(
-    @Param('id', ParseIntPipe) id: number,
-    @Req() req: ExpressRequest & { user: { sub: string } },
-  ) {
-    const data = await this.catalogsService.deleteFolderModule(
-      id,
-      this.getActorId(req),
-    );
-    return { status: 'success', data };
-  }
-
-  // ==========================================================================
-  // FOLDER SECTIONS  →  /admin/folder-sections
-  // ==========================================================================
-
-  @Get('folder-sections')
-  @RequirePermissions('catalogs:read')
-  @ApiOperation({
-    summary:
-      'List all folder sections with their full translations (admin editor)',
-  })
-  @ApiQuery({
-    name: 'moduleId',
-    required: false,
-    type: Number,
-    description: 'Filter by module_id (folder_module_id)',
-  })
-  async findAllFolderSections(@Query('moduleId') moduleId?: string) {
-    const data = await this.catalogsService.findAllFolderSections(
-      moduleId ? Number(moduleId) : undefined,
-    );
-    return { status: 'success', data };
-  }
-
-  @Post('folder-sections')
-  @RequirePermissions('catalogs:create')
-  @ApiOperation({
-    summary: 'Create a folder section with optional translations',
-  })
-  async createFolderSection(
-    @Body() dto: CreateFolderSectionDto,
-    @Req() req: ExpressRequest & { user: { sub: string } },
-  ) {
-    const data = await this.catalogsService.createFolderSection(
-      dto,
-      this.getActorId(req),
-    );
-    return { status: 'success', data };
-  }
-
-  @Patch('folder-sections/:id')
-  @RequirePermissions('catalogs:update')
-  @ApiOperation({
-    summary: 'Update a folder section and upsert/delete translations',
-  })
-  async updateFolderSection(
-    @Param('id', ParseIntPipe) id: number,
-    @Body() dto: UpdateFolderSectionDto,
-    @Req() req: ExpressRequest & { user: { sub: string } },
-  ) {
-    const data = await this.catalogsService.updateFolderSection(
-      id,
-      dto,
-      this.getActorId(req),
-    );
-    return { status: 'success', data };
-  }
-
-  @Delete('folder-sections/:id')
-  @RequirePermissions('catalogs:delete')
-  @ApiOperation({ summary: 'Soft-delete a folder section (active = false)' })
-  async deleteFolderSection(
-    @Param('id', ParseIntPipe) id: number,
-    @Req() req: ExpressRequest & { user: { sub: string } },
-  ) {
-    const data = await this.catalogsService.deleteFolderSection(
-      id,
-      this.getActorId(req),
-    );
-    return { status: 'success', data };
-  }
-
-  // ==========================================================================
   // FINANCE CATEGORIES  →  /admin/finance-categories
   // ==========================================================================
 
@@ -533,8 +505,12 @@ export class AdminPhaseECatalogsController {
     summary:
       'List all finance categories with their full translations (admin editor)',
   })
-  async findAllFinanceCategories() {
-    const data = await this.catalogsService.findAllFinanceCategories();
+  async findAllFinanceCategories(@Query('search') search?: string) {
+    const data = filterBySearch(
+      await this.catalogsService.findAllFinanceCategories(),
+      search,
+      (item) => [item.name],
+    );
     return { status: 'success', data };
   }
 
@@ -568,6 +544,7 @@ export class AdminPhaseECatalogsController {
       id,
       dto,
       this.getActorId(req),
+      canChangeCatalogStatus(req, { deletePermission: 'catalogs:delete' }),
     );
     return { status: 'success', data };
   }
@@ -596,8 +573,12 @@ export class AdminPhaseECatalogsController {
     summary:
       'List all inventory categories with their full translations (admin editor)',
   })
-  async findAllInventoryCategories() {
-    const data = await this.catalogsService.findAllInventoryCategories();
+  async findAllInventoryCategories(@Query('search') search?: string) {
+    const data = filterBySearch(
+      await this.catalogsService.findAllInventoryCategories(),
+      search,
+      (item) => [item.name],
+    );
     return { status: 'success', data };
   }
 
@@ -631,6 +612,7 @@ export class AdminPhaseECatalogsController {
       id,
       dto,
       this.getActorId(req),
+      canChangeCatalogStatus(req, { deletePermission: 'catalogs:delete' }),
     );
     return { status: 'success', data };
   }
@@ -661,8 +643,53 @@ export class AdminPhaseECatalogsController {
   @ApiOperation({
     summary: 'List all honors with their full translations (admin editor)',
   })
-  async findAllHonors() {
-    const data = await this.catalogsService.findAllHonors();
+  async findAllHonors(@Query('search') search?: string) {
+    const data = filterBySearch(
+      await this.catalogsService.findAllHonors(),
+      search,
+      (item) => [item.name],
+    );
+    return { status: 'success', data };
+  }
+
+  /**
+   * Uploads an honor image or material PDF and returns its public URL. The
+   * form saves that URL with create or update, so it also works before the
+   * honor exists. Either honors:create or honors:update allows it.
+   */
+  @Post('honors-catalog/assets')
+  @RequirePermissions({
+    permissions: ['honors:create', 'honors:update'],
+    mode: 'any',
+  })
+  @UseInterceptors(
+    FileInterceptor('file', { limits: { fileSize: 10 * 1024 * 1024 } }),
+  )
+  @ApiConsumes('multipart/form-data')
+  @ApiOperation({
+    summary: 'Upload an honor image or material PDF',
+    description:
+      'kind=image: PNG, JPEG or WebP up to 5 MB. kind=material: PDF up to 10 MB. The MIME must match the file bytes. Returns the public URL to save in honor_image or material_url.',
+  })
+  @ApiQuery({ name: 'kind', enum: ['image', 'material'] })
+  @ApiBody({
+    schema: {
+      type: 'object',
+      required: ['file'],
+      properties: { file: { type: 'string', format: 'binary' } },
+    },
+  })
+  @ApiResponse({ status: 201, description: '{ kind, url, key }' })
+  @ApiResponse({
+    status: 400,
+    description:
+      'HONOR_ASSET_FILE_REQUIRED, FILE_TYPE_INVALID or HONOR_FILE_TOO_LARGE',
+  })
+  async uploadHonorAsset(
+    @Query() query: UploadHonorAssetQueryDto,
+    @UploadedFile() file: Express.Multer.File | undefined,
+  ) {
+    const data = await this.honorAssets.upload(query.kind, file);
     return { status: 'success', data };
   }
 
@@ -692,6 +719,7 @@ export class AdminPhaseECatalogsController {
       id,
       dto,
       this.getActorId(req),
+      canChangeCatalogStatus(req, { deletePermission: 'honors:delete' }),
     );
     return { status: 'success', data };
   }
@@ -720,8 +748,12 @@ export class AdminPhaseECatalogsController {
     summary:
       'List all master honors with their full translations (admin editor)',
   })
-  async findAllMasterHonors() {
-    const data = await this.catalogsService.findAllMasterHonors();
+  async findAllMasterHonors(@Query('search') search?: string) {
+    const data = filterBySearch(
+      await this.catalogsService.findAllMasterHonors(),
+      search,
+      (item) => [item.name],
+    );
     return { status: 'success', data };
   }
 
@@ -753,6 +785,7 @@ export class AdminPhaseECatalogsController {
       id,
       dto,
       this.getActorId(req),
+      canChangeCatalogStatus(req, { deletePermission: 'honors:delete' }),
     );
     return { status: 'success', data };
   }
@@ -765,6 +798,22 @@ export class AdminPhaseECatalogsController {
     @Req() req: ExpressRequest & { user: { sub: string } },
   ) {
     const data = await this.catalogsService.deleteMasterHonor(
+      id,
+      this.getActorId(req),
+    );
+    return { status: 'success', data };
+  }
+
+  @Post('master-honors/:id/recalculate')
+  @RequirePermissions('honors:update')
+  @ApiOperation({
+    summary: 'Queue recalculation of affected users for one master honor',
+  })
+  async recalculateMasterHonor(
+    @Param('id', ParseIntPipe) id: number,
+    @Req() req: ExpressRequest & { user: { sub: string } },
+  ) {
+    const data = await this.catalogsService.recalculateMasterHonor(
       id,
       this.getActorId(req),
     );

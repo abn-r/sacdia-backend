@@ -6,6 +6,11 @@ import {
   FILE_STORAGE_SERVICE,
   StorageBucketAlias,
 } from '../common/services/file-storage.service';
+import { SeverityLevel } from './dto/update-user-medical.dto';
+import { ActingForCache } from '../auth/acting-for/acting-for.cache';
+import { CountryAgePolicyService } from '../common/age/country-age-policy.service';
+import { RegistrationAgeBlockService } from '../common/age/registration-age-block.service';
+import { AuthorizationContextService } from '../common/services/authorization-context.service';
 
 describe('UsersService', () => {
   let service: UsersService;
@@ -79,6 +84,23 @@ describe('UsersService', () => {
       findFirst: jest.fn(),
       findUnique: jest.fn(),
     },
+    account: {
+      count: jest.fn(),
+    },
+    guardianships: {
+      count: jest.fn(),
+    },
+    supervised_logins: {
+      createMany: jest.fn(),
+    },
+  };
+
+  const mockActingForCache = {
+    bump: jest.fn().mockResolvedValue(undefined),
+  };
+
+  const mockAuthorizationContext = {
+    invalidateUserAuthorizationCache: jest.fn().mockResolvedValue(undefined),
   };
 
   const mockFileStorageService = {
@@ -93,7 +115,21 @@ describe('UsersService', () => {
     ),
   };
 
+  const mockAgeBlock = {
+    isBlocked: jest.fn(),
+    block: jest.fn(),
+  };
+
+  const mockCountryAgePolicy = {
+    getPolicy: jest.fn(),
+  };
+
   beforeEach(async () => {
+    mockCountryAgePolicy.getPolicy.mockResolvedValue({
+      minSelfLoginAge: 13,
+      ageOfMajority: 18,
+      timeZone: 'America/Mexico_City',
+    });
     transactionMock = createTransactionMock();
     mockPrismaService.$transaction.mockImplementation(
       (
@@ -108,6 +144,13 @@ describe('UsersService', () => {
         UsersService,
         { provide: PrismaService, useValue: mockPrismaService },
         { provide: FILE_STORAGE_SERVICE, useValue: mockFileStorageService },
+        { provide: CountryAgePolicyService, useValue: mockCountryAgePolicy },
+        { provide: RegistrationAgeBlockService, useValue: mockAgeBlock },
+        { provide: ActingForCache, useValue: mockActingForCache },
+        {
+          provide: AuthorizationContextService,
+          useValue: mockAuthorizationContext,
+        },
       ],
     }).compile();
 
@@ -123,45 +166,38 @@ describe('UsersService', () => {
   });
 
   describe('getAllergies', () => {
-    it('should return active allergies as a flat list', async () => {
+    it('should return active allergies with severity as a flat list', async () => {
       mockPrismaService.users.findUnique.mockResolvedValue({ user_id: 'u1' });
       mockPrismaService.users_allergies.findMany.mockResolvedValue([
         {
           allergy_id: 2,
-          allergies: {
-            name: 'Polen',
-          },
+          severity: SeverityLevel.leve,
+          allergies: { name: 'Polen' },
         },
         {
           allergy_id: 9,
-          allergies: {
-            name: 'Lactosa',
-          },
+          severity: SeverityLevel.alta,
+          allergies: { name: 'Lactosa' },
         },
       ]);
 
       const result = await service.getAllergies('u1');
 
       expect(mockPrismaService.users_allergies.findMany).toHaveBeenCalledWith({
-        where: {
-          user_id: 'u1',
-          active: true,
-        },
+        where: { user_id: 'u1', active: true },
         select: {
           allergy_id: true,
-          allergies: {
-            select: {
-              name: true,
-            },
-          },
+          other_text: true,
+          severity: true,
+          allergies: { select: { name: true } },
         },
         orderBy: { allergy_id: 'asc' },
       });
       expect(result).toEqual({
         status: 'success',
         data: [
-          { allergy_id: 2, name: 'Polen' },
-          { allergy_id: 9, name: 'Lactosa' },
+          { allergy_id: 2, name: 'Polen', severity: SeverityLevel.leve },
+          { allergy_id: 9, name: 'Lactosa', severity: SeverityLevel.alta },
         ],
       });
     });
@@ -186,45 +222,29 @@ describe('UsersService', () => {
   });
 
   describe('getDiseases', () => {
-    it('should return active diseases as a flat list', async () => {
+    it('should return active diseases with since_year as a flat list', async () => {
       mockPrismaService.users.findUnique.mockResolvedValue({ user_id: 'u1' });
       mockPrismaService.users_diseases.findMany.mockResolvedValue([
-        {
-          disease_id: 4,
-          diseases: {
-            name: 'Asma',
-          },
-        },
-        {
-          disease_id: 8,
-          diseases: {
-            name: 'Diabetes',
-          },
-        },
+        { disease_id: 4, since_year: 2015, diseases: { name: 'Asma' } },
+        { disease_id: 8, since_year: null, diseases: { name: 'Diabetes' } },
       ]);
 
       const result = await service.getDiseases('u1');
 
       expect(mockPrismaService.users_diseases.findMany).toHaveBeenCalledWith({
-        where: {
-          user_id: 'u1',
-          active: true,
-        },
+        where: { user_id: 'u1', active: true },
         select: {
           disease_id: true,
-          diseases: {
-            select: {
-              name: true,
-            },
-          },
+          since_year: true,
+          diseases: { select: { name: true } },
         },
         orderBy: { disease_id: 'asc' },
       });
       expect(result).toEqual({
         status: 'success',
         data: [
-          { disease_id: 4, name: 'Asma' },
-          { disease_id: 8, name: 'Diabetes' },
+          { disease_id: 4, name: 'Asma', since_year: 2015 },
+          { disease_id: 8, name: 'Diabetes', since_year: null },
         ],
       });
     });
@@ -249,30 +269,34 @@ describe('UsersService', () => {
   });
 
   describe('getMedicines', () => {
-    it('should return active medicines as a flat list', async () => {
+    it('should return active medicines with dose as a flat list', async () => {
       mockPrismaService.users.findUnique.mockResolvedValue({ user_id: 'u1' });
       mockPrismaService.users_medicines.findMany.mockResolvedValue([
         {
           medicine_id: 3,
-          medicines: {
-            name: 'Ibuprofeno',
-          },
+          dose: '5 mg cada 8 hs',
+          medicines: { name: 'Ibuprofeno' },
         },
-        {
-          medicine_id: 9,
-          medicines: {
-            name: 'Paracetamol',
-          },
-        },
+        { medicine_id: 9, dose: null, medicines: { name: 'Paracetamol' } },
       ]);
 
       const result = await service.getMedicines('u1');
 
+      expect(mockPrismaService.users_medicines.findMany).toHaveBeenCalledWith({
+        where: { user_id: 'u1', active: true },
+        select: {
+          medicine_id: true,
+          other_text: true,
+          dose: true,
+          medicines: { select: { name: true } },
+        },
+        orderBy: { medicine_id: 'asc' },
+      });
       expect(result).toEqual({
         status: 'success',
         data: [
-          { medicine_id: 3, name: 'Ibuprofeno' },
-          { medicine_id: 9, name: 'Paracetamol' },
+          { medicine_id: 3, name: 'Ibuprofeno', dose: '5 mg cada 8 hs' },
+          { medicine_id: 9, name: 'Paracetamol', dose: null },
         ],
       });
     });
@@ -289,7 +313,7 @@ describe('UsersService', () => {
   });
 
   describe('updateMedicines', () => {
-    it('should replace the active medicines set for a user', async () => {
+    it('should replace the active medicines set for a user with dose', async () => {
       mockPrismaService.users.findUnique.mockResolvedValue({ user_id: 'u1' });
       mockPrismaService.medicines.findMany.mockResolvedValue([
         { medicine_id: 3 },
@@ -298,44 +322,71 @@ describe('UsersService', () => {
       transactionMock.users_medicines.findMany.mockResolvedValue([
         {
           medicine_id: 3,
-          medicines: {
-            name: 'Ibuprofeno',
-            description: 'Analgésico',
-          },
+          dose: '5 mg cada 8 hs',
+          medicines: { name: 'Ibuprofeno' },
         },
-        {
-          medicine_id: 7,
-          medicines: {
-            name: 'Paracetamol',
-            description: 'Antipirético',
-          },
-        },
+        { medicine_id: 7, dose: null, medicines: { name: 'Paracetamol' } },
       ]);
 
       const result = await service.updateMedicines('u1', {
-        medicine_ids: [3, 7],
+        medicines: [{ id: 3, dose: '5 mg cada 8 hs' }, { id: 7 }],
       });
 
       expect(result).toEqual({
         status: 'success',
         data: [
-          {
-            medicine_id: 3,
-            medicines: {
-              name: 'Ibuprofeno',
-              description: 'Analgésico',
-            },
-          },
-          {
-            medicine_id: 7,
-            medicines: {
-              name: 'Paracetamol',
-              description: 'Antipirético',
-            },
-          },
+          { medicine_id: 3, name: 'Ibuprofeno', dose: '5 mg cada 8 hs' },
+          { medicine_id: 7, name: 'Paracetamol', dose: null },
         ],
         message: 'Medicamentos actualizados exitosamente',
       });
+    });
+
+    it('should store NULL dose when dose is omitted', async () => {
+      mockPrismaService.users.findUnique.mockResolvedValue({ user_id: 'u1' });
+      mockPrismaService.medicines.findMany.mockResolvedValue([
+        { medicine_id: 3 },
+      ]);
+      transactionMock.users_medicines.findFirst.mockResolvedValue(null);
+      transactionMock.users_medicines.findMany.mockResolvedValue([
+        { medicine_id: 3, dose: null, medicines: { name: 'Ibuprofeno' } },
+      ]);
+
+      await service.updateMedicines('u1', { medicines: [{ id: 3 }] });
+
+      expect(transactionMock.users_medicines.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({ dose: null }),
+        }),
+      );
+    });
+
+    it('should store the text of the "Otro" entry with its dose', async () => {
+      mockPrismaService.users.findUnique.mockResolvedValue({ user_id: 'u1' });
+      mockPrismaService.medicines.findMany.mockResolvedValue([
+        { medicine_id: 99, is_other: true },
+      ]);
+      transactionMock.users_medicines.findFirst.mockResolvedValue(null);
+      transactionMock.users_medicines.findMany.mockResolvedValue([
+        {
+          medicine_id: 99,
+          dose: '5 ml',
+          other_text: 'Jarabe de hedera',
+          medicines: { name: 'Otro' },
+        },
+      ]);
+
+      const result = await service.updateMedicines('u1', {
+        medicines: [{ id: 99, dose: '5 ml', other_text: 'Jarabe de hedera' }],
+      });
+
+      expect(transactionMock.users_medicines.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          dose: '5 ml',
+          other_text: 'Jarabe de hedera',
+        }),
+      });
+      expect(result.data[0].name).toBe('Jarabe de hedera');
     });
 
     it('should reject invalid or inactive medicines', async () => {
@@ -345,8 +396,116 @@ describe('UsersService', () => {
       ]);
 
       await expect(
-        service.updateMedicines('u1', { medicine_ids: [3, 99] }),
+        service.updateMedicines('u1', {
+          medicines: [{ id: 3, dose: '5 mg' }, { id: 99 }],
+        }),
       ).rejects.toMatchObject({ code: ErrorCode.USER_MEDICINE_INVALID });
+    });
+  });
+
+  describe('updateAllergies', () => {
+    it('should replace the active allergies set with severity per entry', async () => {
+      mockPrismaService.users.findUnique.mockResolvedValue({ user_id: 'u1' });
+      mockPrismaService.allergies.findMany.mockResolvedValue([
+        { allergy_id: 1 },
+        { allergy_id: 3 },
+      ]);
+      transactionMock.users_allergies.findFirst.mockResolvedValue(null);
+      transactionMock.users_allergies.findMany.mockResolvedValue([
+        {
+          allergy_id: 1,
+          severity: SeverityLevel.alta,
+          allergies: { name: 'Polen' },
+        },
+        {
+          allergy_id: 3,
+          severity: SeverityLevel.media,
+          allergies: { name: 'Penicilina' },
+        },
+      ]);
+
+      const result = await service.updateAllergies('u1', {
+        allergies: [
+          { id: 1, severity: SeverityLevel.alta },
+          { id: 3, severity: SeverityLevel.media },
+        ],
+      });
+
+      expect(result).toEqual({
+        status: 'success',
+        data: [
+          { allergy_id: 1, name: 'Polen', severity: SeverityLevel.alta },
+          { allergy_id: 3, name: 'Penicilina', severity: SeverityLevel.media },
+        ],
+        message: 'Alergias actualizadas exitosamente',
+      });
+    });
+
+    it('should persist severity on newly created allergy row', async () => {
+      mockPrismaService.users.findUnique.mockResolvedValue({ user_id: 'u1' });
+      mockPrismaService.allergies.findMany.mockResolvedValue([
+        { allergy_id: 5 },
+      ]);
+      transactionMock.users_allergies.findFirst.mockResolvedValue(null);
+      transactionMock.users_allergies.findMany.mockResolvedValue([
+        {
+          allergy_id: 5,
+          severity: SeverityLevel.alta,
+          allergies: { name: 'Latex' },
+        },
+      ]);
+
+      await service.updateAllergies('u1', {
+        allergies: [{ id: 5, severity: SeverityLevel.alta }],
+      });
+
+      expect(transactionMock.users_allergies.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({ severity: SeverityLevel.alta }),
+        }),
+      );
+    });
+  });
+
+  describe('updateDiseases', () => {
+    it('should replace the active diseases set with since_year per entry', async () => {
+      mockPrismaService.users.findUnique.mockResolvedValue({ user_id: 'u1' });
+      mockPrismaService.diseases.findMany.mockResolvedValue([
+        { disease_id: 4 },
+      ]);
+      transactionMock.users_diseases.findFirst.mockResolvedValue(null);
+      transactionMock.users_diseases.findMany.mockResolvedValue([
+        { disease_id: 4, since_year: 2018, diseases: { name: 'Asma' } },
+      ]);
+
+      const result = await service.updateDiseases('u1', {
+        diseases: [{ id: 4, since_year: 2018 }],
+      });
+
+      expect(result).toEqual({
+        status: 'success',
+        data: [{ disease_id: 4, name: 'Asma', since_year: 2018 }],
+        message: 'Enfermedades actualizadas exitosamente',
+      });
+    });
+
+    it('should store NULL since_year when since_year is omitted', async () => {
+      mockPrismaService.users.findUnique.mockResolvedValue({ user_id: 'u1' });
+      mockPrismaService.diseases.findMany.mockResolvedValue([
+        { disease_id: 4 },
+      ]);
+      transactionMock.users_diseases.findFirst.mockResolvedValue(null);
+      transactionMock.users_diseases.findMany.mockResolvedValue([
+        { disease_id: 4, since_year: null, diseases: { name: 'Asma' } },
+      ]);
+
+      await service.updateDiseases('u1', { diseases: [{ id: 4 }] });
+
+      expect(transactionMock.users_diseases.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({ since_year: null }),
+        }),
+      );
     });
   });
 
@@ -388,10 +547,7 @@ describe('UsersService', () => {
           },
         ]
       >;
-      const removeAllergyCall = removeAllergyCalls[0]?.[0] as {
-        where: { user_id: string; allergy_id: number; active: boolean };
-        data: { active: boolean; modified_at: Date };
-      };
+      const removeAllergyCall = removeAllergyCalls[0]?.[0];
 
       expect(removeAllergyCall.where).toEqual({
         user_id: 'u1',
@@ -440,10 +596,7 @@ describe('UsersService', () => {
           },
         ]
       >;
-      const removeDiseaseCall = removeDiseaseCalls[0]?.[0] as {
-        where: { user_id: string; disease_id: number; active: boolean };
-        data: { active: boolean; modified_at: Date };
-      };
+      const removeDiseaseCall = removeDiseaseCalls[0]?.[0];
 
       expect(removeDiseaseCall.where).toEqual({
         user_id: 'u1',
@@ -488,10 +641,7 @@ describe('UsersService', () => {
           },
         ]
       >;
-      const updateCall = updateCalls[0]?.[0] as {
-        where: { user_id: string };
-        data: { user_image: string };
-      };
+      const updateCall = updateCalls[0]?.[0];
 
       expect(mockFileStorageService.upload).toHaveBeenCalledWith(
         StorageBucketAlias.USER_PROFILES,
@@ -507,6 +657,9 @@ describe('UsersService', () => {
       );
       expect(result.status).toBe('success');
       expect(result.data.url).toContain('https://cdn.r2.example/');
+      expect(
+        mockAuthorizationContext.invalidateUserAuthorizationCache,
+      ).toHaveBeenCalledWith('u1');
     });
 
     it('should abort DB update when R2 upload fails', async () => {
@@ -605,6 +758,9 @@ describe('UsersService', () => {
         status: 'success',
         message: 'Foto de perfil eliminada exitosamente',
       });
+      expect(
+        mockAuthorizationContext.invalidateUserAuthorizationCache,
+      ).toHaveBeenCalledWith('u1');
     });
 
     it('should restore DB value when R2 deletion fails', async () => {
@@ -739,7 +895,7 @@ describe('UsersService', () => {
       });
     });
 
-    it('TC-F04 - fallback: returns original URL when signed URL generation fails', async () => {
+    it('TC-F04 - fallback: returns no image when signed URL generation fails', async () => {
       const storedUrl = 'https://cdn.r2.example/user-profiles/photo-u1.jpeg';
       mockPrismaService.users.findUnique.mockResolvedValue({
         ...baseUserRow,
@@ -751,8 +907,60 @@ describe('UsersService', () => {
 
       const result = await service.findOne('u1');
 
-      // The service catches the error and returns the original value
-      expect(result.data.user_image).toBe(storedUrl);
+      // The bucket is private: the stored value would be a dead link
+      expect(result.data.user_image).toBeNull();
+    });
+
+    it('TC-F05 - a linked device never selects the blood type', async () => {
+      mockPrismaService.users.findUnique.mockResolvedValue({
+        ...baseUserRow,
+        user_image: null,
+      });
+
+      await service.findOne('u1', { withoutHealth: true });
+
+      expect(mockPrismaService.users.findUnique).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          select: expect.objectContaining({ blood: false }),
+        }),
+      );
+    });
+
+    it('a basic read selects no contact, birthday, baptism or blood data', async () => {
+      mockPrismaService.users.findUnique.mockResolvedValue({
+        ...baseUserRow,
+        user_image: null,
+      });
+
+      await service.findOne('u1', { basicOnly: true });
+
+      expect(mockPrismaService.users.findUnique).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          select: expect.objectContaining({
+            name: true,
+            email: false,
+            birthday: false,
+            baptism: false,
+            baptism_date: false,
+            blood: false,
+          }),
+        }),
+      );
+    });
+
+    it('TC-F06 - everyone else still gets the blood type', async () => {
+      mockPrismaService.users.findUnique.mockResolvedValue({
+        ...baseUserRow,
+        user_image: null,
+      });
+
+      await service.findOne('u1');
+
+      expect(mockPrismaService.users.findUnique).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          select: expect.objectContaining({ blood: true }),
+        }),
+      );
     });
   });
 
@@ -763,6 +971,7 @@ describe('UsersService', () => {
   describe('update', () => {
     const existingUser = {
       user_id: 'u1',
+      email: 'self@example.com',
       country_id: 1,
       union_id: 2,
       local_field_id: 3,
@@ -808,6 +1017,426 @@ describe('UsersService', () => {
       );
       expect(result.status).toBe('success');
       expect(result.message).toBe('Usuario actualizado exitosamente');
+      // /auth/me serves the profile from the cached authorization context.
+      expect(
+        mockAuthorizationContext.invalidateUserAuthorizationCache,
+      ).toHaveBeenCalledWith('u1');
+    });
+
+    describe('date-only inputs (QA BUG-4)', () => {
+      // The DTO documents YYYY-MM-DD, but Prisma rejects a date-only string for
+      // a DateTime column: the raw string made PATCH /users/:id a 500.
+      beforeEach(() => {
+        mockPrismaService.users.findUnique.mockResolvedValue(existingUser);
+        mockPrismaService.users.update.mockResolvedValue(updatedUserRow);
+        mockPrismaService.unions.findUnique.mockResolvedValue({
+          union_id: 2,
+          country_id: 1,
+        });
+        mockPrismaService.local_fields.findUnique.mockResolvedValue({
+          local_field_id: 3,
+          union_id: 2,
+        });
+        mockPrismaService.account.count.mockResolvedValue(1);
+      });
+
+      it('sends a YYYY-MM-DD birthday to Prisma as a UTC-midnight Date', async () => {
+        await service.update(
+          'u1',
+          { birthday: '2000-01-15' },
+          { sub: 'u1', kind: 'user' },
+        );
+
+        const data = mockPrismaService.users.update.mock.calls[0][0].data;
+        expect(data.birthday).toEqual(new Date('2000-01-15T00:00:00.000Z'));
+      });
+
+      it('sends a YYYY-MM-DD baptism_date as a UTC-midnight Date too', async () => {
+        await service.update('u1', {
+          baptism: true,
+          baptism_date: '2015-06-20',
+        });
+
+        const data = mockPrismaService.users.update.mock.calls[0][0].data;
+        expect(data.baptism_date).toEqual(new Date('2015-06-20T00:00:00.000Z'));
+      });
+
+      it('keeps the instant of a full ISO date-time (what the app sends)', async () => {
+        await service.update('u1', { birthday: '2000-01-15T06:00:00.000Z' });
+
+        const data = mockPrismaService.users.update.mock.calls[0][0].data;
+        expect(data.birthday).toEqual(new Date('2000-01-15T06:00:00.000Z'));
+      });
+
+      it('leaves the other fields as they were sent', async () => {
+        await service.update('u1', { gender: 'M' });
+
+        const data = mockPrismaService.users.update.mock.calls[0][0].data;
+        expect(data).toEqual({ gender: 'M' });
+      });
+    });
+
+    describe('self-edit birthday age gate (FP-24)', () => {
+      const yearsAgo = (years: number, extraDays = 0): string => {
+        const d = new Date();
+        d.setUTCFullYear(d.getUTCFullYear() - years);
+        d.setUTCDate(d.getUTCDate() + extraDays);
+        return d.toISOString().slice(0, 10);
+      };
+      const selfUser = { sub: 'u1', kind: 'user' as const };
+
+      beforeEach(() => {
+        mockPrismaService.users.findUnique.mockResolvedValue(existingUser);
+        mockPrismaService.users.update.mockResolvedValue(updatedUserRow);
+        mockPrismaService.unions.findUnique.mockResolvedValue({
+          union_id: 2,
+          country_id: 1,
+        });
+        mockPrismaService.local_fields.findUnique.mockResolvedValue({
+          local_field_id: 3,
+          union_id: 2,
+        });
+        mockPrismaService.account.count.mockResolvedValue(1);
+        mockAgeBlock.isBlocked.mockResolvedValue(false);
+        mockAgeBlock.block.mockResolvedValue(undefined);
+      });
+
+      it('blocks an account holder setting a 10-year-old birthday and saves nothing', async () => {
+        await expect(
+          service.update('u1', { birthday: yearsAgo(10) }, selfUser),
+        ).rejects.toMatchObject({
+          code: ErrorCode.USER_SELF_ACCOUNT_BELOW_MINIMUM_AGE,
+          status: 422,
+        });
+        expect(mockPrismaService.users.update).not.toHaveBeenCalled();
+      });
+
+      it('under-age self edit sets the email block before rejecting', async () => {
+        mockAgeBlock.isBlocked.mockResolvedValue(false);
+        await expect(
+          service.update('u1', { birthday: yearsAgo(10) }, selfUser),
+        ).rejects.toMatchObject({
+          code: ErrorCode.USER_SELF_ACCOUNT_BELOW_MINIMUM_AGE,
+        });
+        expect(mockAgeBlock.block).toHaveBeenCalledWith(existingUser.email);
+      });
+
+      it('a blocked email is refused even with an adult birthday', async () => {
+        mockAgeBlock.isBlocked.mockResolvedValue(true);
+        await expect(
+          service.update('u1', { birthday: yearsAgo(30) }, selfUser),
+        ).rejects.toMatchObject({
+          code: ErrorCode.USER_SELF_ACCOUNT_BELOW_MINIMUM_AGE,
+          status: 422,
+        });
+        expect(mockAgeBlock.isBlocked).toHaveBeenCalledWith(existingUser.email);
+        expect(mockPrismaService.users.update).not.toHaveBeenCalled();
+      });
+
+      it('re-sending the stored birthday is never refused by the email lock', async () => {
+        // Anyone can lock an email they know; a normal profile save that
+        // carries the unchanged birthday must still go through.
+        mockPrismaService.users.findUnique.mockResolvedValue({
+          ...existingUser,
+          birthday: new Date('2000-03-15'),
+        });
+        mockAgeBlock.isBlocked.mockImplementation(
+          async (email: string | null) => email === existingUser.email,
+        );
+        await service.update('u1', { birthday: '2000-03-15' }, selfUser);
+        expect(mockAgeBlock.isBlocked).not.toHaveBeenCalledWith(
+          existingUser.email,
+        );
+        expect(mockPrismaService.users.update).toHaveBeenCalled();
+      });
+
+      it('an adult birthday does not set the block', async () => {
+        await service.update('u1', { birthday: yearsAgo(30) }, selfUser);
+        expect(mockAgeBlock.block).not.toHaveBeenCalled();
+      });
+
+      it('guardian-acting edits are not gated by the email block', async () => {
+        mockAgeBlock.isBlocked.mockResolvedValue(true);
+        await service.update(
+          'u1',
+          { birthday: yearsAgo(10) },
+          { sub: 'u1', kind: 'guardian_acting' },
+        );
+        expect(mockAgeBlock.isBlocked).not.toHaveBeenCalled();
+        expect(mockAgeBlock.block).not.toHaveBeenCalled();
+      });
+
+      it('gates an unknown-age account (social sign-up before step 2) the same way: a 10-year-old birthday is 422', async () => {
+        await expect(
+          service.update(
+            'u1',
+            { birthday: yearsAgo(10) },
+            { sub: 'u1', kind: 'age_unknown_user' },
+          ),
+        ).rejects.toMatchObject({
+          code: ErrorCode.USER_SELF_ACCOUNT_BELOW_MINIMUM_AGE,
+          status: 422,
+        });
+        expect(mockPrismaService.users.update).not.toHaveBeenCalled();
+      });
+
+      it('an unknown-age account saving a 15-year-old birthday bumps the principal epoch (teen_pending right away)', async () => {
+        await service.update(
+          'u1',
+          { birthday: yearsAgo(15) },
+          { sub: 'u1', kind: 'age_unknown_user' },
+        );
+        expect(mockPrismaService.users.update).toHaveBeenCalled();
+        expect(mockActingForCache.bump).toHaveBeenCalledWith('u1');
+      });
+
+      it('allows an account holder aged 13 or more', async () => {
+        await service.update('u1', { birthday: yearsAgo(13, -1) }, selfUser);
+        expect(mockPrismaService.users.update).toHaveBeenCalled();
+      });
+
+      it('uses the user country policy (min 16 blocks a 14-year-old)', async () => {
+        mockCountryAgePolicy.getPolicy.mockResolvedValue({
+          minSelfLoginAge: 16,
+          ageOfMajority: 18,
+          timeZone: 'America/Mexico_City',
+        });
+
+        await expect(
+          service.update('u1', { birthday: yearsAgo(14) }, selfUser),
+        ).rejects.toMatchObject({
+          code: ErrorCode.USER_SELF_ACCOUNT_BELOW_MINIMUM_AGE,
+        });
+        expect(mockCountryAgePolicy.getPolicy).toHaveBeenCalledWith(1);
+      });
+
+      it('does not block a guardian acting for a dependent', async () => {
+        await service.update(
+          'u1',
+          { birthday: yearsAgo(10) },
+          { sub: 'u1', kind: 'guardian_acting' },
+        );
+        expect(mockPrismaService.users.update).toHaveBeenCalled();
+        expect(mockPrismaService.account.count).not.toHaveBeenCalled();
+      });
+
+      it('does not block a third party editing another user (admin)', async () => {
+        await service.update(
+          'u1',
+          { birthday: yearsAgo(10) },
+          { sub: 'admin-1', kind: 'user' },
+        );
+        expect(mockPrismaService.users.update).toHaveBeenCalled();
+      });
+
+      it('does not block a target without an account (dependent)', async () => {
+        mockPrismaService.account.count.mockResolvedValue(0);
+
+        await service.update('u1', { birthday: yearsAgo(10) }, selfUser);
+        expect(mockPrismaService.users.update).toHaveBeenCalled();
+      });
+
+      it('does not run when no birthday is submitted or no actor is provided', async () => {
+        await service.update('u1', { gender: 'M' }, selfUser);
+        await service.update('u1', { birthday: yearsAgo(10) });
+        expect(mockPrismaService.account.count).not.toHaveBeenCalled();
+      });
+    });
+
+    describe('supervised birthday lock and supervision sync (phase 3a)', () => {
+      const yearsAgo = (years: number, extraDays = 0): string => {
+        const d = new Date();
+        d.setUTCFullYear(d.getUTCFullYear() - years);
+        d.setUTCDate(d.getUTCDate() + extraDays);
+        return d.toISOString().slice(0, 10);
+      };
+      const teenSelf = { sub: 'u1', kind: 'supervised_user' as const };
+
+      beforeEach(() => {
+        mockPrismaService.users.findUnique.mockResolvedValue(existingUser);
+        mockPrismaService.unions.findUnique.mockResolvedValue({
+          union_id: 2,
+          country_id: 1,
+        });
+        mockPrismaService.local_fields.findUnique.mockResolvedValue({
+          local_field_id: 3,
+          union_id: 2,
+        });
+        mockPrismaService.account.count.mockResolvedValue(1);
+        mockPrismaService.guardianships.count.mockResolvedValue(0);
+        mockPrismaService.supervised_logins.createMany.mockResolvedValue({
+          count: 1,
+        });
+        mockPrismaService.users.update.mockImplementation(
+          ({ data }: { data: { birthday?: string } }) =>
+            Promise.resolve({
+              ...updatedUserRow,
+              birthday: data.birthday
+                ? new Date(data.birthday)
+                : updatedUserRow.birthday,
+            }),
+        );
+      });
+
+      it('blocks a supervised teen changing THEIR OWN birthday with 422 and saves nothing', async () => {
+        await expect(
+          service.update('u1', { birthday: yearsAgo(20) }, teenSelf),
+        ).rejects.toMatchObject({
+          code: ErrorCode.USER_BIRTHDAY_CHANGE_REQUIRES_GUARDIAN,
+          status: 422,
+        });
+        expect(mockPrismaService.users.update).not.toHaveBeenCalled();
+        expect(mockActingForCache.bump).not.toHaveBeenCalled();
+      });
+
+      it('lets a supervised teen re-send their UNCHANGED birthday (post-registration step 2 save)', async () => {
+        const birthday = yearsAgo(15);
+        mockPrismaService.users.findUnique.mockResolvedValue({
+          ...existingUser,
+          birthday: new Date(`${birthday}T00:00:00.000Z`),
+        });
+
+        await service.update('u1', { birthday, gender: 'M' }, teenSelf);
+
+        expect(mockPrismaService.users.update).toHaveBeenCalled();
+      });
+
+      it('still blocks a supervised teen whose stored birthday is unknown', async () => {
+        mockPrismaService.users.findUnique.mockResolvedValue({
+          ...existingUser,
+          birthday: null,
+        });
+
+        await expect(
+          service.update('u1', { birthday: yearsAgo(15) }, teenSelf),
+        ).rejects.toMatchObject({
+          code: ErrorCode.USER_BIRTHDAY_CHANGE_REQUIRES_GUARDIAN,
+        });
+      });
+
+      it('lets a supervised teen edit anything else (no birthday in the body)', async () => {
+        await service.update('u1', { gender: 'F' }, teenSelf);
+        expect(mockPrismaService.users.update).toHaveBeenCalled();
+        expect(mockActingForCache.bump).not.toHaveBeenCalled();
+      });
+
+      it('lets an admin correct the birthday of a teen', async () => {
+        await service.update(
+          'u1',
+          { birthday: yearsAgo(15) },
+          { sub: 'admin-1', kind: 'user' },
+        );
+        expect(mockPrismaService.users.update).toHaveBeenCalled();
+      });
+
+      it('bumps the epoch after ANY successful birthday change', async () => {
+        await service.update(
+          'u1',
+          { birthday: yearsAgo(30) },
+          { sub: 'u1', kind: 'user' },
+        );
+        expect(mockActingForCache.bump).toHaveBeenCalledWith('u1');
+      });
+
+      it('creates the self_registered supervised row (clock starts now) when an account holder enters 13-17', async () => {
+        await service.update(
+          'u1',
+          { birthday: yearsAgo(15) },
+          { sub: 'u1', kind: 'user' },
+        );
+
+        expect(
+          mockPrismaService.supervised_logins.createMany,
+        ).toHaveBeenCalledWith({
+          data: [
+            {
+              user_id: 'u1',
+              method: 'email',
+              origin: 'self_registered',
+              password_set_by: 'self',
+              pending_since: expect.any(Date),
+            },
+          ],
+          skipDuplicates: true,
+        });
+      });
+
+      it('does not start the clock when the teen already has a guardianship', async () => {
+        mockPrismaService.guardianships.count.mockResolvedValue(1);
+
+        await service.update(
+          'u1',
+          { birthday: yearsAgo(15) },
+          { sub: 'u1', kind: 'user' },
+        );
+
+        expect(
+          mockPrismaService.supervised_logins.createMany.mock.calls[0][0]
+            .data[0].pending_since,
+        ).toBeNull();
+      });
+
+      it('is idempotent: skipDuplicates covers an existing row', async () => {
+        await service.update(
+          'u1',
+          { birthday: yearsAgo(15) },
+          { sub: 'u1', kind: 'user' },
+        );
+        await service.update(
+          'u1',
+          { birthday: yearsAgo(16) },
+          { sub: 'u1', kind: 'user' },
+        );
+
+        for (const call of mockPrismaService.supervised_logins.createMany.mock
+          .calls) {
+          expect(call[0].skipDuplicates).toBe(true);
+        }
+      });
+
+      it.each([
+        ['an adult', yearsAgo(30)],
+        ['a child below the minimum age', yearsAgo(10)],
+      ])('creates no row for %s', async (_label, birthday) => {
+        await service.update(
+          'u1',
+          { birthday },
+          { sub: 'admin-1', kind: 'user' },
+        );
+        expect(
+          mockPrismaService.supervised_logins.createMany,
+        ).not.toHaveBeenCalled();
+      });
+
+      it('creates no row for a user without an account (dependent)', async () => {
+        mockPrismaService.account.count.mockResolvedValue(0);
+
+        await service.update(
+          'u1',
+          { birthday: yearsAgo(15) },
+          { sub: 'guardian-1', kind: 'guardian_acting' },
+        );
+
+        expect(
+          mockPrismaService.supervised_logins.createMany,
+        ).not.toHaveBeenCalled();
+        expect(mockActingForCache.bump).toHaveBeenCalledWith('u1');
+      });
+
+      it('a failure syncing the supervised row never fails the update (still bumps the epoch)', async () => {
+        mockPrismaService.supervised_logins.createMany.mockRejectedValue(
+          new Error('db down'),
+        );
+
+        await expect(
+          service.update(
+            'u1',
+            { birthday: yearsAgo(15) },
+            { sub: 'u1', kind: 'user' },
+          ),
+        ).resolves.toMatchObject({ status: 'success' });
+        expect(mockActingForCache.bump).toHaveBeenCalledWith('u1');
+      });
     });
 
     it('TC-U02 - error: user not found → NotFoundException', async () => {
@@ -831,75 +1460,40 @@ describe('UsersService', () => {
       ).rejects.toMatchObject({ code: ErrorCode.USER_BAPTISM_DATE_CONFLICT });
     });
 
-    it('TC-U04 - geography: invalid country → BadRequestException', async () => {
+    it('TC-U04 - security: rejects self-service country changes before validation', async () => {
       mockPrismaService.users.findUnique.mockResolvedValue(existingUser);
-      mockPrismaService.countries.findFirst.mockResolvedValue(null);
 
       await expect(
         service.update('u1', { country_id: 999 }),
       ).rejects.toMatchObject({
-        code: ErrorCode.USER_COUNTRY_INVALID,
+        code: ErrorCode.USER_PROFILE_GEOGRAPHY_READ_ONLY,
       });
+      expect(mockPrismaService.countries.findFirst).not.toHaveBeenCalled();
+      expect(mockPrismaService.users.update).not.toHaveBeenCalled();
     });
 
-    it('TC-U05 - geography: invalid union → BadRequestException', async () => {
+    it('TC-U05 - security: rejects self-service union changes before validation', async () => {
       mockPrismaService.users.findUnique.mockResolvedValue(existingUser);
-      mockPrismaService.unions.findFirst.mockResolvedValue(null);
 
       await expect(
         service.update('u1', { union_id: 999 }),
       ).rejects.toMatchObject({
-        code: ErrorCode.USER_UNION_INVALID,
+        code: ErrorCode.USER_PROFILE_GEOGRAPHY_READ_ONLY,
       });
+      expect(mockPrismaService.unions.findFirst).not.toHaveBeenCalled();
+      expect(mockPrismaService.users.update).not.toHaveBeenCalled();
     });
 
-    it('TC-U06 - geography: invalid local_field → BadRequestException', async () => {
+    it('TC-U06 - security: rejects self-service local-field changes before validation', async () => {
       mockPrismaService.users.findUnique.mockResolvedValue(existingUser);
-      mockPrismaService.local_fields.findFirst.mockResolvedValue(null);
 
       await expect(
         service.update('u1', { local_field_id: 999 }),
-      ).rejects.toMatchObject({ code: ErrorCode.USER_LOCAL_FIELD_INVALID });
-    });
-
-    it('TC-U07 - geography: union does not belong to country → BadRequestException', async () => {
-      mockPrismaService.users.findUnique.mockResolvedValue(existingUser);
-      // country valid
-      mockPrismaService.countries.findFirst.mockResolvedValue({
-        country_id: 5,
-      });
-      // union valid but belongs to a different country
-      mockPrismaService.unions.findFirst.mockResolvedValue({
-        union_id: 10,
-        country_id: 99, // <-- mismatch
-      });
-
-      await expect(
-        service.update('u1', { country_id: 5, union_id: 10 }),
-      ).rejects.toMatchObject({ code: ErrorCode.USER_UNION_COUNTRY_MISMATCH });
-    });
-
-    it('TC-U08 - geography: local field does not belong to union → BadRequestException', async () => {
-      mockPrismaService.users.findUnique.mockResolvedValue({
-        ...existingUser,
-        country_id: null,
-      });
-      // No country update, so union cross-check is skipped.
-      // local_field validation active
-      mockPrismaService.local_fields.findFirst.mockResolvedValue({
-        local_field_id: 50,
-      });
-      // the unique lookup returns a mismatched union
-      mockPrismaService.local_fields.findUnique.mockResolvedValue({
-        local_field_id: 50,
-        union_id: 999, // <-- different from currentUser.union_id=2
-      });
-
-      await expect(
-        service.update('u1', { local_field_id: 50 }),
       ).rejects.toMatchObject({
-        code: ErrorCode.USER_LOCAL_FIELD_UNION_MISMATCH,
+        code: ErrorCode.USER_PROFILE_GEOGRAPHY_READ_ONLY,
       });
+      expect(mockPrismaService.local_fields.findFirst).not.toHaveBeenCalled();
+      expect(mockPrismaService.users.update).not.toHaveBeenCalled();
     });
   });
 
@@ -917,16 +1511,21 @@ describe('UsersService', () => {
       transactionMock.users_allergies.findMany.mockResolvedValue([
         {
           allergy_id: 1,
-          allergies: { name: 'Polen', description: 'Alergia a polen' },
+          severity: SeverityLevel.leve,
+          allergies: { name: 'Polen' },
         },
         {
           allergy_id: 2,
-          allergies: { name: 'Lactosa', description: null },
+          severity: SeverityLevel.media,
+          allergies: { name: 'Lactosa' },
         },
       ]);
 
       const result = await service.updateAllergies('u1', {
-        allergy_ids: [1, 2],
+        allergies: [
+          { id: 1, severity: SeverityLevel.leve },
+          { id: 2, severity: SeverityLevel.media },
+        ],
       });
 
       expect(result.status).toBe('success');
@@ -938,7 +1537,7 @@ describe('UsersService', () => {
       mockPrismaService.users.findUnique.mockResolvedValue({ user_id: 'u1' });
       transactionMock.users_allergies.findMany.mockResolvedValue([]);
 
-      const result = await service.updateAllergies('u1', { allergy_ids: [] });
+      const result = await service.updateAllergies('u1', { allergies: [] });
 
       expect(result.status).toBe('success');
       expect(result.data).toHaveLength(0);
@@ -951,19 +1550,109 @@ describe('UsersService', () => {
       ]);
 
       await expect(
-        service.updateAllergies('u1', { allergy_ids: [1, 99] }),
+        service.updateAllergies('u1', {
+          allergies: [
+            { id: 1, severity: SeverityLevel.leve },
+            { id: 99, severity: SeverityLevel.alta },
+          ],
+        }),
       ).rejects.toMatchObject({ code: ErrorCode.USER_ALLERGY_INVALID });
+    });
+
+    describe('the entry the person writes ("Otra")', () => {
+      beforeEach(() => {
+        mockPrismaService.users.findUnique.mockResolvedValue({ user_id: 'u1' });
+        mockPrismaService.allergies.findMany.mockResolvedValue([
+          { allergy_id: 1, is_other: false },
+          { allergy_id: 99, is_other: true },
+        ]);
+        transactionMock.users_allergies.findMany.mockResolvedValue([
+          {
+            allergy_id: 99,
+            severity: SeverityLevel.alta,
+            other_text: 'Níspero',
+            allergies: { name: 'Otra' },
+          },
+        ]);
+      });
+
+      it('TC-UA05 - stores the trimmed text and reads it back as the name', async () => {
+        transactionMock.users_allergies.findFirst.mockResolvedValue(null);
+
+        const result = await service.updateAllergies('u1', {
+          allergies: [
+            { id: 1, severity: SeverityLevel.leve, other_text: 'ignored' },
+            { id: 99, severity: SeverityLevel.alta, other_text: ' Níspero ' },
+          ],
+        });
+
+        const created = transactionMock.users_allergies.create.mock.calls.map(
+          ([{ data }]) => [data.allergy_id, data.other_text],
+        );
+        expect(created).toEqual([
+          [1, null],
+          [99, 'Níspero'],
+        ]);
+        expect(result.data).toEqual([
+          {
+            allergy_id: 99,
+            name: 'Níspero',
+            other_text: 'Níspero',
+            severity: SeverityLevel.alta,
+          },
+        ]);
+      });
+
+      it('TC-UA06 - a client that sends only the id keeps the stored text', async () => {
+        transactionMock.users_allergies.findFirst.mockResolvedValue({
+          user_allergies_id: 7,
+          active: true,
+          other_text: 'Níspero',
+        });
+
+        await service.updateAllergies('u1', {
+          allergies: [{ id: 99, severity: SeverityLevel.media }],
+        });
+
+        expect(transactionMock.users_allergies.update).toHaveBeenCalledWith(
+          expect.objectContaining({
+            data: expect.objectContaining({ other_text: 'Níspero' }),
+          }),
+        );
+      });
+
+      it.each([
+        ['blank', '   ', null],
+        ['missing', undefined, null],
+        [
+          'missing on a deleted entry',
+          undefined,
+          { user_allergies_id: 7, active: false, other_text: 'Níspero' },
+        ],
+      ])('TC-UA07 - rejects a %s text', async (_case, other_text, existing) => {
+        transactionMock.users_allergies.findFirst.mockResolvedValue(existing);
+
+        await expect(
+          service.updateAllergies('u1', {
+            allergies: [{ id: 99, severity: SeverityLevel.leve, other_text }],
+          }),
+        ).rejects.toMatchObject({
+          code: ErrorCode.USER_HEALTH_OTHER_TEXT_REQUIRED,
+        });
+      });
     });
 
     it('TC-UA04 - error: user not found → NotFoundException', async () => {
       mockPrismaService.users.findUnique.mockResolvedValue(null);
 
       await expect(
-        service.updateAllergies('missing', { allergy_ids: [1] }),
+        service.updateAllergies('missing', {
+          allergies: [{ id: 1, severity: SeverityLevel.leve }],
+        }),
       ).rejects.toMatchObject({ code: ErrorCode.USER_NOT_FOUND });
     });
 
-    it('TC-UA05 - deduplicates duplicate ids before validation', async () => {
+    it('TC-UA05 - deduplicates duplicate ids before validation (last entry wins)', async () => {
       mockPrismaService.users.findUnique.mockResolvedValue({ user_id: 'u1' });
       mockPrismaService.allergies.findMany.mockResolvedValue([
         { allergy_id: 3 },
@@ -971,13 +1660,17 @@ describe('UsersService', () => {
       transactionMock.users_allergies.findMany.mockResolvedValue([
         {
           allergy_id: 3,
-          allergies: { name: 'Polen', description: null },
+          severity: SeverityLevel.alta,
+          allergies: { name: 'Polen' },
         },
       ]);
 
-      // [3, 3] should be deduplicated → validateAllergiesExist([3]) → valid
+      // duplicate id 3 — second entry (alta) wins
       const result = await service.updateAllergies('u1', {
-        allergy_ids: [3, 3],
+        allergies: [
+          { id: 3, severity: SeverityLevel.leve },
+          { id: 3, severity: SeverityLevel.alta },
+        ],
       });
 
       expect(result.status).toBe('success');
@@ -999,16 +1692,18 @@ describe('UsersService', () => {
       transactionMock.users_diseases.findMany.mockResolvedValue([
         {
           disease_id: 4,
-          diseases: { name: 'Asma', description: null },
+          since_year: 2018,
+          diseases: { name: 'Asma' },
         },
         {
           disease_id: 8,
-          diseases: { name: 'Diabetes', description: null },
+          since_year: null,
+          diseases: { name: 'Diabetes' },
         },
       ]);
 
       const result = await service.updateDiseases('u1', {
-        disease_ids: [4, 8],
+        diseases: [{ id: 4, since_year: 2018 }, { id: 8 }],
       });
 
       expect(result.status).toBe('success');
@@ -1020,7 +1715,7 @@ describe('UsersService', () => {
       mockPrismaService.users.findUnique.mockResolvedValue({ user_id: 'u1' });
       transactionMock.users_diseases.findMany.mockResolvedValue([]);
 
-      const result = await service.updateDiseases('u1', { disease_ids: [] });
+      const result = await service.updateDiseases('u1', { diseases: [] });
 
       expect(result.status).toBe('success');
       expect(result.data).toHaveLength(0);
@@ -1033,7 +1728,9 @@ describe('UsersService', () => {
       ]);
 
       await expect(
-        service.updateDiseases('u1', { disease_ids: [4, 77] }),
+        service.updateDiseases('u1', {
+          diseases: [{ id: 4 }, { id: 77 }],
+        }),
       ).rejects.toMatchObject({ code: ErrorCode.USER_DISEASE_INVALID });
     });
 
@@ -1041,7 +1738,7 @@ describe('UsersService', () => {
       mockPrismaService.users.findUnique.mockResolvedValue(null);
 
       await expect(
-        service.updateDiseases('missing', { disease_ids: [4] }),
+        service.updateDiseases('missing', { diseases: [{ id: 4 }] }),
       ).rejects.toMatchObject({ code: ErrorCode.USER_NOT_FOUND });
     });
   });
@@ -1152,6 +1849,17 @@ describe('UsersService', () => {
   // ============================================================
 
   describe('calculateAge', () => {
+    beforeEach(() => {
+      jest.useFakeTimers({
+        now: new Date('2026-03-20T18:00:00Z'),
+        advanceTimers: true,
+      });
+    });
+
+    afterEach(() => {
+      jest.useRealTimers();
+    });
+
     it('TC-CA01 - returns null when user is not found', async () => {
       mockPrismaService.users.findUnique.mockResolvedValue(null);
 
@@ -1169,8 +1877,7 @@ describe('UsersService', () => {
     });
 
     it('TC-CA03 - returns correct age when birthday already passed this year', async () => {
-      // Use a fixed birthday well in the past so birthday has already passed
-      // relative to today (2026-03-20). Born 2000-01-01 → 26 years old.
+      // Born 2000-01-01, clock fixed at 2026-03-20 → 26 years old.
       mockPrismaService.users.findUnique.mockResolvedValue({
         birthday: new Date('2000-01-01'),
       });
@@ -1189,42 +1896,6 @@ describe('UsersService', () => {
       const result = await service.calculateAge('u1');
 
       expect(result).toBe(25);
-    });
-  });
-
-  // ============================================================
-  // requiresLegalRepresentative
-  // ============================================================
-
-  describe('requiresLegalRepresentative', () => {
-    it('TC-RL01 - returns true for users under 18', async () => {
-      // Born 2015-01-01 → 11 years old on 2026-03-20
-      mockPrismaService.users.findUnique.mockResolvedValue({
-        birthday: new Date('2015-01-01'),
-      });
-
-      const result = await service.requiresLegalRepresentative('u1');
-
-      expect(result).toBe(true);
-    });
-
-    it('TC-RL02 - returns false for users 18 or older', async () => {
-      // Born 2000-01-01 → 26 years old
-      mockPrismaService.users.findUnique.mockResolvedValue({
-        birthday: new Date('2000-01-01'),
-      });
-
-      const result = await service.requiresLegalRepresentative('u1');
-
-      expect(result).toBe(false);
-    });
-
-    it('TC-RL03 - returns false when age is null (no birthday)', async () => {
-      mockPrismaService.users.findUnique.mockResolvedValue({ birthday: null });
-
-      const result = await service.requiresLegalRepresentative('u1');
-
-      expect(result).toBe(false);
     });
   });
 });

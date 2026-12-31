@@ -1,5 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
-import { Prisma, investiture_status_enum } from '@prisma/client';
+import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import { SystemConfigService } from '../../system-config/system-config.service';
 import {
@@ -24,6 +24,21 @@ import { EnrollmentWeightsResolverService } from './services/enrollment-weights-
 import { EnrollmentClubResolverService } from './services/enrollment-club-resolver.service';
 import { RankingsService } from '../../annual-folders/rankings.service';
 import { ResolvedAuthorizationProfile } from '../../common/services/authorization-context.service';
+import { InstitutionalHierarchyService } from '../../common/services/institutional-hierarchy.service';
+import { ClassRequirementEligibilityService } from '../../classes/class-requirement-eligibility.service';
+import {
+  RANKING_CLUB_TERRITORY_SELECT,
+  type RankingClubTerritory,
+  clubInRankingTerritory,
+  hasNationalRankingRead,
+  rankingTerritoryClubWhere,
+  resolveRankingTerritory,
+} from '../ranking-territory-scope';
+
+const MEMBER_TERRITORY_PERMISSIONS = {
+  division: 'member_rankings:read_division',
+  union: 'member_rankings:read_union',
+};
 
 export interface PaginatedResponse<T> {
   data: T[];
@@ -51,6 +66,8 @@ export class MemberRankingsService {
     private readonly rankingsService: RankingsService,
     private readonly weightsResolver: EnrollmentWeightsResolverService,
     private readonly clubResolver: EnrollmentClubResolverService,
+    private readonly hierarchy: InstitutionalHierarchyService,
+    private readonly requirementEligibility: ClassRequirementEligibilityService,
   ) {}
 
   // ========================================
@@ -64,11 +81,13 @@ export class MemberRankingsService {
     const safePage = Math.max(params.page, 1); // clamp >= 1
     const skip = (safePage - 1) * safeLimit;
 
-    const where = this.buildScopeWhere(params.profile, {
-      yearId: params.yearId,
-      clubId: params.clubId,
-      sectionId: params.sectionId,
-    });
+    const where = this.withOperationalEnrollment(
+      this.buildScopeWhere(params.profile, {
+        yearId: params.yearId,
+        clubId: params.clubId,
+        sectionId: params.sectionId,
+      }),
+    );
     this.logger.log(
       `list: year=${params.yearId} page=${safePage} limit=${safeLimit}`,
     );
@@ -80,8 +99,14 @@ export class MemberRankingsService {
         take: safeLimit,
         orderBy: { rank_position: 'asc' },
         include: {
-          user: { select: { name: true } },
-          club_section: { select: { name: true } },
+          user: {
+            select: {
+              name: true,
+              paternal_last_name: true,
+              maternal_last_name: true,
+            },
+          },
+          club_section: { select: { club_types: { select: { name: true } } } },
           awarded_category: true,
         },
       }),
@@ -115,11 +140,20 @@ export class MemberRankingsService {
     }
 
     const own = await this.prisma.enrollmentRanking.findFirst({
-      where: { user_id: userId, ecclesiastical_year_id: yearId },
+      where: this.withOperationalEnrollment({
+        user_id: userId,
+        ecclesiastical_year_id: yearId,
+      }),
       orderBy: { rank_position: 'asc' },
       include: {
-        user: { select: { name: true } },
-        club_section: { select: { name: true } },
+        user: {
+          select: {
+            name: true,
+            paternal_last_name: true,
+            maternal_last_name: true,
+          },
+        },
+        club_section: { select: { club_types: { select: { name: true } } } },
         awarded_category: true,
       },
     });
@@ -132,10 +166,10 @@ export class MemberRankingsService {
     const totalInSection =
       own?.club_section_id != null
         ? await this.prisma.enrollmentRanking.count({
-            where: {
+            where: this.withOperationalEnrollment({
               club_section_id: own.club_section_id,
               ecclesiastical_year_id: yearId,
-            },
+            }),
           })
         : 0;
 
@@ -146,11 +180,11 @@ export class MemberRankingsService {
       const n = nRaw ? Number(nRaw) : 5;
 
       const topRows = await this.prisma.enrollmentRanking.findMany({
-        where: {
+        where: this.withOperationalEnrollment({
           club_id: own.club_id,
           ecclesiastical_year_id: yearId,
           composite_score_pct: { not: null },
-        },
+        }),
         orderBy: { rank_position: 'asc' },
         take: n,
       });
@@ -183,14 +217,25 @@ export class MemberRankingsService {
   ): Promise<MemberBreakdownDto> {
     // 1. Load the ranking row — include club.local_field_id for read_lf scope check
     const row = await this.prisma.enrollmentRanking.findFirst({
-      where: {
+      where: this.withOperationalEnrollment({
         enrollment_id: enrollmentId,
         ecclesiastical_year_id: yearId,
-      },
+      }),
       include: {
-        user: { select: { name: true } },
-        club_section: { select: { club_section_id: true, name: true } },
-        club: { select: { club_id: true, local_field_id: true } },
+        user: {
+          select: {
+            name: true,
+            paternal_last_name: true,
+            maternal_last_name: true,
+          },
+        },
+        club_section: {
+          select: {
+            club_section_id: true,
+            club_types: { select: { name: true } },
+          },
+        },
+        club: { select: RANKING_CLUB_TERRITORY_SELECT },
         awarded_category: true,
       },
     });
@@ -238,6 +283,7 @@ export class MemberRankingsService {
       row.user_id,
       row.club_id,
       yearId,
+      row.hierarchy_context_id ?? null,
     );
 
     const base = MemberRankingResponseDto.fromEnrollmentRanking(row);
@@ -290,11 +336,14 @@ export class MemberRankingsService {
       mode,
     });
 
-    // Delegate to RankingsService.recalculateAll which covers both
-    // enrollment rankings and section aggregates in the correct order.
+    // Enqueue RankingsService.recalculateAll (club + enrollment + section).
     // mode is threaded through to recalculateEnrollmentRankings only —
     // club rankings (step 1) and section aggregates (step 3) always run full.
-    await this.rankingsService.recalculateAll(yearId, mode);
+    await this.rankingsService.enqueueRecalculation({
+      yearId,
+      mode,
+      includeMemberRankings: true,
+    });
 
     return {
       triggered: true,
@@ -314,6 +363,8 @@ export class MemberRankingsService {
    *
    * Permission tiers (highest wins):
    *   member_rankings:read_global  → no restriction (all clubs)
+   *   member_rankings:read_division → clubs in caller's division
+   *   member_rankings:read_union   → clubs in caller's union
    *   member_rankings:read_lf      → clubs in caller's local field(s)
    *   member_rankings:read_club    → caller's club(s) only
    *   member_rankings:read_section → caller's section(s) only
@@ -325,6 +376,14 @@ export class MemberRankingsService {
    * from profile.authorization.grants.club_assignments and
    * profile.authorization.effective.scope.global.
    */
+  private withOperationalEnrollment(
+    where: Prisma.EnrollmentRankingWhereInput,
+  ): Prisma.EnrollmentRankingWhereInput {
+    return {
+      AND: [where, { enrollment: { record_kind: 'OPERATIONAL' } }],
+    };
+  }
+
   private buildScopeWhere(
     profile: ResolvedAuthorizationProfile,
     filters: { yearId: number; clubId?: number; sectionId?: number },
@@ -337,9 +396,25 @@ export class MemberRankingsService {
     };
 
     // Global access — no restriction on who/where
-    if (perms.includes('member_rankings:read_global')) {
+    if (hasNationalRankingRead(profile, 'member_rankings:read_global')) {
       return {
         ...yearFilter,
+        ...(clubId !== undefined ? { club_id: clubId } : {}),
+        ...(sectionId !== undefined ? { club_section_id: sectionId } : {}),
+      };
+    }
+
+    // Division / union access — restrict to clubs in caller's territory
+    const territory = resolveRankingTerritory(
+      profile,
+      MEMBER_TERRITORY_PERMISSIONS,
+    );
+    if (territory) {
+      const clubWhere = rankingTerritoryClubWhere(territory);
+      if (!clubWhere) return { ecclesiastical_year_id: -1 };
+      return {
+        ...yearFilter,
+        club: clubWhere,
         ...(clubId !== undefined ? { club_id: clubId } : {}),
         ...(sectionId !== undefined ? { club_section_id: sectionId } : {}),
       };
@@ -438,12 +513,21 @@ export class MemberRankingsService {
       user_id: string;
       club_id: number;
       club_section_id: number | null;
-      club: { club_id: number; local_field_id: number | null } | null;
+      club: RankingClubTerritory;
     },
   ): void {
     const perms = profile.authorization.effective.permissions;
 
-    if (perms.includes('member_rankings:read_global')) return;
+    if (hasNationalRankingRead(profile, 'member_rankings:read_global')) return;
+
+    const territory = resolveRankingTerritory(
+      profile,
+      MEMBER_TERRITORY_PERMISSIONS,
+    );
+    if (territory) {
+      if (clubInRankingTerritory(territory, row.club)) return;
+      throw new AppForbiddenException(ErrorCode.MEMBER_RANKING_SCOPE_DENIED);
+    }
 
     if (perms.includes('member_rankings:read_lf')) {
       // Verify the row's club local_field_id is in the caller's local field set.
@@ -508,18 +592,12 @@ export class MemberRankingsService {
       };
     }
 
-    const [completedCount, requiredCount] = await Promise.all([
-      this.prisma.class_module_progress.count({
-        where: { enrollment_id: enrollmentId, active: true },
-      }),
-      this.prisma.class_modules.count({
-        where: { class_id: enrollment.class_id },
-      }),
-    ]);
+    const eligibility =
+      await this.requirementEligibility.calculateForEnrollment(enrollmentId);
 
     return {
-      completed_sections: completedCount,
-      required_sections: requiredCount,
+      completed_sections: eligibility?.investiture_progress.completed ?? 0,
+      required_sections: eligibility?.investiture_progress.total ?? 0,
       folder_status: null, // annual_folders links via club_enrollment, not per-member enrollment
     };
   }
@@ -538,25 +616,50 @@ export class MemberRankingsService {
   }
 
   private async buildCamporeeBreakdown(
-    enrollmentId: number,
+    _enrollmentId: number,
     userId: string,
     clubId: number,
     yearId: number,
+    hierarchyContextId: string | null,
   ): Promise<CamporeeBreakdownDto> {
-    const club = await this.prisma.clubs.findUnique({
-      where: { club_id: clubId },
-      select: {
-        local_field_id: true,
-        local_fields: { select: { union_id: true } },
-      },
-    });
-
-    if (!club) {
+    const snapshotContext = hierarchyContextId
+      ? await this.prisma.hierarchy_contexts.findUnique({
+          where: { hierarchy_context_id: hierarchyContextId },
+          select: { local_field_id: true, union_id: true },
+        })
+      : null;
+    const ecclesiasticalYear =
+      await this.prisma.ecclesiastical_years.findUnique({
+        where: { year_id: yearId },
+        select: { start_date: true, end_date: true },
+      });
+    const asOf =
+      ecclesiasticalYear?.end_date ??
+      ecclesiasticalYear?.start_date ??
+      new Date(`${yearId}-12-31T23:59:59.999Z`);
+    const hierarchyAsOf = snapshotContext
+      ? null
+      : await this.hierarchy
+          .resolveAsOf({ type: 'club', id: clubId }, asOf)
+          .catch((err: unknown) => {
+            const message = err instanceof Error ? err.message : String(err);
+            this.logger.warn(
+              `buildCamporeeBreakdown: unable to resolve historical hierarchy for club=${clubId} year=${yearId}: ${message}`,
+            );
+            return null;
+          });
+    if (!hierarchyAsOf && !snapshotContext) {
       return { participated: false, total_camporees: null };
     }
 
-    const localFieldId = club.local_field_id;
-    const unionId = club.local_fields?.union_id ?? null;
+    const localFieldId =
+      snapshotContext?.local_field_id ?? hierarchyAsOf?.local_field_id ?? null;
+    const unionId =
+      snapshotContext?.union_id ?? hierarchyAsOf?.union_id ?? null;
+
+    if (localFieldId == null) {
+      return { participated: false, total_camporees: null };
+    }
 
     const [localCamporees, unionCamporees] = await Promise.all([
       this.prisma.local_camporees.findMany({
@@ -598,7 +701,7 @@ export class MemberRankingsService {
     const participatedCount = await this.prisma.camporee_members.count({
       where: {
         user_id: userId,
-        status: 'approved',
+        status: { in: ['registered', 'approved'] },
         OR: orClauses,
       },
     });

@@ -1,4 +1,5 @@
-import { IsEnum, IsOptional, IsString, MaxLength } from 'class-validator';
+import { IsIn } from 'class-validator';
+import { ReviewReasonWhen } from '../../common/validation/review-reason.decorator';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 
 export class ReviewTransferRequestDto {
@@ -7,17 +8,18 @@ export class ReviewTransferRequestDto {
     enum: ['approved', 'rejected'],
     example: 'approved',
   })
-  @IsEnum(['approved', 'rejected'], {
-    message: 'action must be either "approved" or "rejected"',
-  })
+  @IsIn(['approved', 'rejected'])
   declare action: 'approved' | 'rejected';
 
   @ApiPropertyOptional({
-    description: 'Comentario del revisor',
+    description:
+      'Comentario del revisor. Obligatorio (5 a 500 caracteres) si la acción es rejected.',
+    minLength: 5,
+    maxLength: 500,
     example: 'Aprobado, bienvenido al nuevo club',
   })
-  @IsOptional()
-  @IsString()
-  @MaxLength(500)
+  @ReviewReasonWhen<ReviewTransferRequestDto>(
+    (dto) => dto.action === 'rejected',
+  )
   comment?: string;
 }

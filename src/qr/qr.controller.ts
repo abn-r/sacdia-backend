@@ -21,6 +21,7 @@ import type { Request, Response } from 'express';
 import { JwtAuthGuard } from '../common/guards/jwt-auth.guard';
 import { PermissionsGuard } from '../common/guards/permissions.guard';
 import { RequirePermissions } from '../common/decorators/permissions.decorator';
+import { SkipPermissions } from '../common/decorators/skip-permissions.decorator';
 import { AuthorizationResource } from '../common/decorators/authorization-resource.decorator';
 import { QrMemberTokenDto } from './dto/qr-token.dto';
 import { ScanQrDto, ScanResponseDto } from './dto/scan-qr.dto';
@@ -30,6 +31,12 @@ import {
   QrValidationResponseDto,
 } from './dto/qr-credential.dto';
 import { QrService } from './qr.service';
+import { namedThrottle } from '../config/throttler.helpers';
+import { ActingScope } from '../auth/acting-for/acting-scope.decorator';
+
+const QR_SELF_SERVICE_THROTTLE = namedThrottle({ ttl: 60_000, limit: 10 });
+
+const QR_SCAN_THROTTLE = namedThrottle({ ttl: 60_000, limit: 60 });
 
 @ApiTags('qr')
 @Controller('qr')
@@ -45,7 +52,9 @@ export class QrController {
   }
 
   @Get('member/token')
-  @Throttle({ default: { ttl: 60_000, limit: 10 } })
+  @ActingScope('credential:read')
+  @SkipPermissions()
+  @Throttle(QR_SELF_SERVICE_THROTTLE)
   @ApiOperation({
     summary: 'Issue a short-lived QR token for the authenticated member',
     description:
@@ -65,12 +74,15 @@ export class QrController {
   }
 
   @Get('me')
-  @Throttle({ default: { ttl: 60_000, limit: 10 } })
+  @ActingScope('credential:read')
+  @SkipPermissions()
+  @Throttle(QR_SELF_SERVICE_THROTTLE)
   @ApiOperation({
     summary: 'Get the authenticated user QR metadata',
     description:
-      'Returns the current token, expiry, resolved authorization and the ' +
-      'visual member metadata used by the app card.',
+      'Returns the current token, expiry, and public member identity. ' +
+      'Does not include authorization grants, blood type, or emergency contact. ' +
+      'Authz lives on GET /auth/me.',
   })
   @ApiResponse({ status: 200, type: QrMeResponseDto })
   async getMe(
@@ -83,12 +95,15 @@ export class QrController {
   }
 
   @Get('me/card')
-  @Throttle({ default: { ttl: 60_000, limit: 10 } })
+  @ActingScope('credential:read')
+  @SkipPermissions()
+  @Throttle(QR_SELF_SERVICE_THROTTLE)
   @ApiOperation({
     summary: 'Get the QR card payload for the authenticated user',
     description:
-      'Returns the QR token plus the visual fields required by the mobile ' +
-      'and web clients to render the virtual card.',
+      'Returns the QR token plus visual fields for the virtual card. ' +
+      'Includes current_class and blood_type (first-aid residual on a found card). ' +
+      'Does not include emergency_contact or authorization.',
   })
   @ApiResponse({ status: 200, type: QrCardResponseDto })
   async getCard(
@@ -101,7 +116,9 @@ export class QrController {
   }
 
   @Get('me/card.pdf')
-  @Throttle({ default: { ttl: 60_000, limit: 10 } })
+  @ActingScope('credential:read')
+  @SkipPermissions()
+  @Throttle(QR_SELF_SERVICE_THROTTLE)
   @ApiProduces('application/pdf')
   @ApiOperation({
     summary: 'Generate a PDF version of the authenticated user QR card',
@@ -133,11 +150,12 @@ export class QrController {
   @UseGuards(PermissionsGuard)
   @AuthorizationResource({ type: 'active_assignment' })
   @RequirePermissions('qr:validate')
-  @Throttle({ default: { ttl: 60_000, limit: 60 } })
+  @Throttle(QR_SCAN_THROTTLE)
   @ApiOperation({
     summary: 'Validate a scanned QR token with the canonical QR contract',
     description:
-      'Validates the HS256 token, resolves the member and optionally records ' +
+      'Validates the HS256 token, resolves the member (including blood type ' +
+      'and primary emergency contact for first aid) and optionally records ' +
       'attendance when `activity_id` is present.',
   })
   @ApiResponse({ status: 200, type: QrValidationResponseDto })
@@ -164,7 +182,7 @@ export class QrController {
   @UseGuards(PermissionsGuard)
   @AuthorizationResource({ type: 'active_assignment' })
   @RequirePermissions('attendance:manage')
-  @Throttle({ default: { ttl: 60_000, limit: 60 } })
+  @Throttle(QR_SCAN_THROTTLE)
   @ApiOperation({
     summary: 'Legacy alias for QR validation + attendance capture',
     description:

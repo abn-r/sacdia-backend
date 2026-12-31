@@ -5,7 +5,10 @@ import {
   EMAIL_JOB_DATA_EXPORT_READY,
   EMAIL_JOB_EMAIL_VERIFICATION,
   EMAIL_JOB_PASSWORD_RESET,
+  EMAIL_JOB_INVITATION,
   EMAIL_JOB_ACCOUNT_DELETION_CONFIRMED,
+  EMAIL_JOB_INVESTITURE_NOTICE,
+  EMAIL_JOB_MAJORITY_RELEASE,
 } from './email.queue';
 
 const mockEnqueue = jest.fn().mockResolvedValue(undefined);
@@ -48,7 +51,6 @@ describe('EmailService', () => {
         userId: 'user-123',
         email: 'user@example.com',
         exportId: 'export-abc',
-        deepLink: 'sacdia://data-export/export-abc',
         expiresAt,
       });
 
@@ -59,7 +61,6 @@ describe('EmailService', () => {
           to: 'user@example.com',
           userId: 'user-123',
           exportId: 'export-abc',
-          deepLink: 'sacdia://data-export/export-abc',
           expiresAt: expiresAt.toISOString(),
         }),
       );
@@ -70,7 +71,6 @@ describe('EmailService', () => {
         userId: 'u',
         email: 'u@e.com',
         exportId: 'x',
-        deepLink: 'd',
         expiresAt,
       });
 
@@ -118,6 +118,32 @@ describe('EmailService', () => {
   });
 
   // ---------------------------------------------------------------------------
+  // sendInvitation
+  // ---------------------------------------------------------------------------
+  describe('sendInvitation', () => {
+    it('enqueues the invitation job (not the reset job) with invitationUrl', async () => {
+      await service.sendInvitation({
+        email: 'invited@example.com',
+        invitationUrl:
+          'https://admin.example.com/reset-password?token=opaque&mode=invitation',
+      });
+
+      expect(mockEnqueue).toHaveBeenCalledWith(
+        EMAIL_JOB_INVITATION,
+        expect.objectContaining({
+          to: 'invited@example.com',
+          invitationUrl:
+            'https://admin.example.com/reset-password?token=opaque&mode=invitation',
+        }),
+      );
+      expect(mockEnqueue).not.toHaveBeenCalledWith(
+        EMAIL_JOB_PASSWORD_RESET,
+        expect.anything(),
+      );
+    });
+  });
+
+  // ---------------------------------------------------------------------------
   // sendPasswordReset
   // ---------------------------------------------------------------------------
   describe('sendPasswordReset', () => {
@@ -153,6 +179,69 @@ describe('EmailService', () => {
         }),
       );
     });
+  });
+
+  describe('sendMajorityRelease', () => {
+    it('enqueues the majority release job with serializable fields', async () => {
+      await service.sendMajorityRelease({
+        to: 'ana@example.com',
+        kind: 'reminder',
+        daysLeft: 7,
+        deadlineAt: new Date('2030-01-01T00:00:00Z'),
+      });
+
+      expect(mockEnqueue).toHaveBeenCalledWith(EMAIL_JOB_MAJORITY_RELEASE, {
+        to: 'ana@example.com',
+        kind: 'reminder',
+        daysLeft: 7,
+        deadlineAt: '2030-01-01T00:00:00.000Z',
+        majorityDate: undefined,
+      });
+    });
+  });
+
+  describe('sendInvestitureNotice', () => {
+    it('enqueues one required job for the dispatch id', async () => {
+      await service.sendInvestitureNotice({
+        dispatchId: '11111111-1111-4111-8111-111111111111',
+      });
+
+      expect(mockEnqueue).toHaveBeenCalledWith(
+        EMAIL_JOB_INVESTITURE_NOTICE,
+        { dispatchId: '11111111-1111-4111-8111-111111111111' },
+        {
+          required: true,
+          jobId: 'investiture-mail-11111111-1111-4111-8111-111111111111',
+        },
+      );
+    });
+  });
+
+  describe('BCR33-N4 sendInvestitureNotice job attempts', () => {
+    const id = '11111111-1111-4111-8111-111111111111';
+
+    it('hands a REMINDER to the queue as a single provider attempt', async () => {
+      await service.sendInvestitureNotice({ dispatchId: id, kind: 'REMINDER' });
+
+      expect(mockEnqueue).toHaveBeenCalledWith(
+        EMAIL_JOB_INVESTITURE_NOTICE,
+        { dispatchId: id },
+        { required: true, jobId: `investiture-mail-${id}`, attempts: 1 },
+      );
+    });
+
+    it.each(['PRESENTATION', 'RESULT'] as const)(
+      'keeps the default queue retries for %s',
+      async (kind) => {
+        await service.sendInvestitureNotice({ dispatchId: id, kind });
+
+        expect(mockEnqueue).toHaveBeenCalledWith(
+          EMAIL_JOB_INVESTITURE_NOTICE,
+          { dispatchId: id },
+          { required: true, jobId: `investiture-mail-${id}` },
+        );
+      },
+    );
   });
 
   // ---------------------------------------------------------------------------

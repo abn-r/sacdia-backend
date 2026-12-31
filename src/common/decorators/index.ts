@@ -5,3 +5,6 @@ export * from './authorization-resource.decorator';
 export * from './sensitive-user-subresource.decorator';
 export * from './current-user.decorator';
 export * from './skip-mfa-check.decorator';
+export * from './public.decorator';
+export * from './skip-permissions.decorator';
+export * from './audit.decorator';

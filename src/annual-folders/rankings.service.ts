@@ -5,6 +5,7 @@ import { Queue } from 'bullmq';
 import { PrismaService } from '../prisma/prisma.service';
 import { DistributedLockService } from '../common/services/distributed-lock.service';
 import { CronRunLogger } from '../common/services/cron-run-logger.service';
+import { manualTriggerPayload } from '../common/services/cron-run-context';
 import {
   AppConflictException,
   AppNotFoundException,
@@ -25,6 +26,15 @@ import { RankingBreakdownDto } from './dto/ranking-breakdown.dto';
 import { MemberCompositeScoreService } from '../rankings/member-rankings/services/member-composite-score.service';
 import { SectionAggregationService } from '../rankings/section-rankings/services/section-aggregation.service';
 import { SystemConfigService } from '../system-config/system-config.service';
+import { InstitutionalHierarchyService } from '../common/services/institutional-hierarchy.service';
+import {
+  RANKING_RECALCULATION_DISABLED_VALUE,
+  RANKING_RECALCULATION_ENABLED_CONFIG_KEY,
+} from '../rankings/ranking-recalculation-kill-switch';
+import {
+  AnnualRankingProgressSnapshotService,
+  type ProgressSnapshotRefreshResult,
+} from '../rankings/annual-ranking-progress/services/annual-ranking-progress-snapshot.service';
 
 /**
  * Sentinel UUID used as the award_category_id for "general" (no specific
@@ -38,11 +48,14 @@ import { SystemConfigService } from '../system-config/system-config.service';
  */
 export const GENERAL_CATEGORY_ID = '00000000-0000-0000-0000-000000000000';
 
-const SYSTEM_CONFIG_RECALC_ENABLED = 'ranking.recalculation_enabled';
-const KILL_SWITCH_VALUE_FALSE = 'false';
+const SYSTEM_CONFIG_RECALC_ENABLED = RANKING_RECALCULATION_ENABLED_CONFIG_KEY;
+const KILL_SWITCH_VALUE_FALSE = RANKING_RECALCULATION_DISABLED_VALUE;
 
 export interface RankingEntry {
   rank_position: number | null;
+  club_enrollment_id: string;
+  ecclesiastical_year_id: number;
+  local_field_id: number | null;
   club_name: string;
   total_earned_points: number;
   total_max_points: number;
@@ -91,6 +104,27 @@ export interface RecalculateResult {
   reason?: string;
 }
 
+export interface EnqueueRecalculationOptions {
+  yearId?: number;
+  mode?: 'full' | 'delta';
+  includeMemberRankings?: boolean;
+}
+
+export interface EnqueueRecalculationResult {
+  queued: boolean;
+  ecclesiastical_year_id: number;
+  skipped?: boolean;
+  reason?: string;
+  rankings_updated?: number;
+}
+
+const RANKINGS_RECALCULATE_JOB_OPTIONS = {
+  attempts: 5,
+  backoff: { type: 'exponential' as const, delay: 60_000 },
+  removeOnComplete: { age: 7 * 86_400 },
+  removeOnFail: { age: 30 * 86_400 },
+};
+
 @Injectable()
 export class RankingsService {
   private readonly logger = new Logger(RankingsService.name);
@@ -112,6 +146,8 @@ export class RankingsService {
     private readonly memberCompositeScore: MemberCompositeScoreService,
     private readonly sectionAggregation: SectionAggregationService,
     private readonly systemConfig: SystemConfigService,
+    private readonly hierarchy: InstitutionalHierarchyService,
+    private readonly progressSnapshot: AnnualRankingProgressSnapshotService,
   ) {}
 
   // ========================================
@@ -126,19 +162,10 @@ export class RankingsService {
     this.logger.log('Rankings cron triggered — enqueuing BullMQ job...');
 
     if (this.rankingsQueue) {
-      const jobData: RankingsRecalculatePayload = {
+      await this.addRankingsRecalculateJob({
         triggeredAt: new Date().toISOString(),
-      };
-      await this.rankingsQueue.add(
-        BackgroundJobName.RANKINGS_RECALCULATE,
-        jobData,
-        {
-          attempts: 5,
-          backoff: { type: 'exponential', delay: 60_000 }, // 1 min → 2 → 4 → 8 → 16 min
-          removeOnComplete: { age: 7 * 86_400 },
-          removeOnFail: { age: 30 * 86_400 },
-        },
-      );
+        ...manualTriggerPayload(),
+      });
       this.logger.log(
         'annual-folders-rankings-recalc job enqueued with 5 attempts + exponential backoff',
       );
@@ -150,9 +177,83 @@ export class RankingsService {
       await this.cronLogger.track('rankings-recalculate', async () => {
         const result = await this.recalculateRankings();
         this.logger.log(`Rankings recalculated: ${result.updated} records`);
-        return { itemsProcessed: result.updated };
+        const progressSnapshot = await this.refreshProgressSnapshotSafely();
+        return { itemsProcessed: result.updated, progressSnapshot };
       });
     }
+  }
+
+  /**
+   * Queue a rankings recalculation (HTTP path) or run it inline when Redis is down.
+   * Nightly cron stays club-only; pass `includeMemberRankings` for the member HTTP trigger.
+   */
+  async enqueueRecalculation(
+    options: EnqueueRecalculationOptions = {},
+  ): Promise<EnqueueRecalculationResult> {
+    const year = await this.resolveYear(options.yearId);
+
+    if (this.rankingsQueue) {
+      await this.addRankingsRecalculateJob({
+        triggeredAt: new Date().toISOString(),
+        yearId: year.year_id,
+        ...(options.mode ? { mode: options.mode } : {}),
+        ...(options.includeMemberRankings
+          ? { includeMemberRankings: true }
+          : {}),
+      });
+      return { queued: true, ecclesiastical_year_id: year.year_id };
+    }
+
+    this.logger.warn(
+      'BullMQ queue unavailable — running rankings recalculation directly (no retry)',
+    );
+
+    if (options.includeMemberRankings) {
+      await this.recalculateAll(year.year_id, options.mode ?? 'full');
+      await this.refreshProgressSnapshotSafely(year.year_id);
+      return { queued: false, ecclesiastical_year_id: year.year_id };
+    }
+
+    const result = await this.recalculateRankings(year.year_id);
+    await this.refreshProgressSnapshotSafely(year.year_id);
+    return {
+      queued: false,
+      ecclesiastical_year_id: year.year_id,
+      skipped: result.skipped,
+      reason: result.reason,
+      rankings_updated: result.updated,
+    };
+  }
+
+  /**
+   * Annual-progress snapshot step for the no-Redis inline paths. Mirrors the
+   * BullMQ processor: a snapshot failure is logged and never fails the club
+   * rankings run.
+   */
+  private async refreshProgressSnapshotSafely(
+    yearId?: number,
+  ): Promise<ProgressSnapshotRefreshResult | null> {
+    try {
+      return await this.progressSnapshot.refreshYear(yearId);
+    } catch (error) {
+      this.logger.error(
+        `Annual-progress snapshot refresh failed: ${(error as Error).message}`,
+        (error as Error).stack,
+      );
+      return null;
+    }
+  }
+
+  private async addRankingsRecalculateJob(payload: RankingsRecalculatePayload) {
+    if (!this.rankingsQueue) {
+      throw new Error('Rankings queue is not available');
+    }
+
+    await this.rankingsQueue.add(
+      BackgroundJobName.RANKINGS_RECALCULATE,
+      payload,
+      RANKINGS_RECALCULATE_JOB_OPTIONS,
+    );
   }
 
   // ========================================
@@ -220,6 +321,7 @@ export class RankingsService {
   private async _runRecalculation(year: {
     year_id: number;
     start_date?: Date | null;
+    end_date?: Date | null;
   }): Promise<RecalculateResult> {
     // Derive calendar year for FinanceScoreService.
     // TODO: if the ecclesiastical year spans 2 calendar years (e.g. Sep 2025–Aug 2026),
@@ -246,6 +348,11 @@ export class RankingsService {
         total_earned_points: true,
         total_max_points: true,
         progress_percentage: true,
+        submitted_at: true,
+        evaluated_at: true,
+        closed_at: true,
+        created_at: true,
+        hierarchy_context_id: true,
         folder_template: {
           select: {
             club_type_id: true,
@@ -257,18 +364,12 @@ export class RankingsService {
             club_enrollment_id: true,
             club_section: {
               select: {
+                club_section_id: true,
                 club_type_id: true,
                 main_club_id: true,
                 clubs: {
                   select: {
                     club_id: true,
-                    local_field_id: true,
-                    local_fields: {
-                      select: {
-                        local_field_id: true,
-                        union_id: true,
-                      },
-                    },
                   },
                 },
               },
@@ -304,6 +405,14 @@ export class RankingsService {
     //      so a partial failure never leaves rankings in an inconsistent state.
     const totalUpserted = await this.prisma.$transaction(async (tx) => {
       let upserted = 0;
+      const hierarchyCache = new Map<
+        string,
+        Promise<{ localFieldId: number | null; unionId: number | null }>
+      >();
+      const contextCache = new Map<
+        string,
+        Promise<{ localFieldId: number | null; unionId: number | null } | null>
+      >();
 
       // Process each folder: compute scores, upsert general ranking + category-specific rankings
       for (const folder of folders) {
@@ -317,13 +426,12 @@ export class RankingsService {
         const enrollmentId = folder.club_enrollment_id;
         const clubSection = folder.club_enrollment?.club_section;
         const club = clubSection?.clubs;
-        const localField = club?.local_fields;
 
-        // Guard: if club hierarchy is incomplete, skip score computation
+        // Guard: if club relation is incomplete, skip score computation
         // and fall back to zeroed score columns for this folder.
-        if (!club || !localField) {
+        if (!club) {
           this.logger.warn(
-            `Skipping composite score for enrollment ${enrollmentId}: missing club/local_field data`,
+            `Skipping composite score for enrollment ${enrollmentId}: missing club data`,
           );
 
           await tx.club_annual_rankings.upsert({
@@ -340,6 +448,7 @@ export class RankingsService {
               total_max_points: max,
               progress_percentage: pct,
               calculated_at: new Date(),
+              hierarchy_context_id: folder.hierarchy_context_id ?? null,
             },
             create: {
               club_enrollment_id: enrollmentId,
@@ -350,6 +459,7 @@ export class RankingsService {
               total_max_points: max,
               progress_percentage: pct,
               calculated_at: new Date(),
+              hierarchy_context_id: folder.hierarchy_context_id ?? null,
             },
           });
           upserted++;
@@ -357,9 +467,33 @@ export class RankingsService {
         }
 
         const clubId = club.club_id;
-        const localFieldId = club.local_field_id;
-        // local_fields.union_id is non-nullable in schema (Int, not Int?)
-        const unionId = localField.union_id;
+        const closedOutputContext =
+          await this.resolveClosedOutputHierarchyContext(
+            {
+              annualFolderId: folder.annual_folder_id,
+              clubId,
+              existingHierarchyContextId: folder.hierarchy_context_id ?? null,
+              closedAt: folder.closed_at,
+              evaluatedAt: folder.evaluated_at,
+              submittedAt: folder.submitted_at,
+              createdAt: folder.created_at,
+            },
+            year,
+            tx,
+            hierarchyCache,
+            contextCache,
+          );
+        const localFieldId = closedOutputContext.localFieldId;
+        const unionId = closedOutputContext.unionId;
+        const rankingHierarchyContextId =
+          closedOutputContext.hierarchyContextId;
+
+        if (localFieldId == null) {
+          this.logger.warn(
+            `Skipping composite score for enrollment ${enrollmentId}: missing historical local_field context`,
+          );
+          continue;
+        }
 
         // Compute 4 component percentages + resolve weights in parallel
         const [folderPct, financePct, camporeePct, evidencePct, weights] =
@@ -367,7 +501,7 @@ export class RankingsService {
             this.folderScore.calc(enrollmentId, yearIdResolved),
             this.financeScore.calc(clubId, calendarYear),
             this.camporeeScore.calc(
-              clubId,
+              clubSection.club_section_id,
               localFieldId,
               unionId,
               yearIdResolved,
@@ -413,6 +547,7 @@ export class RankingsService {
             total_max_points: max,
             progress_percentage: pct,
             calculated_at: new Date(),
+            hierarchy_context_id: rankingHierarchyContextId,
             ...scorePayload,
           },
           create: {
@@ -424,6 +559,7 @@ export class RankingsService {
             total_max_points: max,
             progress_percentage: pct,
             calculated_at: new Date(),
+            hierarchy_context_id: rankingHierarchyContextId,
             ...scorePayload,
           },
         });
@@ -488,6 +624,7 @@ export class RankingsService {
                 total_max_points: max,
                 progress_percentage: pct,
                 calculated_at: new Date(),
+                hierarchy_context_id: rankingHierarchyContextId,
                 ...scorePayload,
               },
               create: {
@@ -499,6 +636,7 @@ export class RankingsService {
                 total_max_points: max,
                 progress_percentage: pct,
                 calculated_at: new Date(),
+                hierarchy_context_id: rankingHierarchyContextId,
                 ...scorePayload,
               },
             });
@@ -544,7 +682,7 @@ export class RankingsService {
    * Step 3 always runs even if step 2 threw a partial/total error.
    *
    * mode param (Task 27 delta optimization):
-   *   'full'  — default; processes ALL active enrollments (sections always run full)
+   *   'full'  — default; processes active operational enrollments (sections always run full)
    *   'delta' — processes only enrollments whose last_progress_change > previousRecalcAt;
    *             club rankings (step 1) and section aggregates (step 3) always run full
    *             regardless of mode because they are cheap aggregations, not per-row scans.
@@ -643,6 +781,7 @@ export class RankingsService {
       where: { active: true },
       select: { club_id: true },
     });
+    const snapshotContextCache = new Map<string, Promise<string | null>>();
 
     let totalEnrollments = 0;
     let totalSkipped = 0;
@@ -684,6 +823,7 @@ export class RankingsService {
           where: {
             ecclesiastical_year_id: yearId,
             active: true,
+            record_kind: 'OPERATIONAL',
             class_id: { in: classIdSet },
             // Delta mode: only enrollments with progress changes since the last recalc.
             // When previousRecalc is null (no prior recalc), the filter is omitted and
@@ -710,6 +850,12 @@ export class RankingsService {
             const clubSectionId = clubTypeId
               ? (sectionByClubType.get(clubTypeId) ?? null)
               : null;
+            const snapshotContextId =
+              await this.resolveSnapshotContextIdForClubYear(
+                c.club_id,
+                year,
+                snapshotContextCache,
+              );
 
             await this.prisma.enrollmentRanking.upsert({
               where: {
@@ -728,6 +874,7 @@ export class RankingsService {
                 investiture_score_pct: result.investiture_score_pct,
                 camporee_score_pct: result.camporee_score_pct,
                 composite_score_pct: result.composite_score_pct,
+                hierarchy_context_id: snapshotContextId,
                 composite_calculated_at: new Date(),
               },
               update: {
@@ -735,6 +882,7 @@ export class RankingsService {
                 investiture_score_pct: result.investiture_score_pct,
                 camporee_score_pct: result.camporee_score_pct,
                 composite_score_pct: result.composite_score_pct,
+                hierarchy_context_id: snapshotContextId,
                 composite_calculated_at: new Date(),
                 modified_at: new Date(),
               },
@@ -784,6 +932,7 @@ export class RankingsService {
       where: { active: true },
       select: { club_section_id: true, main_club_id: true },
     });
+    const snapshotContextCache = new Map<string, Promise<string | null>>();
 
     let totalSections = 0;
     let totalEmpty = 0;
@@ -798,6 +947,12 @@ export class RankingsService {
           s.club_section_id,
           yearId,
         );
+        const snapshotContextId =
+          await this.resolveSnapshotContextIdForClubYear(
+            s.main_club_id,
+            year,
+            snapshotContextCache,
+          );
         if (agg.composite_score_pct === null) totalEmpty++;
 
         await this.prisma.sectionRanking.upsert({
@@ -813,11 +968,13 @@ export class RankingsService {
             ecclesiastical_year_id: yearId,
             composite_score_pct: agg.composite_score_pct,
             active_enrollment_count: agg.active_enrollment_count,
+            hierarchy_context_id: snapshotContextId,
             composite_calculated_at: new Date(),
           },
           update: {
             composite_score_pct: agg.composite_score_pct,
             active_enrollment_count: agg.active_enrollment_count,
+            hierarchy_context_id: snapshotContextId,
             composite_calculated_at: new Date(),
             modified_at: new Date(),
           },
@@ -855,6 +1012,7 @@ export class RankingsService {
     clubTypeId: number,
     yearId: number,
     categoryId?: string,
+    localFieldId?: number,
   ): Promise<RankingEntry[]> {
     // When no categoryId is provided, filter by the sentinel UUID which
     // represents "general" rankings (formerly NULL).
@@ -866,9 +1024,15 @@ export class RankingsService {
         club_type_id: clubTypeId,
         ecclesiastical_year_id: yearId,
         award_category_id: resolvedCategoryId,
+        ...(localFieldId !== undefined
+          ? { hierarchy_context: { local_field_id: localFieldId } }
+          : {}),
       },
       orderBy: { rank_position: 'asc' },
       include: {
+        hierarchy_context: {
+          select: { local_field_id: true },
+        },
         award_category: {
           select: { name: true },
         },
@@ -886,6 +1050,9 @@ export class RankingsService {
 
     return records.map((r) => ({
       rank_position: r.rank_position,
+      club_enrollment_id: r.club_enrollment_id,
+      ecclesiastical_year_id: r.ecclesiastical_year_id,
+      local_field_id: r.hierarchy_context?.local_field_id ?? null,
       club_name: r.club_enrollment.club_section.clubs?.name ?? 'Unknown',
       total_earned_points: r.total_earned_points,
       total_max_points: r.total_max_points,
@@ -998,8 +1165,8 @@ export class RankingsService {
         club_section: {
           include: {
             clubs: {
-              include: {
-                local_fields: true,
+              select: {
+                club_id: true,
               },
             },
           },
@@ -1009,9 +1176,8 @@ export class RankingsService {
 
     const clubSection = enrollment.club_section;
     const club = clubSection.clubs;
-    const localField = club?.local_fields;
 
-    if (!club || !localField) {
+    if (!club) {
       throw new AppNotFoundException(
         ErrorCode.ANNUAL_FOLDER_ENROLLMENT_FOR_RANKING_NOT_FOUND,
         { id: enrollmentId },
@@ -1019,13 +1185,47 @@ export class RankingsService {
     }
 
     const clubId = club.club_id;
-    const localFieldId = club.local_field_id;
-    const unionId: number | null = localField.union_id ?? null;
 
     // 2. Resolve calendar year from ecclesiastical year start_date
     const year = await this.prisma.ecclesiastical_years.findUnique({
       where: { year_id: ecclesiasticalYearId },
+      select: { start_date: true, end_date: true },
     });
+    const generalRanking = await this.prisma.club_annual_rankings.findFirst({
+      where: {
+        club_enrollment_id: enrollmentId,
+        ecclesiastical_year_id: ecclesiasticalYearId,
+        award_category_id: GENERAL_CATEGORY_ID,
+      },
+      select: {
+        hierarchy_context: {
+          select: {
+            local_field_id: true,
+            union_id: true,
+          },
+        },
+      },
+    });
+    const hierarchyAsOfDate =
+      year?.end_date ??
+      year?.start_date ??
+      new Date(`${ecclesiasticalYearId}-12-31T23:59:59.999Z`);
+    const hierarchyContext =
+      generalRanking?.hierarchy_context ??
+      (await this.hierarchy.resolveAsOf(
+        { type: 'club', id: clubId },
+        hierarchyAsOfDate,
+      ));
+    const localFieldId = hierarchyContext.local_field_id;
+    const unionId: number | null = hierarchyContext.union_id ?? null;
+
+    if (localFieldId == null) {
+      throw new AppNotFoundException(
+        ErrorCode.ANNUAL_FOLDER_ENROLLMENT_FOR_RANKING_NOT_FOUND,
+        { id: enrollmentId },
+      );
+    }
+
     const calendarYear =
       year?.start_date != null
         ? new Date(year.start_date).getUTCFullYear()
@@ -1037,7 +1237,7 @@ export class RankingsService {
         this.folderScore.calc(enrollmentId, ecclesiasticalYearId),
         this.financeScore.calc(clubId, calendarYear),
         this.camporeeScore.calc(
-          clubId,
+          clubSection.club_section_id,
           localFieldId,
           unionId,
           ecclesiasticalYearId,
@@ -1056,21 +1256,18 @@ export class RankingsService {
       weights,
     );
 
-    // 4a. Resolve finance deadline day first — needed as a SQL parameter
-    const deadlineRow = await this.prisma.system_config.findUnique({
-      where: { config_key: 'ranking.finance_closing_deadline_day' },
-    });
-    const deadlineDay = parseInt(deadlineRow?.config_value ?? '5', 10);
-
     // 4. Auxiliary detail queries — run in parallel
     const [
       folderDetailRows,
-      closedMonthsRows,
+      financeMonths,
       localScopeRows,
       unionScopeRows,
-      evRows,
+      ev,
     ] = await Promise.all([
-      // 4b. Folder: earned/max/sections from VALIDATED evaluations
+      // 4b. Folder: earned/max/sections from the sections that count: VALIDATED
+      // and PREAPPROVED_LF (points count from the field's validation), plus
+      // CLOSED_YEAR rows that kept it (lf_approved_at). Same rule as
+      // EvaluationService.recalcFolderTotals.
       this.prisma.$queryRaw<
         { earned: bigint; max: bigint; sections: bigint }[]
       >`
@@ -1082,23 +1279,26 @@ export class RankingsService {
           JOIN folder_templates ft ON ft.folder_template_id = f.folder_template_id
           WHERE f.club_enrollment_id = ${enrollmentId}::uuid
             AND ft.ecclesiastical_year_id = ${ecclesiasticalYearId}
-            AND e.status = 'VALIDATED'::annual_folder_section_status_enum
+            AND (
+              e.status IN (
+                'VALIDATED'::annual_folder_section_status_enum,
+                'PREAPPROVED_LF'::annual_folder_section_status_enum
+              )
+              OR (
+                e.status = 'CLOSED_YEAR'::annual_folder_section_status_enum
+                AND e.lf_approved_at IS NOT NULL
+              )
+            )
         `,
 
-      // 4c. Finance: list of months closed on time
-      this.prisma.$queryRaw<{ month: number }[]>`
-          SELECT month FROM finance_period_closings
-          WHERE club_id = ${clubId}
-            AND year = ${calendarYear}
-            AND closed_at IS NOT NULL
-            AND closed_at <= (make_timestamptz(year, month + 1, ${deadlineDay}, 23, 59, 59, 'UTC') AT TIME ZONE 'UTC')
-        `,
+      // 4c. Finance: same rule as the score (shared helper)
+      this.financeScore.getMonthsStatus(clubId, calendarYear),
 
       // 4d. Camporee: local events in scope for club's local field
       this.prisma.$queryRaw<{ id: number; name: string; attended: boolean }[]>`
           SELECT lc.local_camporee_id AS id,
                  lc.name              AS name,
-                 COALESCE(BOOL_OR(cc.status = 'approved'), false) AS attended
+                 COALESCE(BOOL_OR(cc.status IN ('registered', 'approved')), false) AS attended
           FROM local_camporees lc
           LEFT JOIN camporee_clubs cc
             ON cc.camporee_id = lc.local_camporee_id
@@ -1119,7 +1319,7 @@ export class RankingsService {
           >`
               SELECT uc.union_camporee_id AS id,
                      uc.name              AS name,
-                     COALESCE(BOOL_OR(cc.union_camporee_id = uc.union_camporee_id AND cc.status = 'approved'), false) AS attended
+                     COALESCE(BOOL_OR(cc.union_camporee_id = uc.union_camporee_id AND cc.status IN ('registered', 'approved')), false) AS attended
               FROM union_camporees uc
               LEFT JOIN camporee_clubs cc
                 ON cc.union_camporee_id = uc.union_camporee_id
@@ -1130,27 +1330,9 @@ export class RankingsService {
               GROUP BY uc.union_camporee_id, uc.name
             `,
 
-      // 4f. Evidence: validated / rejected / pending counts
-      this.prisma.$queryRaw<
-        { validated: bigint; rejected: bigint; pending: bigint }[]
-      >`
-          SELECT
-            COUNT(*) FILTER (WHERE r.status = 'VALIDATED'::evidence_validation_enum)::bigint AS validated,
-            COUNT(*) FILTER (WHERE r.status = 'REJECTED'::evidence_validation_enum)::bigint  AS rejected,
-            COUNT(*) FILTER (WHERE r.status = 'PENDING'::evidence_validation_enum)::bigint   AS pending
-          FROM folders_section_records r
-          JOIN folders f ON f.folder_id = r.folder_id
-          JOIN club_sections cs ON cs.club_section_id = r.club_section_id
-          WHERE cs.main_club_id = ${clubId}
-            AND f.ecclesiastical_year_id = ${ecclesiasticalYearId}
-        `,
+      // 4f. Evidence: validated / rejected / pending section evaluations
+      this.evidenceScore.counts(clubId, ecclesiasticalYearId),
     ]);
-
-    // Build closed months set from the raw query result
-    const closedSet = new Set(closedMonthsRows.map((r) => r.month));
-    const missedMonths = Array.from({ length: 12 }, (_, i) => i + 1).filter(
-      (m) => !closedSet.has(m),
-    );
 
     // Build camporee events list
     const events = [...localScopeRows, ...unionScopeRows].map((e) => ({
@@ -1162,7 +1344,6 @@ export class RankingsService {
 
     // Build folder detail (first row, fall back to zeros)
     const fd = folderDetailRows[0] ?? { earned: 0n, max: 0n, sections: 0n };
-    const ev = evRows[0] ?? { validated: 0n, rejected: 0n, pending: 0n };
 
     return {
       enrollment_id: enrollmentId,
@@ -1184,10 +1365,9 @@ export class RankingsService {
         },
         finance: {
           score_pct: financePct,
-          months_closed_on_time: closedSet.size,
+          months_with_movements: financeMonths.monthsWithMovements.length,
           months_total: 12,
-          deadline_day: deadlineDay,
-          missed_months: missedMonths,
+          missed_months: financeMonths.missedMonths,
         },
         camporee: {
           score_pct: camporeePct,
@@ -1197,12 +1377,209 @@ export class RankingsService {
         },
         evidence: {
           score_pct: evidencePct,
-          validated: Number(ev.validated),
-          rejected: Number(ev.rejected),
-          pending_excluded: Number(ev.pending),
+          validated: ev.validated,
+          rejected: ev.rejected,
+          pending_excluded: ev.pending,
         },
       },
     };
+  }
+
+  private async resolveRankingHierarchyAsOf(
+    input: {
+      clubId: number;
+      closedAt?: Date | null;
+      evaluatedAt?: Date | null;
+      submittedAt?: Date | null;
+      createdAt?: Date | null;
+    },
+    year: { start_date?: Date | null; end_date?: Date | null },
+    cache: Map<
+      string,
+      Promise<{ localFieldId: number | null; unionId: number | null }>
+    >,
+  ): Promise<{ localFieldId: number | null; unionId: number | null }> {
+    const asOf =
+      input.closedAt ??
+      input.evaluatedAt ??
+      input.submittedAt ??
+      input.createdAt ??
+      year.end_date ??
+      year.start_date ??
+      new Date();
+    const cacheKey = `${input.clubId}:${asOf.toISOString()}`;
+
+    if (!cache.has(cacheKey)) {
+      cache.set(
+        cacheKey,
+        this.hierarchy
+          .resolveAsOf({ type: 'club', id: input.clubId }, asOf)
+          .then((context) => ({
+            localFieldId: context.local_field_id ?? null,
+            unionId: context.union_id ?? null,
+          }))
+          .catch((err: unknown) => {
+            const message = err instanceof Error ? err.message : String(err);
+            this.logger.warn(
+              `Unable to resolve historical hierarchy for club ${input.clubId} as of ${asOf.toISOString()}: ${message}`,
+            );
+            return {
+              localFieldId: null,
+              unionId: null,
+            };
+          }),
+      );
+    }
+
+    return cache.get(cacheKey)!;
+  }
+
+  private async resolveClosedOutputHierarchyContext(
+    input: {
+      annualFolderId: string;
+      clubId: number;
+      existingHierarchyContextId?: string | null;
+      closedAt?: Date | null;
+      evaluatedAt?: Date | null;
+      submittedAt?: Date | null;
+      createdAt?: Date | null;
+    },
+    year: { start_date?: Date | null; end_date?: Date | null },
+    tx: Parameters<Parameters<PrismaService['$transaction']>[0]>[0],
+    hierarchyCache: Map<
+      string,
+      Promise<{ localFieldId: number | null; unionId: number | null }>
+    >,
+    contextCache: Map<
+      string,
+      Promise<{ localFieldId: number | null; unionId: number | null } | null>
+    >,
+  ): Promise<{
+    hierarchyContextId: string | null;
+    localFieldId: number | null;
+    unionId: number | null;
+  }> {
+    const asOf =
+      input.closedAt ??
+      input.evaluatedAt ??
+      input.submittedAt ??
+      input.createdAt ??
+      year.end_date ??
+      year.start_date ??
+      new Date();
+
+    if (input.existingHierarchyContextId) {
+      const existingId = input.existingHierarchyContextId;
+      if (!contextCache.has(existingId)) {
+        contextCache.set(
+          existingId,
+          tx.hierarchy_contexts
+            .findUnique({
+              where: { hierarchy_context_id: existingId },
+              select: { local_field_id: true, union_id: true },
+            })
+            .then((row) =>
+              row
+                ? {
+                    localFieldId: row.local_field_id ?? null,
+                    unionId: row.union_id ?? null,
+                  }
+                : null,
+            ),
+        );
+      }
+
+      const existingContext = await contextCache.get(existingId);
+      if (existingContext?.localFieldId != null) {
+        return {
+          hierarchyContextId: existingId,
+          localFieldId: existingContext.localFieldId,
+          unionId: existingContext.unionId,
+        };
+      }
+    }
+
+    const fallbackContext = await this.resolveRankingHierarchyAsOf(
+      {
+        clubId: input.clubId,
+        closedAt: input.closedAt,
+        evaluatedAt: input.evaluatedAt,
+        submittedAt: input.submittedAt,
+        createdAt: input.createdAt,
+      },
+      year,
+      hierarchyCache,
+    );
+
+    if (fallbackContext.localFieldId == null) {
+      return {
+        hierarchyContextId: input.existingHierarchyContextId ?? null,
+        localFieldId: null,
+        unionId: null,
+      };
+    }
+
+    if (input.existingHierarchyContextId) {
+      return {
+        hierarchyContextId: input.existingHierarchyContextId,
+        localFieldId: fallbackContext.localFieldId,
+        unionId: fallbackContext.unionId,
+      };
+    }
+
+    const snapshot = await this.hierarchy
+      .snapshotForClub(input.clubId, asOf)
+      .catch((err: unknown) => {
+        const message = err instanceof Error ? err.message : String(err);
+        this.logger.warn(
+          `Unable to persist hierarchy snapshot for folder ${input.annualFolderId}: ${message}`,
+        );
+        return null;
+      });
+    const snapshotContextId = snapshot?.hierarchy_context_id ?? null;
+
+    if (snapshotContextId) {
+      await tx.annual_folders.update({
+        where: { annual_folder_id: input.annualFolderId },
+        data: { hierarchy_context_id: snapshotContextId },
+      });
+    }
+
+    return {
+      hierarchyContextId: snapshotContextId,
+      localFieldId: fallbackContext.localFieldId,
+      unionId: fallbackContext.unionId,
+    };
+  }
+
+  private async resolveSnapshotContextIdForClubYear(
+    clubId: number,
+    year: { year_id: number; start_date?: Date | null; end_date?: Date | null },
+    cache: Map<string, Promise<string | null>>,
+  ): Promise<string | null> {
+    const asOf =
+      year.end_date ??
+      year.start_date ??
+      new Date(`${year.year_id}-12-31T23:59:59.999Z`);
+    const cacheKey = `${clubId}:${asOf.toISOString()}`;
+
+    if (!cache.has(cacheKey)) {
+      cache.set(
+        cacheKey,
+        this.hierarchy
+          .snapshotForClub(clubId, asOf)
+          .then((snapshot) => snapshot.hierarchy_context_id ?? null)
+          .catch((err: unknown) => {
+            const message = err instanceof Error ? err.message : String(err);
+            this.logger.warn(
+              `Unable to persist hierarchy snapshot for club ${clubId} year ${year.year_id}: ${message}`,
+            );
+            return null;
+          }),
+      );
+    }
+
+    return cache.get(cacheKey)!;
   }
 
   // ========================================
@@ -1213,18 +1590,25 @@ export class RankingsService {
    * Assigns DENSE_RANK positions for all enrollment_rankings rows belonging
    * to the given ecclesiastical year.
    *
-   * Partition: (club_id, ecclesiastical_year_id)
+   * Partition: (club_id, club_section_id, ecclesiastical_year_id). Members are
+   * listed per section, so each section ranks its own members from 1.
    * Order: composite_score_pct DESC NULLS LAST
    * Semantics: ties share the same rank; NULLs are ranked last (not excluded).
    */
   private async updateEnrollmentRankPositions(yearId: number): Promise<void> {
+    await this.prisma.enrollmentRanking.deleteMany({
+      where: {
+        ecclesiastical_year_id: yearId,
+        enrollment: { record_kind: 'HISTORICAL_CERTIFICATE' },
+      },
+    });
     await this.prisma.$executeRaw`
       UPDATE enrollment_rankings er
       SET rank_position = sub.rnk
       FROM (
         SELECT id,
           DENSE_RANK() OVER (
-            PARTITION BY club_id, ecclesiastical_year_id
+            PARTITION BY club_id, club_section_id, ecclesiastical_year_id
             ORDER BY composite_score_pct DESC NULLS LAST
           ) AS rnk
         FROM enrollment_rankings
@@ -1320,64 +1704,27 @@ export class RankingsService {
   ): Promise<void> {
     const client = tx ?? this.prisma;
 
-    // Fetch all ranking records for this year, ordered by composite_score_pct DESC
-    const allRecords = await client.club_annual_rankings.findMany({
-      where: { ecclesiastical_year_id: yearId },
-      select: {
-        ranking_id: true,
-        club_type_id: true,
-        award_category_id: true,
-        composite_score_pct: true,
-      },
-      orderBy: { composite_score_pct: 'desc' },
-    });
-
-    if (allRecords.length === 0) return;
-
-    // Group by (club_type_id, award_category_id)
-    const groups = new Map<string, typeof allRecords>();
-    for (const record of allRecords) {
-      const key = `${record.club_type_id}::${record.award_category_id ?? 'null'}`;
-      if (!groups.has(key)) groups.set(key, []);
-      groups.get(key)!.push(record);
-    }
-
-    // Compute dense ranks per group and collect updates.
-    // Dense ranking: after a tie group the next rank is prevRank + 1,
-    // NOT i + 1 (which would produce competition/standard ranking).
-    // Example with scores [90, 90, 70]: ranks → [1, 1, 2] (dense)
-    //                                             not [1, 1, 3] (competition)
-    const updates: { ranking_id: string; rank_position: number }[] = [];
-
-    for (const group of groups.values()) {
-      // group is already sorted desc by composite_score_pct (from the query orderBy)
-      let rank = 1;
-      let prevScore: number | null = null;
-      let prevRank = 1;
-
-      for (let i = 0; i < group.length; i++) {
-        const record = group[i];
-        const score = Number(record.composite_score_pct);
-        if (prevScore !== null && score !== prevScore) {
-          rank = prevRank + 1; // dense ranking: next sequential rank after a tie group
-        } else if (prevScore !== null) {
-          rank = prevRank; // tie — same rank as previous
-        }
-        // else: prevScore === null → first iteration, rank stays = 1
-        prevScore = score;
-        prevRank = rank;
-        updates.push({ ranking_id: record.ranking_id, rank_position: rank });
-      }
-    }
-
-    // Batch update rank positions
-    await Promise.all(
-      updates.map(({ ranking_id, rank_position }) =>
-        client.club_annual_rankings.update({
-          where: { ranking_id },
-          data: { rank_position, calculated_at: new Date() },
-        }),
-      ),
-    );
+    await client.$executeRaw`
+      UPDATE club_annual_rankings car
+      SET
+        rank_position = ranked.rnk,
+        calculated_at = NOW()
+      FROM (
+        SELECT
+          car_inner.ranking_id,
+          DENSE_RANK() OVER (
+            PARTITION BY
+              COALESCE(hc.local_field_id::text, 'unscoped'),
+              car_inner.club_type_id,
+              car_inner.award_category_id
+            ORDER BY car_inner.composite_score_pct DESC
+          ) AS rnk
+        FROM club_annual_rankings car_inner
+        LEFT JOIN hierarchy_contexts hc
+          ON hc.hierarchy_context_id = car_inner.hierarchy_context_id
+        WHERE car_inner.ecclesiastical_year_id = ${yearId}
+      ) ranked
+      WHERE car.ranking_id = ranked.ranking_id
+    `;
   }
 }

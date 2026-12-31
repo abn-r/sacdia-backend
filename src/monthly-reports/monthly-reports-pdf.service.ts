@@ -1,86 +1,137 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable } from '@nestjs/common';
+import { I18nService } from 'nestjs-i18n';
+import { loadPdfKit } from '../common/utils/pdfkit-loader';
+import { Prisma } from '@prisma/client';
 import {
-  AppNotFoundException,
   AppBadRequestException,
+  AppNotFoundException,
 } from '../common/errors/app.exception';
 import { ErrorCode } from '../common/errors/error-codes';
-import { PrismaService } from '../prisma/prisma.service';
-import { I18nService } from 'nestjs-i18n';
 import { TranslationService } from '../common/services/translation.service';
-import PDFDocument from 'pdfkit';
-
-// ============================================================
-// Types for snapshot_data (mirrors preview() return shape)
-// ============================================================
+import { PrismaService } from '../prisma/prisma.service';
 
 interface DirectivaMember {
-  role: string;
-  user_id: string;
-  name: string;
+  role?: string | null;
+  user_id?: string | null;
+  name?: string | null;
 }
 
 interface HonorDetail {
-  honor_name: string;
-  user_name: string;
-  validated: boolean;
-  date: string;
+  honor_name?: string | null;
+  user_name?: string | null;
+  validated?: boolean | null;
+  date?: string | null;
 }
 
 interface ActivityItem {
-  activity_id: number;
-  name: string;
-  type: string;
-  date: string;
+  activity_id?: number | string | null;
+  name?: string | null;
+  type?: string | null;
+  date?: string | null;
 }
 
-interface SnapshotData {
-  member_count: number;
-  directiva: DirectivaMember[];
-  honors: {
-    started: number;
-    completed: number;
-    details: HonorDetail[];
-  };
-  activities: {
-    total: number;
-    list: ActivityItem[];
-  };
-  finances: {
-    income: number;
-    expenses: number;
-    balance: number;
-    transactions: number;
-  };
-  meeting_days: string | null;
+export interface MonthlyReportSnapshotData {
+  member_count?: number | null;
+  directiva?: DirectivaMember[] | null;
+  honors?: {
+    started?: number | null;
+    completed?: number | null;
+    details?: HonorDetail[] | null;
+  } | null;
+  activities?: {
+    total?: number | null;
+    list?: ActivityItem[] | null;
+  } | null;
+  finances?: {
+    income?: number | null;
+    expenses?: number | null;
+    balance?: number | null;
+    total_balance?: number | null;
+    transactions?: number | null;
+  } | null;
+  meeting_days?: string | null;
 }
 
-interface ManualData {
-  planning_meetings: number;
-  parent_meetings: number;
-  youth_council_attendance: number;
-  church_board_attendance: number;
-  soul_target: number;
-  unbaptized_members: number;
-  bible_studies_receiving: number;
-  has_weekly_bible_instruction: boolean;
-  bible_studies_given: boolean;
-  literature_distributed: boolean;
-  baptized_this_month: number;
-  total_baptized: number;
-  club_participation_description: string | null;
-  community_service_description: string | null;
-  certificates_delivered: boolean;
-  members_have_booklet: boolean;
-  booklet_requirements_signed: boolean;
+export interface MonthlyReportManualData {
+  planning_meetings?: number | null;
+  parent_meetings?: number | null;
+  youth_council_attendance?: number | null;
+  church_board_attendance?: number | null;
+  soul_target?: number | null;
+  unbaptized_members?: number | null;
+  bible_studies_receiving?: number | null;
+  has_weekly_bible_instruction?: boolean | null;
+  bible_studies_given?: boolean | null;
+  literature_distributed?: boolean | null;
+  baptized_this_month?: number | null;
+  total_baptized?: number | null;
+  club_participation_description?: string | null;
+  community_service_description?: string | null;
+  certificates_delivered?: boolean | null;
+  members_have_booklet?: boolean | null;
+  booklet_requirements_signed?: boolean | null;
 }
 
-// ============================================================
-// Constants
-// ============================================================
+interface MonthlyReportPdfRecord {
+  monthly_report_id: string;
+  club_enrollment_id: string;
+  month: number;
+  year: number;
+  status: string;
+  snapshot_data: Prisma.JsonValue | MonthlyReportSnapshotData | null;
+  manual_data?: MonthlyReportManualData | null;
+  club_enrollment?: {
+    club_section?: {
+      club_types?: { name?: string | null } | null;
+      clubs?: {
+        name?: string | null;
+        churches?: { name?: string | null } | null;
+        districts?: { name?: string | null } | null;
+      } | null;
+    } | null;
+  } | null;
+  submitter?: {
+    user_id: string;
+    name?: string | null;
+    paternal_last_name?: string | null;
+    maternal_last_name?: string | null;
+    email?: string | null;
+  } | null;
+}
 
-/**
- * Maps SACDIA locale codes to BCP-47 locale tags used by Intl APIs.
- */
+interface PdfModel {
+  monthName: string;
+  year: string;
+  clubName: string;
+  clubType: string;
+  churchName: string;
+  districtName: string;
+  snapshot: MonthlyReportSnapshotData;
+  manual: MonthlyReportManualData;
+  submitterName: string;
+  submitterEmail: string;
+}
+
+type Translate = (key: string, args?: Record<string, unknown>) => string;
+
+const LETTER_WIDTH = 612;
+const PAGE_X = 32;
+const CONTENT_WIDTH = LETTER_WIDTH - PAGE_X * 2;
+const FOOTER_Y = 750;
+
+const PDF_COLORS = {
+  primary: '#D94A3B',
+  primarySoft: '#FDE8E6',
+  secondary: '#4FBF9F',
+  accent: '#FBBD5E',
+  ink: '#0F172A',
+  muted: '#64748B',
+  tertiary: '#94A3B8',
+  border: '#E2E8F0',
+  surface: '#F8FAFC',
+  white: '#FFFFFF',
+};
+
 const BCP47: Record<string, string> = {
   es: 'es-MX',
   'pt-BR': 'pt-BR',
@@ -88,26 +139,18 @@ const BCP47: Record<string, string> = {
   fr: 'fr-FR',
 };
 
-const PAGE_MARGIN = 40;
-const CONTENT_WIDTH = 612 - PAGE_MARGIN * 2; // Letter width minus margins
-
 @Injectable()
 export class MonthlyReportsPdfService {
-  private readonly logger = new Logger(MonthlyReportsPdfService.name);
-
   constructor(
     private readonly prisma: PrismaService,
     private readonly i18n: I18nService,
     private readonly translationService: TranslationService,
   ) {}
 
-  /**
-   * Generates a PDF buffer for the given monthly report.
-   * Only works for reports with status 'generated' or 'submitted'.
-   * The PDF locale is determined by the active I18nContext (Accept-Language header
-   * or ?lang= query param), falling back to 'es'.
-   */
-  async generatePdf(reportId: string): Promise<Buffer> {
+  async generatePdf(
+    reportId: string,
+    snapshotOverride?: MonthlyReportSnapshotData,
+  ): Promise<Buffer> {
     const report = await this.prisma.monthly_reports.findUnique({
       where: { monthly_report_id: reportId },
       include: {
@@ -143,685 +186,830 @@ export class MonthlyReportsPdfService {
       throw new AppNotFoundException(ErrorCode.REPORT_PDF_NOT_FOUND);
     }
 
-    if (!['generated', 'submitted'].includes(report.status)) {
+    if (
+      !snapshotOverride &&
+      !['generated', 'submitted'].includes(report.status)
+    ) {
       throw new AppBadRequestException(ErrorCode.REPORT_PDF_NOT_GENERATED);
     }
 
-    if (!report.snapshot_data) {
+    const snapshotData = snapshotOverride ?? report.snapshot_data;
+    if (!snapshotData) {
       throw new AppBadRequestException(ErrorCode.REPORT_PDF_NO_SNAPSHOT);
     }
 
-    // ======== Locale resolution ========
-    const locale = this.translationService.getCurrentLocale(); // 'es' | 'pt-BR' | 'en' | 'fr'
-    const intlLocale = BCP47[locale] ?? 'es-MX';
+    const locale = this.translationService.getCurrentLocale();
+    const t: Translate = (key, args) =>
+      String(
+        this.i18n.translate(`monthly_reports.${key}`, {
+          lang: locale,
+          args,
+        }),
+      );
+    const model = this.toPdfModel(
+      {
+        ...report,
+        snapshot_data: snapshotData,
+      },
+      t,
+    );
 
-    /**
-     * Shorthand translation helper scoped to the monthly_reports namespace.
-     * Interpolation tokens use nestjs-i18n args format: {key} in JSON.
-     */
-    const t = (key: string, args?: Record<string, unknown>): string =>
-      this.i18n.translate(`monthly_reports.${key}`, {
-        lang: locale,
-        args,
-      });
+    return this.renderPdf(model, BCP47[locale] ?? 'es-MX', t);
+  }
 
-    // Cast to any to access include relations (Prisma types are inferred at compile time)
-    const reportData = report as any;
-
-    const snapshot = reportData.snapshot_data as SnapshotData;
-    const manual = (reportData.manual_data ?? {}) as Partial<ManualData>;
-    const enrollment = reportData.club_enrollment;
-    const section = enrollment?.club_section;
+  private toPdfModel(report: MonthlyReportPdfRecord, t: Translate): PdfModel {
+    const section = report.club_enrollment?.club_section;
     const club = section?.clubs;
+    const submitterName = [
+      report.submitter?.name,
+      report.submitter?.paternal_last_name,
+      report.submitter?.maternal_last_name,
+    ]
+      .map((value) => this.blank(value))
+      .filter(Boolean)
+      .join(' ');
 
-    const clubName = (club?.name as string) ?? 'N/A';
-    const clubType = (section?.club_types?.name as string) ?? 'N/A';
-    const churchName = (club?.churches?.name as string) ?? 'N/A';
-    const districtName = (club?.districts?.name as string) ?? 'N/A';
-    const monthName = t(`month_names.${report.month}`);
+    return {
+      monthName: t(`month_names.${report.month}`),
+      year: this.blank(report.year),
+      clubName: this.blank(club?.name),
+      clubType: this.blank(section?.club_types?.name),
+      churchName: this.blank(club?.churches?.name),
+      districtName: this.blank(club?.districts?.name),
+      snapshot: this.normalizeSnapshotData(report.snapshot_data),
+      manual: report.manual_data ?? {},
+      submitterName,
+      submitterEmail: this.blank(report.submitter?.email),
+    };
+  }
 
-    // ========================================
-    // Build PDF
-    // ========================================
+  private normalizeSnapshotData(
+    snapshot: Prisma.JsonValue | MonthlyReportSnapshotData | null,
+  ): MonthlyReportSnapshotData {
+    if (
+      snapshot === null ||
+      typeof snapshot !== 'object' ||
+      Array.isArray(snapshot)
+    ) {
+      return {};
+    }
 
+    return snapshot;
+  }
+
+  private async renderPdf(
+    model: PdfModel,
+    intlLocale: string,
+    t: Translate,
+  ): Promise<Buffer> {
+    const PDFDocument = loadPdfKit();
     const doc = new PDFDocument({
       size: 'LETTER',
-      margins: {
-        top: PAGE_MARGIN,
-        bottom: PAGE_MARGIN,
-        left: PAGE_MARGIN,
-        right: PAGE_MARGIN,
-      },
+      margin: 0,
+      bufferPages: true,
+      autoFirstPage: false,
       info: {
-        Title: `${t('header.title')} - ${clubName} - ${monthName} ${report.year}`,
+        Title: `${t('header.title')} - ${model.clubName} - ${model.monthName} ${model.year}`,
         Author: 'SACDIA',
         Subject: t('header.title'),
       },
     });
-
     const chunks: Buffer[] = [];
     doc.on('data', (chunk: Buffer) => chunks.push(chunk));
-
-    const pdfReady = new Promise<Buffer>((resolve, reject) => {
+    const ready = new Promise<Buffer>((resolve, reject) => {
       doc.on('end', () => resolve(Buffer.concat(chunks)));
       doc.on('error', reject);
     });
 
-    // ======== PAGE 1 (FRONT) ========
-
-    this.drawHeader(
-      doc,
-      clubName,
-      clubType,
-      districtName,
-      churchName,
-      monthName,
-      report.year,
-      t,
-    );
-
-    // Section 1: Administration
-    this.drawSectionTitle(doc, t('section_titles.administration'));
-    this.drawAdministracion(doc, snapshot, manual, t);
-
-    // Section 2: Teachings
-    this.drawSectionTitle(doc, t('section_titles.teachings'));
-    this.drawEnsenanzas(doc, snapshot, t);
-
-    // Section 3: Club Activities
-    this.drawSectionTitle(doc, t('section_titles.activities'));
-    this.drawActividades(doc, snapshot, intlLocale, t);
-
-    // ======== PAGE 2 (BACK) ========
-    doc.addPage();
-
-    // Section 4: Finances
-    this.drawSectionTitle(doc, t('section_titles.finances'));
-    this.drawFinanzas(doc, snapshot, intlLocale, t);
-
-    // Section 5: Missionary Activity
-    this.drawSectionTitle(doc, t('section_titles.missionary'));
-    this.drawActividadMisionera(doc, manual, t);
-
-    // Section 6: Service
-    this.drawSectionTitle(doc, t('section_titles.service'));
-    this.drawServicio(doc, manual, t);
-
-    // Secretary info
-    this.drawSecretaryInfo(doc, reportData.submitter, t);
-
-    // Footer on both pages
-    this.drawFooter(doc, t);
-
+    doc.addPage({ size: 'LETTER', margin: 0 });
+    this.drawPageOne(doc, model, t);
+    doc.addPage({ size: 'LETTER', margin: 0 });
+    this.drawPageTwo(doc, model, intlLocale, t);
+    doc.addPage({ size: 'LETTER', margin: 0 });
+    this.drawPageThree(doc, model, t);
+    this.drawFooters(doc, t);
     doc.end();
 
-    return pdfReady;
+    return ready;
   }
 
-  // ========================================
-  // PRIVATE — Drawing helpers
-  // ========================================
-
-  private drawHeader(
+  private drawPageOne(
     doc: PDFKit.PDFDocument,
-    clubName: string,
-    clubType: string,
-    districtName: string,
-    churchName: string,
-    monthName: string,
-    year: number,
-    t: (key: string, args?: Record<string, unknown>) => string,
-  ) {
-    // Title
+    model: PdfModel,
+    t: Translate,
+  ): void {
+    this.drawDocumentHeader(doc, model, t);
+    this.drawSectionHeader(doc, '1', t('section_titles.administration'), 154);
+    this.drawAdministration(doc, model, t, 184);
+    this.drawSectionHeader(doc, '2', t('section_titles.teachings'), 428);
+    this.drawTeachings(doc, model, t, 458);
+  }
+
+  private drawPageTwo(
+    doc: PDFKit.PDFDocument,
+    model: PdfModel,
+    intlLocale: string,
+    t: Translate,
+  ): void {
+    this.drawCompactHeader(doc, model, t);
+    this.drawSectionHeader(doc, '3', t('section_titles.activities'), 92);
+    this.drawActivities(doc, model, intlLocale, t, 122);
+    this.drawSectionHeader(doc, '4', t('section_titles.finances'), 402);
+    this.drawFinances(doc, model, intlLocale, t, 432);
+  }
+
+  private drawPageThree(
+    doc: PDFKit.PDFDocument,
+    model: PdfModel,
+    t: Translate,
+  ): void {
+    this.drawCompactHeader(doc, model, t);
+    this.drawSectionHeader(doc, '5', t('section_titles.missionary'), 92);
+    this.drawMissionary(doc, model, t, 122);
+    this.drawSectionHeader(doc, '6', t('section_titles.service'), 420);
+    this.drawService(doc, model, t, 450);
+    this.drawSignatures(doc, model, t, 582);
+  }
+
+  private drawDocumentHeader(
+    doc: PDFKit.PDFDocument,
+    model: PdfModel,
+    t: Translate,
+  ): void {
     doc
-      .fontSize(16)
       .font('Helvetica-Bold')
-      .text(t('header.title'), PAGE_MARGIN, PAGE_MARGIN, {
-        width: CONTENT_WIDTH,
+      .fontSize(20)
+      .fillColor(PDF_COLORS.primary)
+      .text(t('header.title'), PAGE_X + 90, 28, {
+        width: CONTENT_WIDTH - 180,
         align: 'center',
       });
-
-    doc.moveDown(0.3);
-
-    // Club type subtitle
     doc
-      .fontSize(12)
       .font('Helvetica')
-      .text(t('header.club_type', { type: clubType }), {
-        width: CONTENT_WIDTH,
+      .fontSize(10)
+      .fillColor(PDF_COLORS.muted)
+      .text(t('header.club_type', { type: model.clubType }), PAGE_X + 90, 54, {
+        width: CONTENT_WIDTH - 180,
         align: 'center',
       });
 
-    doc.moveDown(0.8);
-
-    // Info grid
-    const y = doc.y;
-    const col1X = PAGE_MARGIN;
-    const col2X = PAGE_MARGIN + CONTENT_WIDTH / 2 + 10;
-
-    doc.fontSize(10).font('Helvetica-Bold');
-
-    doc.text(`${t('header.district')}: `, col1X, y, { continued: true });
-    doc.font('Helvetica').text(districtName);
-
-    doc
-      .font('Helvetica-Bold')
-      .text(`${t('header.church')}: `, col2X, y, { continued: true });
-    doc.font('Helvetica').text(churchName);
-
-    const y2 = doc.y + 2;
-    doc
-      .font('Helvetica-Bold')
-      .text(`${t('header.club')}: `, col1X, y2, { continued: true });
-    doc.font('Helvetica').text(clubName);
-
-    doc
-      .font('Helvetica-Bold')
-      .text(`${t('header.month')}: `, col2X, y2, { continued: true });
-    doc.font('Helvetica').text(`${monthName} ${year}`);
-
-    doc.moveDown(1);
-
-    // Horizontal line
-    this.drawHorizontalLine(doc);
+    const fields = [
+      [t('header.district'), model.districtName],
+      [t('header.church'), model.churchName],
+      [t('header.club'), model.clubName],
+      [t('header.month'), `${model.monthName} ${model.year}`.trim()],
+    ];
+    fields.forEach(([label, value], index) => {
+      const x = PAGE_X + (index % 2) * (CONTENT_WIDTH / 2);
+      const y = 88 + Math.floor(index / 2) * 30;
+      this.drawFieldLine(doc, label, value, x, y, CONTENT_WIDTH / 2 - 12);
+    });
   }
 
-  private drawSectionTitle(doc: PDFKit.PDFDocument, title: string) {
-    // Check if we need more space
-    if (doc.y > 680) {
-      doc.addPage();
-    }
-
-    doc.moveDown(0.5);
-    doc
-      .fontSize(11)
-      .font('Helvetica-Bold')
-      .fillColor('#1a365d')
-      .text(title, PAGE_MARGIN, doc.y, { width: CONTENT_WIDTH });
-    doc.fillColor('#000000');
-    doc.moveDown(0.3);
-
-    // Thin line under section title
-    const y = doc.y;
-    doc
-      .strokeColor('#1a365d')
-      .lineWidth(0.5)
-      .moveTo(PAGE_MARGIN, y)
-      .lineTo(PAGE_MARGIN + CONTENT_WIDTH, y)
-      .stroke();
-    doc.strokeColor('#000000');
-    doc.moveDown(0.3);
-  }
-
-  private drawAdministracion(
+  private drawCompactHeader(
     doc: PDFKit.PDFDocument,
-    snapshot: SnapshotData,
-    manual: Partial<ManualData>,
-    t: (key: string, args?: Record<string, unknown>) => string,
-  ) {
-    const fontSize = 9;
-    doc.fontSize(fontSize).font('Helvetica');
-
-    // Directiva
+    model: PdfModel,
+    t: Translate,
+  ): void {
     doc
       .font('Helvetica-Bold')
-      .text(`${t('administration.directiva')}:`, PAGE_MARGIN, doc.y);
-    doc.font('Helvetica');
+      .fontSize(12)
+      .fillColor(PDF_COLORS.primary)
+      .text(t('header.title'), PAGE_X, 28, { width: CONTENT_WIDTH * 0.6 });
+    doc
+      .font('Helvetica')
+      .fontSize(8)
+      .fillColor(PDF_COLORS.muted)
+      .text(
+        `${model.clubName} · ${model.monthName} ${model.year}`,
+        PAGE_X + CONTENT_WIDTH * 0.55,
+        30,
+        { width: CONTENT_WIDTH * 0.45, align: 'right' },
+      );
+    doc
+      .moveTo(PAGE_X, 54)
+      .lineTo(PAGE_X + CONTENT_WIDTH, 54)
+      .lineWidth(1)
+      .strokeColor(PDF_COLORS.primary)
+      .stroke();
+  }
 
-    if (snapshot.directiva && snapshot.directiva.length > 0) {
-      for (const member of snapshot.directiva) {
-        const label = t(`role_labels.${member.role}`) ?? member.role;
-        this.drawKeyValue(doc, `  ${label}`, member.name);
-      }
-    } else {
-      doc.text(
-        `  ${t('administration.no_directiva')}`,
-        PAGE_MARGIN + 10,
-        doc.y,
+  private drawSectionHeader(
+    doc: PDFKit.PDFDocument,
+    number: string,
+    title: string,
+    y: number,
+  ): void {
+    doc.circle(PAGE_X + 11, y + 11, 11).fill(PDF_COLORS.primary);
+    doc
+      .font('Helvetica-Bold')
+      .fontSize(10)
+      .fillColor(PDF_COLORS.white)
+      .text(number, PAGE_X + 3, y + 6, { width: 16, align: 'center' });
+    doc
+      .font('Helvetica-Bold')
+      .fontSize(12)
+      .fillColor(PDF_COLORS.primary)
+      .text(title.replace(/^\d+\.\s*/, ''), PAGE_X + 32, y + 4, {
+        width: 220,
+      });
+    doc
+      .moveTo(PAGE_X + 260, y + 11)
+      .lineTo(PAGE_X + CONTENT_WIDTH, y + 11)
+      .lineWidth(0.8)
+      .strokeColor(PDF_COLORS.primary)
+      .stroke();
+  }
+
+  private drawAdministration(
+    doc: PDFKit.PDFDocument,
+    model: PdfModel,
+    t: Translate,
+    y: number,
+  ): void {
+    const columnWidth = (CONTENT_WIDTH - 12) / 2;
+    this.drawPanel(
+      doc,
+      PAGE_X,
+      y,
+      columnWidth,
+      224,
+      t('administration.directiva'),
+    );
+    const leaders = model.snapshot.directiva ?? [];
+    for (let index = 0; index < 5; index += 1) {
+      const leader = leaders[index];
+      const role = leader?.role ? t(`role_labels.${leader.role}`) : '';
+      this.drawFieldLine(
+        doc,
+        role,
+        this.blank(leader?.name),
+        PAGE_X + 10,
+        y + 34 + index * 32,
+        columnWidth - 20,
+        { dashWhenEmpty: false },
+      );
+    }
+    if (leaders.length > 5) {
+      this.drawOverflowNote(
+        doc,
+        PAGE_X + 10,
+        y + 198,
+        t('activities.more_rows', { count: leaders.length - 5 }),
       );
     }
 
-    doc.moveDown(0.3);
-
-    // Member count & meeting days
-    this.drawKeyValue(
-      doc,
-      t('administration.member_count'),
-      String(snapshot.member_count),
-    );
-    this.drawKeyValue(
-      doc,
-      t('administration.meeting_days'),
-      snapshot.meeting_days ?? t('administration.not_specified'),
-    );
-
-    doc.moveDown(0.3);
-
-    // Manual fields
-    doc
-      .font('Helvetica-Bold')
-      .text(`${t('administration.meetings_header')}:`, PAGE_MARGIN, doc.y);
-    doc.font('Helvetica');
-    this.drawKeyValue(
-      doc,
-      `  ${t('administration.planning_meetings')}`,
-      String(manual.planning_meetings ?? 0),
-    );
-    this.drawKeyValue(
-      doc,
-      `  ${t('administration.parent_meetings')}`,
-      String(manual.parent_meetings ?? 0),
-    );
-    this.drawKeyValue(
-      doc,
-      `  ${t('administration.youth_council_attendance')}`,
-      String(manual.youth_council_attendance ?? 0),
-    );
-    this.drawKeyValue(
-      doc,
-      `  ${t('administration.church_board_attendance')}`,
-      String(manual.church_board_attendance ?? 0),
-    );
-  }
-
-  private drawEnsenanzas(
-    doc: PDFKit.PDFDocument,
-    snapshot: SnapshotData,
-    t: (key: string, args?: Record<string, unknown>) => string,
-  ) {
-    doc.fontSize(9).font('Helvetica');
-
-    this.drawKeyValue(
-      doc,
-      t('teachings.honors_started'),
-      String(snapshot.honors?.started ?? 0),
-    );
-    this.drawKeyValue(
-      doc,
-      t('teachings.honors_completed'),
-      String(snapshot.honors?.completed ?? 0),
-    );
-
-    if (snapshot.honors?.details && snapshot.honors.details.length > 0) {
-      doc.moveDown(0.3);
-      doc
-        .font('Helvetica-Bold')
-        .text(`${t('teachings.detail_header')}:`, PAGE_MARGIN, doc.y);
-      doc.font('Helvetica');
-
-      // Table header
-      const tableY = doc.y + 2;
-      const colWidths = [
-        CONTENT_WIDTH * 0.4,
-        CONTENT_WIDTH * 0.35,
-        CONTENT_WIDTH * 0.25,
-      ];
-      const colX = [
-        PAGE_MARGIN,
-        PAGE_MARGIN + colWidths[0],
-        PAGE_MARGIN + colWidths[0] + colWidths[1],
-      ];
-
-      doc.font('Helvetica-Bold').fontSize(8);
-      doc.text(t('teachings.honor_column'), colX[0], tableY);
-      doc.text(t('teachings.member_column'), colX[1], tableY);
-      doc.text(t('teachings.status_column'), colX[2], tableY);
-      doc.font('Helvetica').fontSize(8);
-
-      let rowY = tableY + 12;
-      const maxRows = Math.min(snapshot.honors.details.length, 10); // Limit to 10 rows
-
-      for (let i = 0; i < maxRows; i++) {
-        const h = snapshot.honors.details[i];
-        doc.text(h.honor_name ?? '', colX[0], rowY, {
-          width: colWidths[0] - 5,
-        });
-        doc.text(h.user_name ?? '', colX[1], rowY, { width: colWidths[1] - 5 });
-        doc.text(
-          h.validated ? t('teachings.completed') : t('teachings.in_progress'),
-          colX[2],
-          rowY,
-          { width: colWidths[2] - 5 },
-        );
-        rowY += 12;
-      }
-
-      if (snapshot.honors.details.length > 10) {
-        doc.text(
-          t('teachings.more_rows', {
-            count: snapshot.honors.details.length - 10,
-          }),
-          colX[0],
-          rowY,
-        );
-        rowY += 12;
-      }
-
-      doc.y = rowY;
-    }
-  }
-
-  private drawActividades(
-    doc: PDFKit.PDFDocument,
-    snapshot: SnapshotData,
-    intlLocale: string,
-    t: (key: string, args?: Record<string, unknown>) => string,
-  ) {
-    doc.fontSize(9).font('Helvetica');
-
-    this.drawKeyValue(
-      doc,
-      t('activities.total'),
-      String(snapshot.activities?.total ?? 0),
-    );
-
-    if (snapshot.activities?.list && snapshot.activities.list.length > 0) {
-      doc.moveDown(0.3);
-
-      // Table header
-      const tableY = doc.y;
-      const colWidths = [
-        CONTENT_WIDTH * 0.2,
-        CONTENT_WIDTH * 0.5,
-        CONTENT_WIDTH * 0.3,
-      ];
-      const colX = [
-        PAGE_MARGIN,
-        PAGE_MARGIN + colWidths[0],
-        PAGE_MARGIN + colWidths[0] + colWidths[1],
-      ];
-
-      doc.font('Helvetica-Bold').fontSize(8);
-      doc.text(t('activities.date_column'), colX[0], tableY);
-      doc.text(t('activities.activity_column'), colX[1], tableY);
-      doc.text(t('activities.type_column'), colX[2], tableY);
-      doc.font('Helvetica').fontSize(8);
-
-      let rowY = tableY + 12;
-      const maxRows = Math.min(snapshot.activities.list.length, 12);
-
-      for (let i = 0; i < maxRows; i++) {
-        const a = snapshot.activities.list[i];
-        const dateStr = a.date
-          ? new Date(a.date).toLocaleDateString(intlLocale)
-          : 'N/A';
-        doc.text(dateStr, colX[0], rowY, { width: colWidths[0] - 5 });
-        doc.text(a.name ?? '', colX[1], rowY, { width: colWidths[1] - 5 });
-        doc.text(a.type ?? '', colX[2], rowY, { width: colWidths[2] - 5 });
-        rowY += 12;
-      }
-
-      if (snapshot.activities.list.length > 12) {
-        doc.text(
-          t('activities.more_rows', {
-            count: snapshot.activities.list.length - 12,
-          }),
-          colX[0],
-          rowY,
-        );
-        rowY += 12;
-      }
-
-      doc.y = rowY;
-    }
-  }
-
-  private drawFinanzas(
-    doc: PDFKit.PDFDocument,
-    snapshot: SnapshotData,
-    intlLocale: string,
-    t: (key: string, args?: Record<string, unknown>) => string,
-  ) {
-    doc.fontSize(9).font('Helvetica');
-
-    const finances = snapshot.finances ?? {
-      income: 0,
-      expenses: 0,
-      balance: 0,
-      transactions: 0,
-    };
-
-    // Keep same shape (decimal, not currency style) — just swap locale for number formatting.
-    const formatMoney = (amount: number) =>
-      `$${amount.toLocaleString(intlLocale, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-
-    // Financial summary table
-    const tableX = PAGE_MARGIN;
-    const labelWidth = CONTENT_WIDTH * 0.6;
-    const valueWidth = CONTENT_WIDTH * 0.4;
-
-    const rows = [
-      {
-        label: t('finances.total_income'),
-        value: formatMoney(finances.income),
-        bold: false,
-      },
-      {
-        label: t('finances.total_expenses'),
-        value: formatMoney(finances.expenses),
-        bold: false,
-      },
-      {
-        label: t('finances.month_balance'),
-        value: formatMoney(finances.balance),
-        bold: true,
-      },
-      {
-        label: t('finances.transaction_count'),
-        value: String(finances.transactions),
-        bold: false,
-      },
+    const rightX = PAGE_X + columnWidth + 12;
+    const metrics: Array<[string, unknown]> = [
+      [t('administration.member_count'), model.snapshot.member_count],
+      [t('administration.meeting_days'), model.snapshot.meeting_days],
+      [t('administration.planning_meetings'), model.manual.planning_meetings],
+      [t('administration.parent_meetings'), model.manual.parent_meetings],
+      [
+        t('administration.youth_council_attendance'),
+        model.manual.youth_council_attendance,
+      ],
+      [
+        t('administration.church_board_attendance'),
+        model.manual.church_board_attendance,
+      ],
     ];
-
-    let rowY = doc.y;
-    for (const row of rows) {
-      if (row.bold) {
-        doc.font('Helvetica-Bold');
-      } else {
-        doc.font('Helvetica');
-      }
-      doc.text(row.label, tableX, rowY, { width: labelWidth });
-      doc.text(row.value, tableX + labelWidth, rowY, {
-        width: valueWidth,
-        align: 'right',
-      });
-      rowY += 14;
-    }
-
-    doc.font('Helvetica');
-    doc.y = rowY;
+    metrics.forEach(([label, value], index) => {
+      const cardX = rightX + (index % 2) * (columnWidth / 2 + 3);
+      const cardY = y + Math.floor(index / 2) * 74;
+      this.drawMetricCard(
+        doc,
+        cardX,
+        cardY,
+        columnWidth / 2 - 3,
+        66,
+        label,
+        this.blank(value),
+      );
+    });
   }
 
-  private drawActividadMisionera(
+  private drawTeachings(
     doc: PDFKit.PDFDocument,
-    manual: Partial<ManualData>,
-    t: (key: string, args?: Record<string, unknown>) => string,
-  ) {
-    doc.fontSize(9).font('Helvetica');
-
-    this.drawKeyValue(
+    model: PdfModel,
+    t: Translate,
+    y: number,
+  ): void {
+    this.drawMetricCard(
       doc,
-      t('missionary.soul_target'),
-      String(manual.soul_target ?? 0),
+      PAGE_X,
+      y,
+      160,
+      50,
+      t('teachings.honors_started'),
+      this.blank(model.snapshot.honors?.started),
     );
-    this.drawKeyValue(
+    this.drawMetricCard(
       doc,
-      t('missionary.unbaptized_members'),
-      String(manual.unbaptized_members ?? 0),
-    );
-    this.drawKeyValue(
-      doc,
-      t('missionary.receiving_bible_studies'),
-      String(manual.bible_studies_receiving ?? 0),
-    );
-    this.drawKeyValue(
-      doc,
-      t('missionary.weekly_bible_instruction'),
-      this.boolLabel(manual.has_weekly_bible_instruction, t),
-    );
-    this.drawKeyValue(
-      doc,
-      t('missionary.bible_studies_given'),
-      this.boolLabel(manual.bible_studies_given, t),
-    );
-    this.drawKeyValue(
-      doc,
-      t('missionary.literature_distributed'),
-      this.boolLabel(manual.literature_distributed, t),
-    );
-    this.drawKeyValue(
-      doc,
-      t('missionary.baptized_this_month'),
-      String(manual.baptized_this_month ?? 0),
-    );
-    this.drawKeyValue(
-      doc,
-      t('missionary.baptized_total'),
-      String(manual.total_baptized ?? 0),
+      PAGE_X + 172,
+      y,
+      160,
+      50,
+      t('teachings.honors_completed'),
+      this.blank(model.snapshot.honors?.completed),
     );
 
-    doc.moveDown(0.3);
-
-    // Booklet / certificates
-    this.drawKeyValue(
+    const details = model.snapshot.honors?.details ?? [];
+    this.drawTable(
       doc,
-      t('missionary.certificates_delivered'),
-      this.boolLabel(manual.certificates_delivered, t),
+      PAGE_X,
+      y + 62,
+      CONTENT_WIDTH,
+      [
+        { label: t('teachings.honor_column'), width: 0.4 },
+        { label: t('teachings.member_column'), width: 0.38 },
+        { label: t('teachings.status_column'), width: 0.22 },
+      ],
+      details.map((detail) => [
+        this.blank(detail.honor_name),
+        this.blank(detail.user_name),
+        detail.validated == null
+          ? ''
+          : detail.validated
+            ? t('teachings.completed')
+            : t('teachings.in_progress'),
+      ]),
+      6,
+      (count) => t('teachings.more_rows', { count }),
     );
-    this.drawKeyValue(
-      doc,
-      t('missionary.members_have_booklet'),
-      this.boolLabel(manual.members_have_booklet, t),
-    );
-    this.drawKeyValue(
-      doc,
-      t('missionary.booklet_requirements_signed'),
-      this.boolLabel(manual.booklet_requirements_signed, t),
-    );
-
-    // Club participation
-    if (manual.club_participation_description) {
-      doc.moveDown(0.3);
-      doc
-        .font('Helvetica-Bold')
-        .text(`${t('missionary.club_participation')}:`, PAGE_MARGIN, doc.y);
-      doc
-        .font('Helvetica')
-        .text(manual.club_participation_description, PAGE_MARGIN + 10, doc.y, {
-          width: CONTENT_WIDTH - 10,
-        });
-    }
   }
 
-  private drawServicio(
+  private drawActivities(
     doc: PDFKit.PDFDocument,
-    manual: Partial<ManualData>,
-    t: (key: string, args?: Record<string, unknown>) => string,
-  ) {
-    doc.fontSize(9).font('Helvetica');
-
-    if (manual.community_service_description) {
-      doc
-        .font('Helvetica-Bold')
-        .text(`${t('service.header')}:`, PAGE_MARGIN, doc.y);
-      doc
-        .font('Helvetica')
-        .text(manual.community_service_description, PAGE_MARGIN + 10, doc.y, {
-          width: CONTENT_WIDTH - 10,
-        });
-    } else {
-      doc.text(t('service.fallback'), PAGE_MARGIN, doc.y);
-    }
+    model: PdfModel,
+    intlLocale: string,
+    t: Translate,
+    y: number,
+  ): void {
+    this.drawMetricCard(
+      doc,
+      PAGE_X,
+      y,
+      170,
+      50,
+      t('activities.total'),
+      this.blank(model.snapshot.activities?.total),
+    );
+    const activities = model.snapshot.activities?.list ?? [];
+    this.drawTable(
+      doc,
+      PAGE_X,
+      y + 62,
+      CONTENT_WIDTH,
+      [
+        { label: t('activities.date_column'), width: 0.2 },
+        { label: t('activities.activity_column'), width: 0.5 },
+        { label: t('activities.type_column'), width: 0.3 },
+      ],
+      activities.map((activity) => [
+        this.formatDate(activity.date, intlLocale),
+        this.blank(activity.name),
+        this.blank(activity.type),
+      ]),
+      8,
+      (count) => t('activities.more_rows', { count }),
+    );
   }
 
-  private drawSecretaryInfo(
+  private drawFinances(
     doc: PDFKit.PDFDocument,
-    submitter: {
-      user_id: string;
-      name: string | null;
-      paternal_last_name: string | null;
-      maternal_last_name: string | null;
-      email: string | null;
-    } | null,
-    t: (key: string, args?: Record<string, unknown>) => string,
-  ) {
-    doc.moveDown(1.5);
-    this.drawHorizontalLine(doc);
-    doc.moveDown(0.5);
+    model: PdfModel,
+    intlLocale: string,
+    t: Translate,
+    y: number,
+  ): void {
+    const finances = model.snapshot.finances ?? {};
+    const metrics: Array<[string, unknown]> = [
+      [t('finances.total_income'), finances.income],
+      [t('finances.total_expenses'), finances.expenses],
+      [t('finances.month_balance'), finances.balance],
+      [t('finances.club_total_balance'), finances.total_balance],
+    ];
+    metrics.forEach(([label, value], index) => {
+      this.drawMetricCard(
+        doc,
+        PAGE_X + index * 138,
+        y,
+        126,
+        62,
+        label,
+        this.formatMoney(value, intlLocale),
+      );
+    });
+    this.drawPanel(
+      doc,
+      PAGE_X,
+      y + 76,
+      CONTENT_WIDTH,
+      126,
+      t('finances.movements_header'),
+    );
+    this.drawFieldLine(
+      doc,
+      t('finances.transaction_count'),
+      this.blank(finances.transactions),
+      PAGE_X + 14,
+      y + 116,
+      220,
+    );
+  }
 
+  private drawMissionary(
+    doc: PDFKit.PDFDocument,
+    model: PdfModel,
+    t: Translate,
+    y: number,
+  ): void {
+    const fields: Array<[string, string]> = [
+      [t('missionary.soul_target'), this.blank(model.manual.soul_target)],
+      [
+        t('missionary.unbaptized_members'),
+        this.blank(model.manual.unbaptized_members),
+      ],
+      [
+        t('missionary.receiving_bible_studies'),
+        this.blank(model.manual.bible_studies_receiving),
+      ],
+      [
+        t('missionary.weekly_bible_instruction'),
+        this.boolLabel(model.manual.has_weekly_bible_instruction, t),
+      ],
+      [
+        t('missionary.bible_studies_given'),
+        this.boolLabel(model.manual.bible_studies_given, t),
+      ],
+      [
+        t('missionary.literature_distributed'),
+        this.boolLabel(model.manual.literature_distributed, t),
+      ],
+      [
+        t('missionary.baptized_this_month'),
+        this.blank(model.manual.baptized_this_month),
+      ],
+      [t('missionary.baptized_total'), this.blank(model.manual.total_baptized)],
+    ];
+    fields.forEach(([label, value], index) => {
+      const x = PAGE_X + (index % 2) * (CONTENT_WIDTH / 2 + 4);
+      const fieldY = y + Math.floor(index / 2) * 42;
+      this.drawFieldLine(doc, label, value, x, fieldY, CONTENT_WIDTH / 2 - 8);
+    });
+    this.drawPanel(
+      doc,
+      PAGE_X,
+      y + 176,
+      CONTENT_WIDTH,
+      92,
+      t('missionary.club_participation'),
+    );
+    this.drawWrappedValue(
+      doc,
+      model.manual.club_participation_description,
+      PAGE_X + 10,
+      y + 207,
+      CONTENT_WIDTH - 20,
+      48,
+    );
+  }
+
+  private drawService(
+    doc: PDFKit.PDFDocument,
+    model: PdfModel,
+    t: Translate,
+    y: number,
+  ): void {
+    this.drawPanel(
+      doc,
+      PAGE_X,
+      y,
+      CONTENT_WIDTH * 0.58,
+      112,
+      t('service.header'),
+    );
+    this.drawWrappedValue(
+      doc,
+      model.manual.community_service_description,
+      PAGE_X + 10,
+      y + 32,
+      CONTENT_WIDTH * 0.58 - 20,
+      70,
+    );
+    const rightX = PAGE_X + CONTENT_WIDTH * 0.61;
+    const fields: Array<[string, string]> = [
+      [
+        t('missionary.certificates_delivered'),
+        this.boolLabel(model.manual.certificates_delivered, t),
+      ],
+      [
+        t('missionary.members_have_booklet'),
+        this.boolLabel(model.manual.members_have_booklet, t),
+      ],
+      [
+        t('missionary.booklet_requirements_signed'),
+        this.boolLabel(model.manual.booklet_requirements_signed, t),
+      ],
+    ];
+    fields.forEach(([label, value], index) => {
+      this.drawFieldLine(
+        doc,
+        label,
+        value,
+        rightX,
+        y + index * 37,
+        CONTENT_WIDTH * 0.39,
+      );
+    });
+  }
+
+  private drawSignatures(
+    doc: PDFKit.PDFDocument,
+    model: PdfModel,
+    t: Translate,
+    y: number,
+  ): void {
     doc
-      .fontSize(10)
       .font('Helvetica-Bold')
-      .text(t('secretary.header'), PAGE_MARGIN, doc.y);
-    doc.moveDown(0.3);
-    doc.fontSize(9).font('Helvetica');
+      .fontSize(10)
+      .fillColor(PDF_COLORS.ink)
+      .text(t('secretary.header'), PAGE_X, y);
+    this.drawFieldLine(
+      doc,
+      t('secretary.name'),
+      model.submitterName,
+      PAGE_X,
+      y + 26,
+      CONTENT_WIDTH / 2 - 10,
+    );
+    this.drawFieldLine(
+      doc,
+      t('secretary.email'),
+      model.submitterEmail,
+      PAGE_X + CONTENT_WIDTH / 2 + 10,
+      y + 26,
+      CONTENT_WIDTH / 2 - 10,
+    );
+    this.drawFieldLine(
+      doc,
+      t('secretary.secretary_signature'),
+      '',
+      PAGE_X,
+      y + 82,
+      CONTENT_WIDTH / 2 - 10,
+      { dashWhenEmpty: false },
+    );
+    this.drawFieldLine(
+      doc,
+      t('secretary.director_signature'),
+      '',
+      PAGE_X + CONTENT_WIDTH / 2 + 10,
+      y + 82,
+      CONTENT_WIDTH / 2 - 10,
+      { dashWhenEmpty: false },
+    );
+  }
 
-    if (submitter) {
-      const fullName = [
-        submitter.name,
-        submitter.paternal_last_name,
-        submitter.maternal_last_name,
-      ]
-        .filter(Boolean)
-        .join(' ');
-      this.drawKeyValue(doc, t('secretary.name'), fullName || 'N/A');
-      this.drawKeyValue(doc, t('secretary.email'), submitter.email ?? 'N/A');
-    } else {
-      doc.text(t('secretary.fallback'), PAGE_MARGIN, doc.y);
+  private drawPanel(
+    doc: PDFKit.PDFDocument,
+    x: number,
+    y: number,
+    width: number,
+    height: number,
+    title: string,
+  ): void {
+    doc
+      .roundedRect(x, y, width, height, 4)
+      .lineWidth(0.8)
+      .strokeColor(PDF_COLORS.border)
+      .stroke();
+    doc.rect(x, y, width, 24).fill(PDF_COLORS.primarySoft);
+    doc
+      .font('Helvetica-Bold')
+      .fontSize(8)
+      .fillColor(PDF_COLORS.ink)
+      .text(title, x + 8, y + 8, { width: width - 16, height: 10 });
+  }
+
+  private drawMetricCard(
+    doc: PDFKit.PDFDocument,
+    x: number,
+    y: number,
+    width: number,
+    height: number,
+    label: string,
+    value: string,
+  ): void {
+    doc
+      .roundedRect(x, y, width, height, 4)
+      .lineWidth(0.8)
+      .strokeColor(PDF_COLORS.border)
+      .stroke();
+    doc
+      .font('Helvetica')
+      .fontSize(7)
+      .fillColor(PDF_COLORS.muted)
+      .text(label, x + 8, y + 8, {
+        width: width - 16,
+        height: 20,
+        ellipsis: true,
+      });
+    doc
+      .font('Helvetica-Bold')
+      .fontSize(12)
+      .fillColor(PDF_COLORS.ink)
+      .text(value || '—', x + 8, y + height - 25, {
+        width: width - 16,
+        height: 18,
+        ellipsis: true,
+      });
+  }
+
+  private drawTable(
+    doc: PDFKit.PDFDocument,
+    x: number,
+    y: number,
+    width: number,
+    columns: Array<{ label: string; width: number }>,
+    rows: string[][],
+    maxRows: number,
+    moreRowsText: (count: number) => string,
+  ): void {
+    const headerHeight = 22;
+    const rowHeight = 22;
+    let columnX = x;
+    columns.forEach((column) => {
+      const columnWidth = width * column.width;
+      doc
+        .rect(columnX, y, columnWidth, headerHeight)
+        .fill(PDF_COLORS.primarySoft);
+      doc
+        .rect(columnX, y, columnWidth, headerHeight)
+        .lineWidth(0.6)
+        .strokeColor(PDF_COLORS.border)
+        .stroke();
+      doc
+        .font('Helvetica-Bold')
+        .fontSize(7)
+        .fillColor(PDF_COLORS.ink)
+        .text(column.label, columnX + 5, y + 7, {
+          width: columnWidth - 10,
+          height: 10,
+          ellipsis: true,
+        });
+      columnX += columnWidth;
+    });
+
+    const visibleRows = rows.slice(0, maxRows);
+    while (visibleRows.length < maxRows) visibleRows.push([]);
+    visibleRows.forEach((row, rowIndex) => {
+      columnX = x;
+      columns.forEach((column, columnIndex) => {
+        const columnWidth = width * column.width;
+        const rowY = y + headerHeight + rowIndex * rowHeight;
+        doc
+          .rect(columnX, rowY, columnWidth, rowHeight)
+          .lineWidth(0.6)
+          .strokeColor(PDF_COLORS.border)
+          .stroke();
+        doc
+          .font('Helvetica')
+          .fontSize(7)
+          .fillColor(PDF_COLORS.ink)
+          .text(row[columnIndex] ?? '', columnX + 5, rowY + 7, {
+            width: columnWidth - 10,
+            height: 10,
+            ellipsis: true,
+          });
+        columnX += columnWidth;
+      });
+    });
+    if (rows.length > maxRows) {
+      this.drawOverflowNote(
+        doc,
+        x,
+        y + headerHeight + maxRows * rowHeight + 4,
+        moreRowsText(rows.length - maxRows),
+      );
     }
   }
 
-  private drawFooter(
+  private drawFieldLine(
     doc: PDFKit.PDFDocument,
-    t: (key: string, args?: Record<string, unknown>) => string,
-  ) {
-    // Go to each page and draw footer
-    const range = (doc as any).bufferedPageRange?.() ?? { start: 0, count: 1 };
-    for (let i = range.start; i < range.start + range.count; i++) {
-      (doc as any).switchToPage?.(i);
+    label: string,
+    value: string,
+    x: number,
+    y: number,
+    width: number,
+    options: { dashWhenEmpty?: boolean } = {},
+  ): void {
+    // A labelled field with no data reads as "—"; signature and directiva
+    // lines stay blank to be filled by hand.
+    const shown =
+      !value && label && options.dashWhenEmpty !== false ? '—' : value;
+    doc
+      .font('Helvetica')
+      .fontSize(7)
+      .fillColor(PDF_COLORS.muted)
+      .text(label, x, y, { width, height: 10, ellipsis: true });
+    doc
+      .moveTo(x, y + 24)
+      .lineTo(x + width, y + 24)
+      .lineWidth(0.6)
+      .strokeColor(PDF_COLORS.tertiary)
+      .stroke();
+    doc
+      .font('Helvetica')
+      .fontSize(8)
+      .fillColor(PDF_COLORS.ink)
+      .text(shown, x, y + 12, { width, height: 10, ellipsis: true });
+  }
 
+  private drawWrappedValue(
+    doc: PDFKit.PDFDocument,
+    value: unknown,
+    x: number,
+    y: number,
+    width: number,
+    height: number,
+  ): void {
+    doc
+      .font('Helvetica')
+      .fontSize(8)
+      .fillColor(PDF_COLORS.ink)
+      .text(this.blank(value), x, y, { width, height, ellipsis: true });
+  }
+
+  private drawOverflowNote(
+    doc: PDFKit.PDFDocument,
+    x: number,
+    y: number,
+    text: string,
+  ): void {
+    doc
+      .font('Helvetica-Oblique')
+      .fontSize(7)
+      .fillColor(PDF_COLORS.muted)
+      .text(text, x, y, { width: 200 });
+  }
+
+  private drawFooters(doc: PDFKit.PDFDocument, t: Translate): void {
+    const range = doc.bufferedPageRange();
+    for (let page = range.start; page < range.start + range.count; page += 1) {
+      doc.switchToPage(page);
       doc
-        .fontSize(7)
+        .moveTo(PAGE_X, FOOTER_Y - 8)
+        .lineTo(PAGE_X + CONTENT_WIDTH, FOOTER_Y - 8)
+        .lineWidth(0.8)
+        .strokeColor(PDF_COLORS.primary)
+        .stroke();
+      doc
         .font('Helvetica')
-        .fillColor('#666666')
+        .fontSize(7)
+        .fillColor(PDF_COLORS.muted)
         .text(
-          t('footer', { current: i + 1, total: range.count }),
-          PAGE_MARGIN,
-          740,
+          t('footer', { current: page + 1, total: range.count }),
+          PAGE_X,
+          FOOTER_Y,
           { width: CONTENT_WIDTH, align: 'center' },
         );
     }
-    doc.fillColor('#000000');
   }
 
-  // ========================================
-  // PRIVATE — Utility helpers
-  // ========================================
-
-  private drawKeyValue(doc: PDFKit.PDFDocument, label: string, value: string) {
-    const y = doc.y;
-    doc
-      .font('Helvetica-Bold')
-      .text(`${label}: `, PAGE_MARGIN, y, { continued: true });
-    doc.font('Helvetica').text(value);
+  private formatMoney(value: unknown, locale: string): string {
+    if (value === null || value === undefined || value === '') return '';
+    const numeric = Number(value);
+    if (!Number.isFinite(numeric)) return '';
+    return `$${numeric.toLocaleString(locale, {
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    })}`;
   }
 
-  private drawHorizontalLine(doc: PDFKit.PDFDocument) {
-    const y = doc.y;
-    doc
-      .lineWidth(1)
-      .moveTo(PAGE_MARGIN, y)
-      .lineTo(PAGE_MARGIN + CONTENT_WIDTH, y)
-      .stroke();
-    doc.moveDown(0.3);
+  private formatDate(value: unknown, locale: string): string {
+    const text = this.blank(value);
+    if (!text) return '';
+    const date = new Date(text);
+    // "2 sept 2026" instead of the ambiguous "2/9/2026". Activity dates are
+    // calendar dates stored at UTC midnight.
+    return Number.isNaN(date.getTime())
+      ? ''
+      : date.toLocaleDateString(locale, {
+          day: 'numeric',
+          month: 'short',
+          year: 'numeric',
+          timeZone: 'UTC',
+        });
   }
 
-  private boolLabel(
-    value: boolean | null | undefined,
-    t: (key: string, args?: Record<string, unknown>) => string,
-  ): string {
-    if (value === true) return t('bool.true');
-    if (value === false) return t('bool.false');
-    return t('bool.null');
+  private boolLabel(value: unknown, t: Translate): string {
+    if (value === null || value === undefined) return '';
+    return value ? t('bool.true') : t('bool.false');
+  }
+
+  private blank(value: unknown): string {
+    return value === null || value === undefined ? '' : String(value);
   }
 }

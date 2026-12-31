@@ -1,10 +1,29 @@
 import { Injectable } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
-import { role_category } from '@prisma/client';
+import { Prisma, role_category } from '@prisma/client';
 import {
   CatalogCacheService,
   CATALOG_CACHE_KEYS,
 } from './catalog-cache.service';
+import { AppBadRequestException } from '../common/errors/app.exception';
+import { ErrorCode } from '../common/errors/error-codes';
+import { ecclesiasticalYearName } from '../common/services/ecclesiastical-year.service';
+import type { CatalogRecorte } from '../common/authorization/actor-territory-scope';
+
+/** A bare number is a country id, the shape the country-only callers pass. */
+type CatalogRecorteInput = number | CatalogRecorte | undefined;
+
+function toRecorte(input: CatalogRecorteInput): CatalogRecorte | undefined {
+  if (input === undefined) return undefined;
+  return typeof input === 'number' ? { countryId: input } : input;
+}
+
+type GetUnionsFilters = {
+  countryId?: number;
+  divisionId?: number;
+  actorCountryId?: number;
+  actorRecorte?: CatalogRecorte;
+};
 
 @Injectable()
 export class CatalogsService {
@@ -63,47 +82,167 @@ export class CatalogsService {
   // ========================================
   // COUNTRIES
   // ========================================
-  async getCountries() {
-    return this.catalogCache.getOrSet(CATALOG_CACHE_KEYS.COUNTRIES, () =>
-      this.prisma.countries.findMany({
-        where: { active: true },
-        select: {
-          country_id: true,
-          name: true,
-          abbreviation: true,
-        },
-        orderBy: { name: 'asc' },
-      }),
+  async getCountries(actorRecorte?: CatalogRecorteInput) {
+    const rows = await this.catalogCache.getOrSet(
+      CATALOG_CACHE_KEYS.COUNTRIES,
+      () =>
+        this.prisma.countries.findMany({
+          where: { active: true },
+          select: {
+            country_id: true,
+            name: true,
+            abbreviation: true,
+          },
+          orderBy: { name: 'asc' },
+        }),
     );
+
+    const recorte = toRecorte(actorRecorte);
+    if (!recorte) {
+      return rows;
+    }
+
+    if ('countryId' in recorte) {
+      return rows.filter((row) => row.country_id === recorte.countryId);
+    }
+
+    const unions = await this.loadUnionsInRecorte(recorte);
+    const allowed = new Set(unions.map((union) => union.country_id));
+    return rows.filter((row) => allowed.has(row.country_id));
+  }
+
+  // ========================================
+  // DIVISIONS
+  // ========================================
+  async getDivisions(actorRecorte?: CatalogRecorteInput) {
+    const rows = await this.catalogCache.getOrSet(
+      CATALOG_CACHE_KEYS.DIVISIONS,
+      () =>
+        this.prisma.$queryRaw<
+          Array<{
+            division_id: number;
+            code: string;
+            name: string;
+            abbreviation: string;
+          }>
+        >(Prisma.sql`
+        SELECT division_id, code, name, abbreviation
+        FROM divisions
+        WHERE active = TRUE
+        ORDER BY name ASC
+      `),
+    );
+
+    const recorte = toRecorte(actorRecorte);
+    if (!recorte) {
+      return rows;
+    }
+
+    const unions = await this.loadUnionsInRecorte(recorte);
+    const allowed = new Set(unions.map((union) => union.division_id));
+    return rows.filter((row) => allowed.has(row.division_id));
   }
 
   // ========================================
   // UNIONS
   // ========================================
-  async getUnions(countryId?: number) {
-    return this.catalogCache.getOrSet(
-      CATALOG_CACHE_KEYS.UNIONS(countryId),
-      () =>
-        this.prisma.unions.findMany({
-          where: {
-            active: true,
-            ...(countryId && { country_id: countryId }),
-          },
-          select: {
-            union_id: true,
-            name: true,
-            country_id: true,
-          },
-          orderBy: { name: 'asc' },
-        }),
+  async getUnions(
+    countryIdOrFilters?: number | GetUnionsFilters,
+    divisionId?: number,
+  ) {
+    const filters =
+      typeof countryIdOrFilters === 'object'
+        ? countryIdOrFilters
+        : { countryId: countryIdOrFilters, divisionId };
+
+    const recorte =
+      filters.actorRecorte ?? toRecorte(filters.actorCountryId || undefined);
+    if (recorte) {
+      const unions = await this.loadUnionsInRecorte(recorte);
+      return unions.filter(
+        (union) =>
+          (!filters.divisionId || union.division_id === filters.divisionId) &&
+          (!filters.countryId ||
+            !('divisionId' in recorte) ||
+            union.country_id === filters.countryId),
+      );
+    }
+
+    if (filters.countryId && !filters.divisionId) {
+      await this.ensureCountryAliasUnambiguous(filters.countryId);
+    }
+
+    return this.catalogCache.getOrSet(CATALOG_CACHE_KEYS.UNIONS(filters), () =>
+      this.queryUnions({
+        countryId: filters.countryId,
+        divisionId: filters.divisionId,
+      }),
     );
+  }
+
+  private async loadAllUnions() {
+    return this.catalogCache.getOrSet(CATALOG_CACHE_KEYS.UNIONS(), () =>
+      this.queryUnions({}),
+    );
+  }
+
+  private async loadUnionsInRecorte(recorte: CatalogRecorte) {
+    const unions = await this.loadAllUnions();
+    return 'countryId' in recorte
+      ? unions.filter((union) => union.country_id === recorte.countryId)
+      : unions.filter((union) => union.division_id === recorte.divisionId);
+  }
+
+  private async ensureCountryAliasUnambiguous(
+    countryId: number,
+  ): Promise<void> {
+    const rows = await this.prisma.$queryRaw<Array<{ division_id: number }>>(
+      Prisma.sql`
+        SELECT DISTINCT division_id
+        FROM unions
+        WHERE country_id = ${countryId}
+          AND active = TRUE
+      `,
+    );
+
+    if (rows.length > 1) {
+      throw new AppBadRequestException(
+        ErrorCode.HIERARCHY_COUNTRY_DIVISION_AMBIGUOUS,
+        { countryId },
+      );
+    }
+  }
+
+  private async queryUnions(filters: GetUnionsFilters) {
+    const conditions = [Prisma.sql`active = TRUE`];
+
+    if (filters.countryId) {
+      conditions.push(Prisma.sql`country_id = ${filters.countryId}`);
+    }
+    if (filters.divisionId) {
+      conditions.push(Prisma.sql`division_id = ${filters.divisionId}`);
+    }
+
+    return this.prisma.$queryRaw<
+      Array<{
+        union_id: number;
+        name: string;
+        country_id: number;
+        division_id: number;
+      }>
+    >(Prisma.sql`
+      SELECT union_id, name, country_id, division_id
+      FROM unions
+      WHERE ${Prisma.join(conditions, ' AND ')}
+      ORDER BY name ASC
+    `);
   }
 
   // ========================================
   // LOCAL FIELDS (Campos Locales)
   // ========================================
-  async getLocalFields(unionId?: number) {
-    return this.catalogCache.getOrSet(
+  async getLocalFields(unionId?: number, actorRecorte?: CatalogRecorteInput) {
+    const rows = await this.catalogCache.getOrSet(
       CATALOG_CACHE_KEYS.LOCAL_FIELDS(unionId),
       () =>
         this.prisma.local_fields.findMany({
@@ -119,6 +258,15 @@ export class CatalogsService {
           orderBy: { name: 'asc' },
         }),
     );
+
+    const recorte = toRecorte(actorRecorte);
+    if (!recorte) {
+      return rows;
+    }
+
+    const unions = await this.loadUnionsInRecorte(recorte);
+    const allowed = new Set(unions.map((union) => union.union_id));
+    return rows.filter((row) => allowed.has(row.union_id));
   }
 
   // ========================================
@@ -140,11 +288,14 @@ export class CatalogsService {
     };
   }
 
-  async getDistricts(localFieldId?: number) {
-    return this.catalogCache.getOrSet(
+  async getDistricts(
+    localFieldId?: number,
+    actorRecorte?: CatalogRecorteInput,
+  ) {
+    const rows = await this.catalogCache.getOrSet(
       CATALOG_CACHE_KEYS.DISTRICTS(localFieldId),
       async () => {
-        const rows = await this.prisma.districts.findMany({
+        const mapped = await this.prisma.districts.findMany({
           where: {
             active: true,
             ...(localFieldId && { local_field_id: localFieldId }),
@@ -156,9 +307,17 @@ export class CatalogsService {
           },
           orderBy: { name: 'asc' },
         });
-        return rows.map((r) => this.mapDistrict(r));
+        return mapped.map((r) => this.mapDistrict(r));
       },
     );
+
+    if (!actorRecorte) {
+      return rows;
+    }
+
+    const fields = await this.getLocalFields(undefined, actorRecorte);
+    const allowed = new Set(fields.map((field) => field.local_field_id));
+    return rows.filter((row) => allowed.has(row.local_field_id));
   }
 
   // ========================================
@@ -181,11 +340,11 @@ export class CatalogsService {
     };
   }
 
-  async getChurches(districtId?: number) {
-    return this.catalogCache.getOrSet(
+  async getChurches(districtId?: number, actorRecorte?: CatalogRecorteInput) {
+    const rows = await this.catalogCache.getOrSet(
       CATALOG_CACHE_KEYS.CHURCHES(districtId),
       async () => {
-        const rows = await this.prisma.churches.findMany({
+        const mapped = await this.prisma.churches.findMany({
           where: {
             active: true,
             ...(districtId && { districlub_type_id: districtId }),
@@ -197,9 +356,17 @@ export class CatalogsService {
           },
           orderBy: { name: 'asc' },
         });
-        return rows.map((r) => this.mapChurch(r));
+        return mapped.map((r) => this.mapChurch(r));
       },
     );
+
+    if (!actorRecorte) {
+      return rows;
+    }
+
+    const districts = await this.getDistricts(undefined, actorRecorte);
+    const allowed = new Set(districts.map((district) => district.district_id));
+    return rows.filter((row) => allowed.has(row.district_id));
   }
 
   // ========================================
@@ -227,7 +394,7 @@ export class CatalogsService {
     };
 
     if (category && (category === 'GLOBAL' || category === 'CLUB')) {
-      whereClause.role_category = category as role_category;
+      whereClause.role_category = category;
     }
 
     return this.catalogCache.getOrSet(
@@ -258,17 +425,9 @@ export class CatalogsService {
     end_date: Date;
     active: boolean;
   }) {
-    const startYear = row.start_date.getFullYear();
-    const endYear = row.end_date.getFullYear();
-    // "2025-2026" — adventist ecclesiastical years run Oct → Sep, so start/end
-    // years always differ. When they coincide (data edge-case) the label stays
-    // readable (e.g. "2025").
-    const name =
-      startYear !== endYear ? `${startYear}-${endYear}` : `${startYear}`;
-
     return {
       ecclesiastical_year_id: row.year_id,
-      name,
+      name: ecclesiasticalYearName(row),
       start_date: row.start_date,
       end_date: row.end_date,
       active: row.active,
@@ -353,8 +512,9 @@ export class CatalogsService {
           allergy_id: true,
           name: true,
           description: true,
+          is_other: true,
         },
-        orderBy: { name: 'asc' },
+        orderBy: [{ is_other: 'asc' }, { name: 'asc' }],
       }),
     );
   }
@@ -387,8 +547,9 @@ export class CatalogsService {
           medicine_id: true,
           name: true,
           description: true,
+          is_other: true,
         },
-        orderBy: { name: 'asc' },
+        orderBy: [{ is_other: 'asc' }, { name: 'asc' }],
       }),
     );
   }

@@ -1,4 +1,4 @@
-import { timingSafeEqual } from 'crypto';
+import { randomUUID, timingSafeEqual } from 'crypto';
 import {
   Controller,
   Get,
@@ -9,10 +9,10 @@ import {
   Param,
   Query,
   UseGuards,
-  ParseUUIDPipe,
   Put,
   Headers,
 } from '@nestjs/common';
+import { ParseUuidParamPipe } from '../common/pipes/parse-uuid-param.pipe';
 import { AppForbiddenException } from '../common/errors/app.exception';
 import { ErrorCode } from '../common/errors/error-codes';
 import {
@@ -25,11 +25,13 @@ import {
 } from '@nestjs/swagger';
 import { ConfigService } from '@nestjs/config';
 import { Throttle } from '@nestjs/throttler';
+import { namedThrottle } from '../config/throttler.helpers';
 import {
   AuthorizationResource,
   RequirePermissions,
   GlobalRoles,
   CurrentUser,
+  Public,
 } from '../common/decorators';
 import {
   JwtAuthGuard,
@@ -37,13 +39,19 @@ import {
   GlobalRolesGuard,
 } from '../common/guards';
 import { RbacService } from './rbac.service';
-import { CreatePermissionDto } from './dto/create-permission.dto';
-import { UpdatePermissionDto } from './dto/update-permission.dto';
+import { GlobalUserRoleWriteService } from './global-user-role-write.service';
+import { AuthorizationContextService } from '../common/services/authorization-context.service';
+import { getAuditCorrelationId } from '../audit-logs/audit-request-context';
+import {
+  RbacPageQueryDto,
+  RbacSearchQueryDto,
+} from './dto/rbac-list-query.dto';
 import { AssignPermissionsDto } from './dto/assign-permissions.dto';
 import { AssignRoleDto } from './dto/assign-role.dto';
 import { BootstrapAdminDto } from './dto/bootstrap-admin.dto';
 import { CreateRoleDto } from './dto/create-role.dto';
 import { UpdateRoleDto } from './dto/update-role.dto';
+import { GlobalRole } from '../common/authorization/roles';
 
 @ApiTags('rbac')
 @ApiBearerAuth()
@@ -51,9 +59,13 @@ import { UpdateRoleDto } from './dto/update-role.dto';
 @AuthorizationResource({ type: 'global' })
 @Controller('admin/rbac')
 export class RbacController {
-  constructor(private readonly rbacService: RbacService) {}
+  constructor(
+    private readonly rbacService: RbacService,
+    private readonly globalUserRoleWrite: GlobalUserRoleWriteService,
+    private readonly authorizationContext: AuthorizationContextService,
+  ) {}
 
-  // ─── Permisos CRUD ──────────────────────────────────────────
+  // ─── Catálogo de permisos (solo consulta) ──────────────────────────────────────────
 
   @Get('permissions')
   @RequirePermissions('permissions:read')
@@ -68,38 +80,9 @@ export class RbacController {
   @RequirePermissions('permissions:read')
   @ApiOperation({ summary: 'Obtener un permiso por ID' })
   @ApiResponse({ status: 200, description: 'Detalle del permiso' })
-  async getPermission(@Param('id', ParseUUIDPipe) id: string) {
+  async getPermission(@Param('id', ParseUuidParamPipe) id: string) {
     const data = await this.rbacService.getPermissionById(id);
     return { status: 'success', data };
-  }
-
-  @Post('permissions')
-  @RequirePermissions('permissions:assign')
-  @ApiOperation({ summary: 'Crear un nuevo permiso' })
-  @ApiResponse({ status: 201, description: 'Permiso creado' })
-  async createPermission(@Body() dto: CreatePermissionDto) {
-    const data = await this.rbacService.createPermission(dto);
-    return { status: 'success', data };
-  }
-
-  @Patch('permissions/:id')
-  @RequirePermissions('permissions:assign')
-  @ApiOperation({ summary: 'Actualizar un permiso' })
-  @ApiResponse({ status: 200, description: 'Permiso actualizado' })
-  async updatePermission(
-    @Param('id', ParseUUIDPipe) id: string,
-    @Body() dto: UpdatePermissionDto,
-  ) {
-    const data = await this.rbacService.updatePermission(id, dto);
-    return { status: 'success', data };
-  }
-
-  @Delete('permissions/:id')
-  @RequirePermissions('permissions:assign')
-  @ApiOperation({ summary: 'Desactivar un permiso' })
-  @ApiResponse({ status: 200, description: 'Permiso desactivado' })
-  async deletePermission(@Param('id', ParseUUIDPipe) id: string) {
-    return this.rbacService.deletePermission(id);
   }
 
   // ─── Roles ──────────────────────────────────────────────────
@@ -115,9 +98,9 @@ export class RbacController {
   })
   @ApiResponse({ status: 200, description: 'Lista de roles con permisos' })
   async listRoles(@Query('active') active?: string) {
-    let activeFilter: boolean | undefined = true;
+    let activeFilter: boolean | 'all' = true;
     if (active === 'false') activeFilter = false;
-    else if (active === 'all') activeFilter = undefined;
+    else if (active === 'all') activeFilter = 'all';
 
     const data = await this.rbacService.listRoles(activeFilter);
     return { status: 'success', data };
@@ -127,8 +110,73 @@ export class RbacController {
   @RequirePermissions('roles:read')
   @ApiOperation({ summary: 'Obtener rol con sus permisos' })
   @ApiResponse({ status: 200, description: 'Rol con permisos' })
-  async getRole(@Param('id', ParseUUIDPipe) id: string) {
+  async getRole(@Param('id', ParseUuidParamPipe) id: string) {
     const data = await this.rbacService.getRoleWithPermissions(id);
+    return { status: 'success', data };
+  }
+
+  @Get('roles/:id/usage')
+  @RequirePermissions('roles:read')
+  @ApiOperation({
+    summary: 'Uso de un rol: usuarios con asignación activa',
+    description:
+      'users_count es el mismo conteo que bloquea la desactivación del rol.',
+  })
+  @ApiResponse({ status: 200, description: '{ role_id, users_count }' })
+  @ApiResponse({ status: 404, description: 'Rol no encontrado' })
+  async getRoleUsage(@Param('id', ParseUuidParamPipe) id: string) {
+    const data = await this.rbacService.getRoleUsage(id);
+    return { status: 'success', data };
+  }
+
+  @Get('roles/:id/holders')
+  @RequirePermissions('roles:read')
+  @ApiOperation({
+    summary: 'Personas que tienen un rol',
+    description:
+      'Mismo criterio que users_count: asignaciones globales activas y de club vigentes o por venir. Ordenado por nombre; correo enmascarado.',
+  })
+  @ApiQuery({
+    name: 'q',
+    required: false,
+    description: 'Busca por nombre o correo (contiene, sin mayúsculas)',
+  })
+  @ApiQuery({ name: 'page', required: false, type: Number })
+  @ApiQuery({ name: 'limit', required: false, type: Number })
+  @ApiResponse({
+    status: 200,
+    description:
+      '{ items: [{ user_id, name, email, since, assignments }], total, page, limit }',
+  })
+  @ApiResponse({ status: 404, description: 'Rol no encontrado' })
+  async getRoleHolders(
+    @Param('id', ParseUuidParamPipe) id: string,
+    @Query() query: RbacSearchQueryDto,
+  ) {
+    const data = await this.rbacService.listRoleHolders(id, query);
+    return { status: 'success', data };
+  }
+
+  @Get('roles/:id/history')
+  @RequirePermissions('roles:read')
+  @ApiOperation({
+    summary: 'Historial de cambios de un rol',
+    description:
+      'Eventos de auditoría del rol (permisos y datos del rol), el más reciente primero.',
+  })
+  @ApiQuery({ name: 'page', required: false, type: Number })
+  @ApiQuery({ name: 'limit', required: false, type: Number })
+  @ApiResponse({
+    status: 200,
+    description:
+      '{ items: [{ audit_log_id, at, actor, action, entity_type, added, removed, description }], total, page, limit }',
+  })
+  @ApiResponse({ status: 404, description: 'Rol no encontrado' })
+  async getRoleHistory(
+    @Param('id', ParseUuidParamPipe) id: string,
+    @Query() query: RbacPageQueryDto,
+  ) {
+    const data = await this.rbacService.listRoleHistory(id, query);
     return { status: 'success', data };
   }
 
@@ -136,20 +184,25 @@ export class RbacController {
 
   @Post('roles')
   @UseGuards(JwtAuthGuard, GlobalRolesGuard)
-  @GlobalRoles('super-admin')
+  @GlobalRoles(GlobalRole.SUPER_ADMIN)
+  @RequirePermissions('permissions:assign')
   @ApiOperation({ summary: 'Crear un nuevo rol' })
   @ApiResponse({ status: 201, description: 'Rol creado con sus permisos' })
   @ApiResponse({ status: 400, description: 'Nombre inválido o reservado' })
   @ApiResponse({ status: 404, description: 'Algún permission_id no existe' })
   @ApiResponse({ status: 409, description: 'Ya existe un rol con ese nombre' })
-  async createRole(@Body() dto: CreateRoleDto) {
-    const data = await this.rbacService.createRole(dto);
+  async createRole(
+    @CurrentUser() actor: { userId: string },
+    @Body() dto: CreateRoleDto,
+  ) {
+    const data = await this.rbacService.createRole(dto, actor.userId);
     return { status: 'success', data };
   }
 
   @Patch('roles/:id')
   @UseGuards(JwtAuthGuard, GlobalRolesGuard)
-  @GlobalRoles('super-admin')
+  @GlobalRoles(GlobalRole.SUPER_ADMIN)
+  @RequirePermissions('permissions:assign')
   @ApiOperation({ summary: 'Actualizar descripción y/o permisos de un rol' })
   @ApiResponse({ status: 200, description: 'Rol actualizado' })
   @ApiResponse({
@@ -159,16 +212,18 @@ export class RbacController {
   @ApiResponse({ status: 403, description: 'El rol super-admin es protegido' })
   @ApiResponse({ status: 404, description: 'Rol no encontrado' })
   async updateRole(
-    @Param('id', ParseUUIDPipe) id: string,
+    @CurrentUser() actor: { userId: string },
+    @Param('id', ParseUuidParamPipe) id: string,
     @Body() dto: UpdateRoleDto,
   ) {
-    const data = await this.rbacService.updateRole(id, dto);
+    const data = await this.rbacService.updateRole(id, dto, actor.userId);
     return { status: 'success', data };
   }
 
   @Delete('roles/:id')
   @UseGuards(JwtAuthGuard, GlobalRolesGuard)
-  @GlobalRoles('super-admin')
+  @GlobalRoles(GlobalRole.SUPER_ADMIN)
+  @RequirePermissions('permissions:assign')
   @ApiOperation({ summary: 'Desactivar (soft delete) un rol' })
   @ApiResponse({
     status: 200,
@@ -180,120 +235,218 @@ export class RbacController {
     status: 409,
     description: 'El rol tiene usuarios asignados activos',
   })
-  async deactivateRole(@Param('id', ParseUUIDPipe) id: string) {
-    const data = await this.rbacService.deactivateRole(id);
+  async deactivateRole(
+    @CurrentUser() actor: { userId: string },
+    @Param('id', ParseUuidParamPipe) id: string,
+  ) {
+    const data = await this.rbacService.deactivateRole(id, actor.userId);
     return { status: 'success', data };
   }
 
   // ─── Asignación de permisos a roles ─────────────────────────
 
   @Post('roles/:id/permissions')
+  @UseGuards(GlobalRolesGuard)
+  @GlobalRoles(GlobalRole.SUPER_ADMIN)
   @RequirePermissions('permissions:assign')
   @ApiOperation({ summary: 'Asignar permisos a un rol' })
   @ApiResponse({ status: 200, description: 'Permisos asignados' })
+  @ApiResponse({
+    status: 403,
+    description: 'RBAC_ROLE_PROTECTED: el rol super-admin no se edita',
+  })
   async assignPermissions(
-    @Param('id', ParseUUIDPipe) id: string,
+    @CurrentUser() actor: { userId: string },
+    @Param('id', ParseUuidParamPipe) id: string,
     @Body() dto: AssignPermissionsDto,
   ) {
-    return this.rbacService.assignPermissionsToRole(id, dto.permission_ids);
+    return this.rbacService.assignPermissionsToRole(id, dto.permission_ids, {
+      actorUserId: actor.userId,
+    });
   }
 
   @Put('roles/:id/permissions')
+  @UseGuards(GlobalRolesGuard)
+  @GlobalRoles(GlobalRole.SUPER_ADMIN)
   @RequirePermissions('permissions:assign')
   @ApiOperation({ summary: 'Sincronizar permisos de un rol (reemplaza todos)' })
   @ApiResponse({ status: 200, description: 'Permisos sincronizados' })
+  @ApiResponse({
+    status: 403,
+    description: 'RBAC_ROLE_PROTECTED: el rol super-admin no se edita',
+  })
+  @ApiResponse({
+    status: 404,
+    description: 'Algún permission_id no existe o está inactivo (sin cambios)',
+  })
   async syncPermissions(
-    @Param('id', ParseUUIDPipe) id: string,
+    @CurrentUser() actor: { userId: string },
+    @Param('id', ParseUuidParamPipe) id: string,
     @Body() dto: AssignPermissionsDto,
   ) {
-    return this.rbacService.syncRolePermissions(id, dto.permission_ids);
+    return this.rbacService.syncRolePermissions(
+      id,
+      dto.permission_ids,
+      actor.userId,
+    );
   }
 
   @Delete('roles/:id/permissions/:permissionId')
+  @UseGuards(GlobalRolesGuard)
+  @GlobalRoles(GlobalRole.SUPER_ADMIN)
   @RequirePermissions('permissions:assign')
   @ApiOperation({ summary: 'Remover un permiso de un rol' })
   @ApiResponse({ status: 200, description: 'Permiso removido del rol' })
+  @ApiResponse({
+    status: 403,
+    description: 'RBAC_ROLE_PROTECTED: el rol super-admin no se edita',
+  })
   async removePermission(
-    @Param('id', ParseUUIDPipe) id: string,
-    @Param('permissionId', ParseUUIDPipe) permissionId: string,
+    @CurrentUser() actor: { userId: string },
+    @Param('id', ParseUuidParamPipe) id: string,
+    @Param('permissionId', ParseUuidParamPipe) permissionId: string,
   ) {
-    return this.rbacService.removePermissionFromRole(id, permissionId);
+    return this.rbacService.removePermissionFromRole(
+      id,
+      permissionId,
+      actor.userId,
+    );
   }
 
   // ─── Permisos directos de usuario ───────────────────────────
+
+  @Get('user-permissions')
+  @UseGuards(GlobalRolesGuard)
+  @GlobalRoles(GlobalRole.SUPER_ADMIN)
+  @RequirePermissions('permissions:read')
+  @ApiOperation({
+    summary: 'Listar todos los permisos directos activos',
+    description: 'Permisos sueltos de todas las personas. Correo enmascarado.',
+  })
+  @ApiQuery({
+    name: 'q',
+    required: false,
+    description: 'Busca por persona, correo o permiso (contiene)',
+  })
+  @ApiQuery({ name: 'page', required: false, type: Number })
+  @ApiQuery({ name: 'limit', required: false, type: Number })
+  @ApiResponse({
+    status: 200,
+    description:
+      '{ items: [{ user_permission_id, user_id, user_name, email, permission_id, permission_name, since }], total, page, limit }',
+  })
+  async listUserPermissions(@Query() query: RbacSearchQueryDto) {
+    const data = await this.rbacService.listAllUserPermissions(query);
+    return { status: 'success', data };
+  }
 
   @Get('users/:userId/permissions')
   @RequirePermissions('permissions:read')
   @ApiOperation({ summary: 'Listar permisos directos de un usuario' })
   @ApiResponse({ status: 200, description: 'Permisos directos del usuario' })
-  async getUserPermissions(@Param('userId', ParseUUIDPipe) userId: string) {
+  async getUserPermissions(
+    @Param('userId', ParseUuidParamPipe) userId: string,
+  ) {
     const data = await this.rbacService.getUserPermissions(userId);
     return { status: 'success', data };
   }
 
   @Post('users/:userId/permissions')
+  @UseGuards(GlobalRolesGuard)
+  @GlobalRoles(GlobalRole.SUPER_ADMIN)
   @RequirePermissions('permissions:assign')
   @ApiOperation({ summary: 'Asignar un permiso directo a un usuario' })
   @ApiResponse({ status: 200, description: 'Permiso asignado al usuario' })
   async assignPermissionToUser(
-    @Param('userId', ParseUUIDPipe) userId: string,
+    @CurrentUser() actor: { userId: string },
+    @Param('userId', ParseUuidParamPipe) userId: string,
     @Body() dto: AssignPermissionsDto,
   ) {
     const permissionId = dto.permission_ids[0];
-    return this.rbacService.assignPermissionToUser(userId, permissionId);
+    return this.rbacService.assignPermissionToUser(
+      userId,
+      permissionId,
+      actor.userId,
+    );
   }
 
   @Delete('users/:userId/permissions/:permissionId')
+  @UseGuards(GlobalRolesGuard)
+  @GlobalRoles(GlobalRole.SUPER_ADMIN)
   @RequirePermissions('permissions:assign')
   @ApiOperation({ summary: 'Remover un permiso directo de un usuario' })
   @ApiResponse({ status: 200, description: 'Permiso removido del usuario' })
   async removePermissionFromUser(
-    @Param('userId', ParseUUIDPipe) userId: string,
-    @Param('permissionId', ParseUUIDPipe) permissionId: string,
+    @CurrentUser() actor: { userId: string },
+    @Param('userId', ParseUuidParamPipe) userId: string,
+    @Param('permissionId', ParseUuidParamPipe) permissionId: string,
   ) {
-    return this.rbacService.removePermissionFromUser(userId, permissionId);
+    return this.rbacService.removePermissionFromUser(
+      userId,
+      permissionId,
+      actor.userId,
+    );
   }
 
   // ─── Roles de usuario ─────────────────────────────────────
 
   @Get('users/:userId/roles')
   @UseGuards(JwtAuthGuard, GlobalRolesGuard)
-  @GlobalRoles('admin', 'super-admin')
+  @GlobalRoles(GlobalRole.ADMIN, GlobalRole.SUPER_ADMIN)
+  @RequirePermissions('roles:read')
   @ApiOperation({ summary: 'Listar roles asignados a un usuario' })
   @ApiResponse({ status: 200, description: 'Lista de roles del usuario' })
-  async getUserRoles(@Param('userId', ParseUUIDPipe) userId: string) {
+  async getUserRoles(@Param('userId', ParseUuidParamPipe) userId: string) {
     const data = await this.rbacService.getUserRoles(userId);
     return { status: 'success', data };
   }
 
   @Post('users/:userId/roles')
   @UseGuards(JwtAuthGuard, GlobalRolesGuard)
-  @GlobalRoles('admin', 'super-admin')
-  @ApiOperation({ summary: 'Asignar un rol a un usuario' })
+  @GlobalRoles(GlobalRole.SUPER_ADMIN)
+  @RequirePermissions('permissions:assign')
+  @ApiOperation({ summary: 'Asignar un rol global a un usuario' })
+  @ApiHeader({ name: 'Idempotency-Key', required: false })
   @ApiResponse({ status: 201, description: 'Rol asignado al usuario' })
   async assignRoleToUser(
     @CurrentUser() actor: { userId: string },
-    @Param('userId', ParseUUIDPipe) userId: string,
+    @Param('userId', ParseUuidParamPipe) userId: string,
     @Body() dto: AssignRoleDto,
+    @Headers('idempotency-key') idempotencyKey?: string,
   ) {
-    return this.rbacService.assignRoleToUser(
-      userId,
-      dto.role_id,
-      actor.userId,
-    );
+    const data = await this.globalUserRoleWrite.assign({
+      actorUserId: actor.userId,
+      targetUserId: userId,
+      roleId: dto.role_id,
+      correlationId: getAuditCorrelationId() ?? randomUUID(),
+      idempotencyKey: idempotencyKey?.trim() || randomUUID(),
+    });
+    await this.authorizationContext.invalidateUserAuthorizationCache(userId);
+    return { status: 'success', data };
   }
 
   @Delete('users/:userId/roles/:roleId')
   @UseGuards(JwtAuthGuard, GlobalRolesGuard)
-  @GlobalRoles('admin', 'super-admin')
-  @ApiOperation({ summary: 'Remover un rol de un usuario' })
+  @GlobalRoles(GlobalRole.SUPER_ADMIN)
+  @RequirePermissions('permissions:assign')
+  @ApiOperation({ summary: 'Revocar un rol global de un usuario' })
+  @ApiHeader({ name: 'Idempotency-Key', required: false })
   @ApiResponse({ status: 200, description: 'Rol removido del usuario' })
   async removeRoleFromUser(
     @CurrentUser() actor: { userId: string },
-    @Param('userId', ParseUUIDPipe) userId: string,
-    @Param('roleId', ParseUUIDPipe) roleId: string,
+    @Param('userId', ParseUuidParamPipe) userId: string,
+    @Param('roleId', ParseUuidParamPipe) roleId: string,
+    @Headers('idempotency-key') idempotencyKey?: string,
   ) {
-    return this.rbacService.removeRoleFromUser(userId, roleId, actor.userId);
+    const data = await this.globalUserRoleWrite.revoke({
+      actorUserId: actor.userId,
+      targetUserId: userId,
+      roleId,
+      correlationId: getAuditCorrelationId() ?? randomUUID(),
+      idempotencyKey: idempotencyKey?.trim() || randomUUID(),
+    });
+    await this.authorizationContext.invalidateUserAuthorizationCache(userId);
+    return { status: 'success', data };
   }
 }
 
@@ -309,9 +462,12 @@ export class RbacBootstrapController {
     private readonly configService: ConfigService,
   ) {}
 
+  // Público a propósito: protegido por x-bootstrap-secret y solo funciona
+  // mientras no exista ningún super-admin.
+  @Public()
   @Post('bootstrap-admin')
   // Rate limit estricto: 1 request por minuto (protección contra race condition en deploy)
-  @Throttle({ default: { ttl: 60000, limit: 1 } })
+  @Throttle(namedThrottle({ ttl: 60000, limit: 1 }))
   @ApiOperation({
     summary: 'Crear el primer super-admin (solo funciona si no existe ninguno)',
     description:

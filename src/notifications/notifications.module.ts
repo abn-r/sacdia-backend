@@ -6,14 +6,24 @@ import {
 import { UserNotificationPreferencesController } from './user-notification-preferences.controller';
 import { NotificationsService } from './notifications.service';
 import { NotificationPreferencesService } from './notification-preferences.service';
+import { NotificationCategorySettingsService } from './notification-category-settings.service';
 import { FcmTokensService } from './fcm-tokens.service';
+import { DependentPushRouterService } from './dependent-push-router.service';
+import { ClubDataRecipientsService } from './club-data-recipients.service';
+import { NotificationChunkDeliveryService } from './notification-chunk-delivery.service';
+import { NotificationAudienceService } from './audience/notification-audience.service';
+import { ScopedUsersSqlService } from './history/scoped-users.sql';
+import { NotificationHistoryService } from './history/notification-history.service';
+import { AdminNotificationSendsService } from './sends/admin-notification-sends.service';
 import {
   NotificationsProcessor,
   NOTIFICATIONS_QUEUE,
 } from './notifications.processor';
 import { PrismaModule } from '../prisma/prisma.module';
+import { FamilyFeatureFlagsModule } from '../guardianships/family-feature-flags.module';
 import { FirebaseAdminModule } from '../config/firebase-admin.module';
 import { BullModule } from '@nestjs/bullmq';
+import { isBullmqWorkerEnabled } from '../config/bullmq-workers.config';
 import { isPlaceholderUrl } from '../config/bullmq.config';
 
 /**
@@ -38,6 +48,7 @@ function isRedisConfigured(): boolean {
 @Module({
   imports: [
     PrismaModule,
+    FamilyFeatureFlagsModule,
     FirebaseAdminModule,
     ...(isRedisConfigured()
       ? [BullModule.registerQueue({ name: NOTIFICATIONS_QUEUE })]
@@ -51,13 +62,28 @@ function isRedisConfigured(): boolean {
   providers: [
     NotificationsService,
     NotificationPreferencesService,
+    NotificationCategorySettingsService,
     FcmTokensService,
-    ...(isRedisConfigured() ? [NotificationsProcessor] : []),
+    DependentPushRouterService,
+    ClubDataRecipientsService,
+    NotificationChunkDeliveryService,
+    NotificationAudienceService,
+    ScopedUsersSqlService,
+    NotificationHistoryService,
+    AdminNotificationSendsService,
+    ...(isRedisConfigured() && isBullmqWorkerEnabled('notifications')
+      ? [NotificationsProcessor]
+      : []),
   ],
   exports: [
     NotificationsService,
     NotificationPreferencesService,
+    NotificationCategorySettingsService,
     FcmTokensService,
+    ClubDataRecipientsService,
+    NotificationAudienceService,
+    NotificationHistoryService,
+    AdminNotificationSendsService,
   ],
 })
 export class NotificationsModule {}

@@ -14,6 +14,7 @@ import {
   HonorFiltersDto,
   CreateUserHonorDto,
   BulkCreateUserHonorsDto,
+  HonorCompletionModeDto,
 } from './dto';
 import {
   PaginationDto,
@@ -28,6 +29,30 @@ import type { FileStorageService } from '../common/services/file-storage.service
 import { TranslationService } from '../common/services/translation.service';
 import { AchievementsService } from '../achievements/achievements.service';
 import pLimit from 'p-limit';
+import { randomUUID } from 'crypto';
+import { MasterHonorsEvaluatorService } from './master-honors-evaluator.service';
+import { InstructorsService } from '../instructors/instructors.service';
+import {
+  instructorUserSelect,
+  instructorUserSelectNoPhoto,
+  sameInstructor,
+  toInstructorView,
+  instructorKind,
+} from '../instructors/instructor-view';
+import {
+  buildHonorSearchQuery,
+  buildHonorSearchTokens,
+  pickHonorSearchMatches,
+} from './honor-search-tokens';
+import { isCertificateImportObjectKey } from '../certificate-bulk-imports/certificate-import-file-ref';
+import { loadLatestProposalViews } from './honor-instructor-proposal-view';
+import {
+  CatalogCacheService,
+  CATALOG_CACHE_KEYS,
+  HONORS_CACHE_NAMESPACE,
+} from '../catalogs/catalog-cache.service';
+import { GuardianNotificationsService } from '../guardianships/guardian-notifications.service';
+import { ClubRole, GlobalRole } from '../common/authorization/roles';
 
 // Cap concurrent presign calls for USERS_HONORS bucket images. A single honor
 // detail request resolves certificate + document + N image URLs. Without the
@@ -35,6 +60,72 @@ import pLimit from 'p-limit';
 // fire thousands of simultaneous HMAC presigns. Cap is 20, matching the pattern
 // used by PROFILE_URL_LIMITER in camporees.service.ts.
 export const HONOR_DETAIL_URL_LIMITER = pLimit(20);
+const HONOR_MUTATION_BLOCKED_STATUSES = ['PENDING_REVIEW', 'APPROVED'] as const;
+// Instructor (M1) con el que se arma el bloque `instructor` de las respuestas.
+// Una sola fila trae la foto para firmarla; los listados no (hasta 500 filas).
+// Only the validator's name parts and current roles:
+// `mapUserHonorPrivateUrls` turns them into `validated_by_name`,
+// `validated_by_role_name` and `validated_by_role_label` and drops the
+// relation, so no other user data leaks. Roles here are display only.
+const VALIDATOR_ROLE_SELECT = {
+  select: { role_name: true, description: true },
+} satisfies Prisma.rolesDefaultArgs;
+const USER_HONOR_VALIDATOR_SELECT = {
+  select: {
+    name: true,
+    paternal_last_name: true,
+    maternal_last_name: true,
+    users_roles: {
+      where: { active: true, roles: { active: true } },
+      orderBy: [{ created_at: 'asc' }, { user_role_id: 'asc' }],
+      select: { roles: VALIDATOR_ROLE_SELECT },
+    },
+    club_role_assignments: {
+      // `member` is filtered here, not after `take: 1`, so a newer member
+      // assignment does not hide an older director one.
+      where: {
+        active: true,
+        status: 'active',
+        roles: { active: true, role_name: { not: ClubRole.MEMBER } },
+      },
+      orderBy: [{ start_date: 'desc' }, { assignment_id: 'asc' }],
+      take: 1,
+      select: { roles: VALIDATOR_ROLE_SELECT },
+    },
+  },
+} satisfies Prisma.usersDefaultArgs;
+type UserHonorValidator = Prisma.usersGetPayload<
+  typeof USER_HONOR_VALIDATOR_SELECT
+>;
+const USER_HONOR_INSTRUCTOR_INCLUDE = {
+  instructor: { select: instructorUserSelect },
+  validator: USER_HONOR_VALIDATOR_SELECT,
+} satisfies Prisma.users_honorsInclude;
+const SINGLE_ROW = { instructorPhoto: true } as const;
+const USER_HONOR_INSTRUCTOR_LIST_INCLUDE = {
+  instructor: { select: instructorUserSelectNoPhoto },
+  validator: USER_HONOR_VALIDATOR_SELECT,
+} satisfies Prisma.users_honorsInclude;
+const INITIAL_HONOR_COMPLETION_MODE = HonorCompletionModeDto.UNDECIDED;
+const ADVENTURERS_CLUB_TYPE_ID = 1;
+const PATHFINDERS_CLUB_TYPE_ID = 2;
+const MASTER_GUIDES_CLUB_TYPE_ID = 3;
+
+type InstructorColumns = {
+  instructor_user_id: string | null;
+  instructor_name: string | null;
+};
+
+/** Instructor y fecha de finalización que un DTO del flujo normal puede escribir. */
+type InstructorCompletionInput = {
+  instructorUserId?: string | null;
+  instructorName?: string | null;
+  completedAt?: string | null;
+};
+
+type InstructorCompletionData = Partial<InstructorColumns> & {
+  completed_at?: Date | null;
+};
 
 type UploadedObjectRef = {
   bucketAlias: StorageBucketAlias;
@@ -52,41 +143,159 @@ export class HonorsService {
     private readonly fileStorage: FileStorageService,
     private readonly achievementsService: AchievementsService,
     private readonly translationService: TranslationService,
+    private readonly masterHonorsEvaluator: MasterHonorsEvaluatorService,
+    private readonly catalogCache: CatalogCacheService,
+    private readonly instructors: InstructorsService,
+    private readonly guardianNotifications: GuardianNotificationsService,
   ) {}
 
   // ========================================
   // CATÁLOGO DE HONORES
   // ========================================
 
+  private buildHonorCatalogWhere(
+    filters?: HonorFiltersDto,
+  ): Prisma.honorsWhereInput {
+    return {
+      active: true,
+      ...(filters?.categoryId && { honors_category_id: filters.categoryId }),
+      ...(filters?.clubTypeId && {
+        honor_club_types: {
+          some: {
+            club_type_id: filters.clubTypeId,
+            active: true,
+          },
+        },
+      }),
+      ...(filters?.skillLevel && { skill_level: filters.skillLevel }),
+    };
+  }
+
+  /**
+   * Ids de honores activos que coinciden con la búsqueda, ya ordenados por
+   * cantidad de tokens coincidentes. Busca en el nombre y en las traducciones sin
+   * distinguir tildes ni mayúsculas (sin `unaccent`: ver honor-search-tokens).
+   * Primero los que coinciden con todos los tokens; si no hay, con cualquiera.
+   * Sin cache: el filtro por `ILIKE %q%` no aprovecha el índice de `honors.name`.
+   */
+  private async searchHonorMatches(
+    search: string,
+  ): Promise<Array<{ honorId: number; score: number }>> {
+    const tokens = buildHonorSearchTokens(search);
+    if (tokens.length === 0) return [];
+    const rows = await this.prisma.$queryRaw<
+      Array<{ honor_id: number; score: number }>
+    >(buildHonorSearchQuery(tokens));
+    return pickHonorSearchMatches(rows, tokens.length);
+  }
+
+  private honorListInclude(locale: string) {
+    return {
+      honors_categories: { select: { name: true, icon: true } },
+      club_types: { select: { name: true } },
+      honor_club_types: {
+        where: { active: true },
+        select: {
+          club_type_id: true,
+          club_type: { select: { name: true } },
+        },
+      },
+      translations: {
+        where: { locale },
+        select: { locale: true, name: true, description: true },
+      },
+    } satisfies Prisma.honorsInclude;
+  }
+
+  /**
+   * Página del catálogo con búsqueda: los filtros (categoría, tipo de club, nivel)
+   * se aplican sobre los ids que coinciden; el orden es por tokens coincidentes y
+   * luego por nombre.
+   */
+  private async findAllBySearch(
+    baseWhere: Prisma.honorsWhereInput,
+    search: string,
+    locale: string,
+    skip: number,
+    take: number,
+  ) {
+    const matches = await this.searchHonorMatches(search);
+    if (matches.length === 0) return { data: [], total: 0 };
+
+    const score = new Map(matches.map((m) => [m.honorId, m.score]));
+    const candidates = await this.prisma.honors.findMany({
+      where: { ...baseWhere, honor_id: { in: [...score.keys()] } },
+      select: { honor_id: true, name: true },
+    });
+    const ranked = candidates.sort(
+      (a, b) =>
+        (score.get(b.honor_id) ?? 0) - (score.get(a.honor_id) ?? 0) ||
+        a.name.localeCompare(b.name, 'es'),
+    );
+    const pageIds = ranked.slice(skip, skip + take).map((h) => h.honor_id);
+    if (pageIds.length === 0) return { data: [], total: ranked.length };
+
+    const rows = await this.prisma.honors.findMany({
+      where: { honor_id: { in: pageIds } },
+      include: this.honorListInclude(locale),
+    });
+    const byId = new Map(rows.map((row) => [row.honor_id, row]));
+    return {
+      data: pageIds.flatMap((id) => (byId.has(id) ? [byId.get(id)!] : [])),
+      total: ranked.length,
+    };
+  }
+
   async findAll(
     filters?: HonorFiltersDto,
     pagination?: PaginationDto,
   ): Promise<PaginatedResult<any>> {
     const locale = this.translationService.getCurrentLocale();
-    const where = {
-      active: true,
-      ...(filters?.categoryId && { honors_category_id: filters.categoryId }),
-      ...(filters?.clubTypeId && { club_type_id: filters.clubTypeId }),
-      ...(filters?.skillLevel && { skill_level: filters.skillLevel }),
-    };
+    const skip = pagination?.skip ?? 0;
+    const take = pagination?.take ?? 50;
 
-    const [data, total] = await Promise.all([
-      this.prisma.honors.findMany({
-        where,
-        include: {
-          honors_categories: { select: { name: true, icon: true } },
-          club_types: { select: { name: true } },
-          translations: {
-            where: { locale },
-            select: { locale: true, name: true, description: true },
-          },
-        },
-        orderBy: [{ honors_category_id: 'asc' }, { name: 'asc' }],
-        skip: pagination?.skip ?? 0,
-        take: pagination?.take ?? 50,
-      }),
-      this.prisma.honors.count({ where }),
-    ]);
+    // Search pages stay uncached (unbounded key space); plain catalog pages
+    // share the honors epoch with the grouped view and categories.
+    if (filters?.search) {
+      return this.loadHonorsPage(locale, skip, take, filters, pagination);
+    }
+
+    const epoch = await this.catalogCache.getEpoch(HONORS_CACHE_NAMESPACE);
+    const key = CATALOG_CACHE_KEYS.HONORS_LIST({
+      epoch,
+      locale,
+      categoryId: filters?.categoryId,
+      clubTypeId: filters?.clubTypeId,
+      skillLevel: filters?.skillLevel,
+      skip,
+      take,
+    });
+    return this.catalogCache.getOrSet(key, () =>
+      this.loadHonorsPage(locale, skip, take, filters, pagination),
+    );
+  }
+
+  private async loadHonorsPage(
+    locale: string,
+    skip: number,
+    take: number,
+    filters?: HonorFiltersDto,
+    pagination?: PaginationDto,
+  ): Promise<PaginatedResult<any>> {
+    const where = this.buildHonorCatalogWhere(filters);
+
+    const { data, total } = filters?.search
+      ? await this.findAllBySearch(where, filters.search, locale, skip, take)
+      : await Promise.all([
+          this.prisma.honors.findMany({
+            where,
+            include: this.honorListInclude(locale),
+            orderBy: [{ honors_category_id: 'asc' }, { name: 'asc' }],
+            skip,
+            take,
+          }),
+          this.prisma.honors.count({ where }),
+        ]).then(([rows, count]) => ({ data: rows, total: count }));
 
     const translated = this.translationService.translateMany(
       data,
@@ -104,12 +313,24 @@ export class HonorsService {
 
   async getGroupedByCategory(filters?: HonorFiltersDto) {
     const locale = this.translationService.getCurrentLocale();
-    const where = {
-      active: true,
-      ...(filters?.categoryId && { honors_category_id: filters.categoryId }),
-      ...(filters?.clubTypeId && { club_type_id: filters.clubTypeId }),
-      ...(filters?.skillLevel && { skill_level: filters.skillLevel }),
-    };
+    const epoch = await this.catalogCache.getEpoch(HONORS_CACHE_NAMESPACE);
+    const key = CATALOG_CACHE_KEYS.HONORS_GROUPED({
+      epoch,
+      locale,
+      categoryId: filters?.categoryId,
+      clubTypeId: filters?.clubTypeId,
+      skillLevel: filters?.skillLevel,
+    });
+    return this.catalogCache.getOrSet(key, () =>
+      this.loadGroupedByCategory(locale, filters),
+    );
+  }
+
+  private async loadGroupedByCategory(
+    locale: string,
+    filters?: HonorFiltersDto,
+  ) {
+    const where = this.buildHonorCatalogWhere(filters);
 
     // Safety cap: the honors catalog is expected to stay in the low thousands.
     // A take of 2000 prevents a full-table scan if the catalog grows unexpectedly.
@@ -137,6 +358,13 @@ export class HonorsService {
           },
         },
         club_types: { select: { name: true } },
+        honor_club_types: {
+          where: { active: true },
+          select: {
+            club_type_id: true,
+            club_type: { select: { name: true } },
+          },
+        },
       },
       orderBy: [{ honors_category_id: 'asc' }, { name: 'asc' }],
       take: 2000,
@@ -160,6 +388,10 @@ export class HonorsService {
           material_url: string | null;
           club_type_id: number | null;
           club_type_name: string | null;
+          applicable_club_types: Array<{
+            club_type_id: number;
+            name: string;
+          }>;
         }>;
       }
     >();
@@ -206,6 +438,12 @@ export class HonorsService {
         material_url: honor.material_url,
         club_type_id: honor.club_type_id,
         club_type_name: honor.club_types?.name ?? null,
+        applicable_club_types: (honor.honor_club_types ?? []).map(
+          (applicability: any) => ({
+            club_type_id: applicability.club_type_id,
+            name: applicability.club_type?.name ?? '',
+          }),
+        ),
       });
     }
 
@@ -262,14 +500,19 @@ export class HonorsService {
   }
 
   async getCategories() {
+    const locale = this.translationService.getCurrentLocale();
+    const epoch = await this.catalogCache.getEpoch(HONORS_CACHE_NAMESPACE);
+    const key = CATALOG_CACHE_KEYS.HONORS_CATEGORIES(epoch, locale);
+    return this.catalogCache.getOrSet(key, () => this.loadCategories(locale));
+  }
+
+  private async loadCategories(locale: string) {
     // Small catalog table: expected to remain under ~100 rows.
     // No pagination needed; a safety cap is applied as a precaution.
     //
     // Approach X i18n: Spanish (es) lives in main table columns.
     // For non-es locales, JOIN honors_categories_translations and overlay fields.
     // If no translation row exists for the requested locale, fall back to Spanish.
-    const locale = this.translationService.getCurrentLocale();
-
     const records = await this.prisma.honors_categories.findMany({
       where: { active: true },
       select: {
@@ -308,13 +551,18 @@ export class HonorsService {
         ...(validated !== undefined && { validate: validated }),
       },
       include: {
+        ...USER_HONOR_INSTRUCTOR_LIST_INCLUDE,
         honors: {
           select: {
             honor_id: true,
             name: true,
             honor_image: true,
+            club_type_id: true,
             skill_level: true,
-            honors_categories: { select: { name: true, icon: true } },
+            club_types: { select: { name: true } },
+            honors_categories: {
+              select: { honor_category_id: true, name: true, icon: true },
+            },
           },
         },
       },
@@ -322,16 +570,109 @@ export class HonorsService {
       take: 500,
     });
 
-    return Promise.all(
-      honors.map((userHonor) =>
-        HONOR_DETAIL_URL_LIMITER(() => this.mapUserHonorPrivateUrls(userHonor)),
-      ),
+    // D11: solo una especialidad APPROVED puede tener propuesta; una consulta para todas.
+    const proposals = await loadLatestProposalViews(
+      this.prisma,
+      honors
+        .filter((userHonor) => userHonor.validation_status === 'APPROVED')
+        .map((userHonor) => userHonor.user_honor_id),
     );
+
+    return Promise.all(
+      honors.map(async (userHonor) => ({
+        ...(await HONOR_DETAIL_URL_LIMITER(() =>
+          this.mapUserHonorPrivateUrls(userHonor),
+        )),
+        instructor_proposal: proposals.get(userHonor.user_honor_id) ?? null,
+      })),
+    );
+  }
+
+  private async assertHonorMatchesActiveClubSection(
+    userId: string,
+    honor: { honor_id: number; club_type_id: number },
+  ) {
+    await this.assertHonorsMatchActiveClubSection(userId, [honor]);
+  }
+
+  private async assertHonorsMatchActiveClubSection(
+    userId: string,
+    honors: Array<{ honor_id: number; club_type_id: number }>,
+  ) {
+    const activeClubTypeId = await this.resolveUserActiveClubTypeId(userId);
+    if (activeClubTypeId == null) {
+      throw new AppBadRequestException(ErrorCode.HONOR_ACTIVE_SECTION_REQUIRED);
+    }
+
+    const allowedClubTypeIds =
+      this.getHonorClubTypeIdsForActiveSection(activeClubTypeId);
+    const blockedHonorIds = honors
+      .filter((honor) => !allowedClubTypeIds.includes(honor.club_type_id))
+      .map((honor) => honor.honor_id);
+
+    if (blockedHonorIds.length > 0) {
+      throw new AppBadRequestException(ErrorCode.HONOR_CLUB_TYPE_NOT_ALLOWED, {
+        ids: blockedHonorIds.join(', '),
+        active_club_type_id: activeClubTypeId,
+        allowed_club_type_ids: allowedClubTypeIds.join(', '),
+      });
+    }
+  }
+
+  private getHonorClubTypeIdsForActiveSection(activeClubTypeId: number) {
+    if (activeClubTypeId === ADVENTURERS_CLUB_TYPE_ID) {
+      return [ADVENTURERS_CLUB_TYPE_ID];
+    }
+
+    if (
+      activeClubTypeId === PATHFINDERS_CLUB_TYPE_ID ||
+      activeClubTypeId === MASTER_GUIDES_CLUB_TYPE_ID
+    ) {
+      return [PATHFINDERS_CLUB_TYPE_ID, MASTER_GUIDES_CLUB_TYPE_ID];
+    }
+
+    return [activeClubTypeId];
+  }
+
+  private async resolveUserActiveClubTypeId(userId: string) {
+    const userPr = await this.prisma.users_pr.findUnique({
+      where: { user_id: userId },
+      select: { active_club_assignment_id: true },
+    });
+
+    const activeClubTypeSelect = {
+      club_sections: {
+        select: { club_type_id: true },
+      },
+    } satisfies Prisma.club_role_assignmentsSelect;
+
+    const explicitAssignment = userPr?.active_club_assignment_id
+      ? await this.prisma.club_role_assignments.findFirst({
+          where: {
+            assignment_id: userPr.active_club_assignment_id,
+            user_id: userId,
+            active: true,
+            status: 'active',
+          },
+          select: activeClubTypeSelect,
+        })
+      : null;
+
+    const assignment =
+      explicitAssignment ??
+      (await this.prisma.club_role_assignments.findFirst({
+        where: { user_id: userId, active: true, status: 'active' },
+        orderBy: { start_date: 'desc' },
+        select: activeClubTypeSelect,
+      }));
+
+    return assignment?.club_sections?.club_type_id ?? null;
   }
 
   async startHonor(userId: string, honorId: number, dto?: StartHonorDto) {
     // Verificar que el honor existe y está activo
     const honor = await this.findOne(honorId);
+    await this.assertHonorMatchesActiveClubSection(userId, honor);
 
     // Buscar si existe un registro previo (activo o inactivo)
     const existing = await this.prisma.users_honors.findFirst({
@@ -348,32 +689,56 @@ export class HonorsService {
 
     // Si existe pero está inactivo, reactivar; si no, crear nuevo
     if (existing) {
+      // Filas APPROVED / PENDING_REVIEW abandonadas antes del guard en
+      // abandonHonor: solo se restaura `active`, sin resetear validación,
+      // archivos ni fechas.
+      const isBlockedStatus = HONOR_MUTATION_BLOCKED_STATUSES.includes(
+        existing.validation_status as (typeof HONOR_MUTATION_BLOCKED_STATUSES)[number],
+      );
+      const reactivationData: Prisma.users_honorsUncheckedUpdateInput =
+        isBlockedStatus
+          ? { active: true, modified_at: new Date() }
+          : {
+              active: true,
+              date: dto?.date ? new Date(dto.date) : new Date(),
+              validate: false,
+              validation_status: 'IN_PROGRESS',
+              completion_mode: INITIAL_HONOR_COMPLETION_MODE,
+              certificate: '',
+              images: [],
+              document: null,
+              submitted_at: null,
+              validated_by_id: null,
+              validated_at: null,
+              rejection_reason: null,
+              // El reinicio vacía también lo declarado: instructor y finalización.
+              instructor_user_id: null,
+              instructor_name: null,
+              completed_at: null,
+              modified_at: new Date(),
+            };
+
       const updated = await this.prisma.users_honors.update({
         where: { user_honor_id: existing.user_honor_id },
-        data: {
-          active: true,
-          date: dto?.date ? new Date(dto.date) : new Date(),
-          validate: false,
-          validation_status: 'IN_PROGRESS',
-          certificate: '',
-          images: [],
-          document: null,
-          submitted_at: null,
-          validated_by_id: null,
-          validated_at: null,
-          rejection_reason: null,
-          modified_at: new Date(),
-        },
+        data: reactivationData,
         include: {
+          ...USER_HONOR_INSTRUCTOR_INCLUDE,
           honors: {
             select: {
               name: true,
               honor_image: true,
-              honors_categories: { select: { name: true } },
+              club_type_id: true,
+              skill_level: true,
+              club_types: { select: { name: true } },
+              honors_categories: {
+                select: { honor_category_id: true, name: true },
+              },
             },
           },
         },
       });
+
+      await this.evaluateMasterHonors(userId);
 
       try {
         await this.achievementsService.emitEvent({
@@ -392,7 +757,7 @@ export class HonorsService {
         );
       }
 
-      return this.mapUserHonorPrivateUrls(updated);
+      return this.mapUserHonorPrivateUrls(updated, SINGLE_ROW);
     }
 
     // Crear nuevo registro
@@ -403,16 +768,24 @@ export class HonorsService {
         date: dto?.date ? new Date(dto.date) : new Date(),
         validate: false,
         validation_status: 'IN_PROGRESS',
+        completion_mode: INITIAL_HONOR_COMPLETION_MODE,
         certificate: '',
         images: [],
         active: true,
       },
       include: {
+        ...USER_HONOR_INSTRUCTOR_INCLUDE,
         honors: {
           select: {
+            honor_id: true,
             name: true,
             honor_image: true,
-            honors_categories: { select: { name: true } },
+            club_type_id: true,
+            skill_level: true,
+            club_types: { select: { name: true } },
+            honors_categories: {
+              select: { honor_category_id: true, name: true },
+            },
           },
         },
       },
@@ -435,11 +808,24 @@ export class HonorsService {
       );
     }
 
-    return this.mapUserHonorPrivateUrls(created);
+    return this.mapUserHonorPrivateUrls(created, SINGLE_ROW);
+  }
+
+  private async evaluateMasterHonors(userId: string) {
+    try {
+      await this.masterHonorsEvaluator.evaluateUser(userId);
+    } catch (error: unknown) {
+      this.logger.warn(
+        `Failed to evaluate master honors for user ${userId} after start honor: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+    }
   }
 
   async createUserHonor(userId: string, dto: CreateUserHonorDto) {
-    await this.findOne(dto.honorId);
+    const honor = await this.findOne(dto.honorId);
+    await this.assertHonorMatchesActiveClubSection(userId, honor);
 
     const existing = await this.prisma.users_honors.findFirst({
       where: {
@@ -448,47 +834,78 @@ export class HonorsService {
       },
       select: {
         user_honor_id: true,
+        validation_status: true,
+        instructor_user_id: true,
+        instructor_name: true,
       },
     });
 
     if (existing) {
+      this.assertHonorIsMutable(existing.validation_status);
+      const instructorData = await this.buildInstructorCompletionData(
+        userId,
+        existing,
+        dto,
+      );
+
       const updated = await this.prisma.users_honors.update({
         where: { user_honor_id: existing.user_honor_id },
-        data: this.buildUpdateDataFromCreateDto(dto),
+        data: {
+          ...this.buildUpdateDataFromCreateDto(dto),
+          ...instructorData,
+        },
         include: {
+          ...USER_HONOR_INSTRUCTOR_INCLUDE,
           honors: {
             select: {
               honor_id: true,
               name: true,
               honor_image: true,
-              honors_categories: { select: { name: true } },
+              club_type_id: true,
+              skill_level: true,
+              club_types: { select: { name: true } },
+              honors_categories: {
+                select: { honor_category_id: true, name: true },
+              },
             },
           },
         },
       });
 
-      return this.mapUserHonorPrivateUrls(updated);
+      return this.mapUserHonorPrivateUrls(updated, SINGLE_ROW);
     }
 
+    const instructorData = await this.buildInstructorCompletionData(
+      userId,
+      null,
+      dto,
+    );
     const created = await this.prisma.users_honors.create({
       data: {
         user_id: userId,
         honor_id: dto.honorId,
         ...this.buildCreateDataFromCreateDto(dto),
+        ...instructorData,
       },
       include: {
+        ...USER_HONOR_INSTRUCTOR_INCLUDE,
         honors: {
           select: {
             honor_id: true,
             name: true,
             honor_image: true,
-            honors_categories: { select: { name: true } },
+            club_type_id: true,
+            skill_level: true,
+            club_types: { select: { name: true } },
+            honors_categories: {
+              select: { honor_category_id: true, name: true },
+            },
           },
         },
       },
     });
 
-    return this.mapUserHonorPrivateUrls(created);
+    return this.mapUserHonorPrivateUrls(created, SINGLE_ROW);
   }
 
   async createUserHonorsBulk(userId: string, dto: BulkCreateUserHonorsDto) {
@@ -512,7 +929,7 @@ export class HonorsService {
         honor_id: { in: honorIds },
         active: true,
       },
-      select: { honor_id: true },
+      select: { honor_id: true, club_type_id: true },
     });
 
     const activeHonorIds = new Set(activeHonors.map((item) => item.honor_id));
@@ -525,6 +942,8 @@ export class HonorsService {
       });
     }
 
+    await this.assertHonorsMatchActiveClubSection(userId, activeHonors);
+
     const existingUserHonors = await this.prisma.users_honors.findMany({
       where: {
         user_id: userId,
@@ -533,26 +952,55 @@ export class HonorsService {
       select: {
         user_honor_id: true,
         honor_id: true,
+        validation_status: true,
+        instructor_user_id: true,
+        instructor_name: true,
       },
     });
 
+    // Validate every existing row before writing anything, so a blocked row
+    // (PENDING_REVIEW / APPROVED) fails the whole bulk without partial writes.
+    for (const item of existingUserHonors) {
+      this.assertHonorIsMutable(item.validation_status);
+    }
+
     const existingByHonorId = new Map(
-      existingUserHonors.map((item) => [item.honor_id, item.user_honor_id]),
+      existingUserHonors.map((item) => [item.honor_id, item]),
     );
 
-    const operations = dto.honors.map((item) => {
-      const existingId = existingByHonorId.get(item.honorId);
+    // Instructor y finalización se validan para todo el lote antes de escribir.
+    const instructorData = await Promise.all(
+      dto.honors.map((item) =>
+        this.buildInstructorCompletionData(
+          userId,
+          existingByHonorId.get(item.honorId) ?? null,
+          item,
+        ),
+      ),
+    );
+
+    const operations = dto.honors.map((item, index) => {
+      const existingId = existingByHonorId.get(item.honorId)?.user_honor_id;
       if (existingId) {
         return this.prisma.users_honors.update({
           where: { user_honor_id: existingId },
-          data: this.buildUpdateDataFromCreateDto(item),
+          data: {
+            ...this.buildUpdateDataFromCreateDto(item),
+            ...instructorData[index],
+          },
           include: {
+            ...USER_HONOR_INSTRUCTOR_LIST_INCLUDE,
             honors: {
               select: {
                 honor_id: true,
                 name: true,
                 honor_image: true,
-                honors_categories: { select: { name: true } },
+                club_type_id: true,
+                skill_level: true,
+                club_types: { select: { name: true } },
+                honors_categories: {
+                  select: { honor_category_id: true, name: true },
+                },
               },
             },
           },
@@ -564,14 +1012,21 @@ export class HonorsService {
           user_id: userId,
           honor_id: item.honorId,
           ...this.buildCreateDataFromCreateDto(item),
+          ...instructorData[index],
         },
         include: {
+          ...USER_HONOR_INSTRUCTOR_LIST_INCLUDE,
           honors: {
             select: {
               honor_id: true,
               name: true,
               honor_image: true,
-              honors_categories: { select: { name: true } },
+              club_type_id: true,
+              skill_level: true,
+              club_types: { select: { name: true } },
+              honors_categories: {
+                select: { honor_category_id: true, name: true },
+              },
             },
           },
         },
@@ -635,10 +1090,17 @@ export class HonorsService {
         certificate: true,
         images: true,
         document: true,
+        validation_status: true,
       },
     });
 
+    this.assertHonorIsMutable(existingUserHonor?.validation_status);
+
     const currentImages = this.extractImageUrls(existingUserHonor?.images);
+    if (currentImages.length + imageFiles.length > 10) {
+      throw new AppBadRequestException(ErrorCode.HONOR_EVIDENCE_MAX_REACHED);
+    }
+
     let nextCertificateUrl = existingUserHonor?.certificate || '';
     let nextDocumentUrl =
       typeof existingUserHonor?.document === 'string'
@@ -692,7 +1154,7 @@ export class HonorsService {
       let imageIndex = currentImages.length + 1;
       for (const imageFile of imageFiles) {
         const extension = this.getFileExtension(imageFile);
-        const imageName = `img-${userId}-${honorId}-img${imageIndex}.${extension}`;
+        const imageName = `img-${userId}-${honorId}-${Date.now()}-${randomUUID()}-img${imageIndex}.${extension}`;
         const uploadedImage = await this.fileStorage.upload(
           StorageBucketAlias.USERS_HONORS,
           imageName,
@@ -710,6 +1172,10 @@ export class HonorsService {
         imageIndex += 1;
       }
     } catch (error) {
+      this.logger.error(
+        `Failed to upload honor evidence files for user=${userId} honor=${honorId}`,
+        error instanceof Error ? error.stack : String(error),
+      );
       await this.rollbackUploadedObjects(uploadedObjects);
       throw new AppInternalServerErrorException(
         ErrorCode.HONOR_FILE_UPLOAD_FAILED,
@@ -733,9 +1199,7 @@ export class HonorsService {
             modified_at: new Date(),
             ...(certificateFile ? { certificate: nextCertificateUrl } : {}),
             ...(documentFile ? { document: nextDocumentUrl } : {}),
-            ...(uploadedImageUrls.length > 0
-              ? { images: finalImages as Prisma.InputJsonValue }
-              : {}),
+            ...(uploadedImageUrls.length > 0 ? { images: finalImages } : {}),
           },
           create: {
             user_id: userId,
@@ -745,25 +1209,35 @@ export class HonorsService {
             certificate: certificateFile
               ? nextCertificateUrl
               : previousCertificateUrl,
-            images: finalImages as Prisma.InputJsonValue,
+            images: finalImages,
             document: documentFile
               ? nextDocumentUrl
               : (existingUserHonor?.document ?? null),
             active: true,
           },
           include: {
+            ...USER_HONOR_INSTRUCTOR_INCLUDE,
             honors: {
               select: {
                 honor_id: true,
                 name: true,
                 honor_image: true,
-                honors_categories: { select: { name: true } },
+                club_type_id: true,
+                skill_level: true,
+                club_types: { select: { name: true } },
+                honors_categories: {
+                  select: { honor_category_id: true, name: true },
+                },
               },
             },
           },
         }),
       );
     } catch (error) {
+      this.logger.error(
+        `Failed to persist honor evidence files for user=${userId} honor=${honorId}`,
+        error instanceof Error ? error.stack : String(error),
+      );
       await this.rollbackUploadedObjects(uploadedObjects);
       throw new AppInternalServerErrorException(
         ErrorCode.HONOR_FILE_UPLOAD_FAILED,
@@ -785,10 +1259,17 @@ export class HonorsService {
       await this.cleanupPreviousDocument(previousDocumentUrl);
     }
 
+    // After the files committed; never throws and stays silent for a guardian
+    // acting for the child.
+    void this.guardianNotifications.onDependentEvidenceUploaded({
+      dependentUserId: userId,
+      kind: 'honor',
+    });
+
     return {
       status: 'success',
       data: {
-        user_honor: await this.mapUserHonorPrivateUrls(updated),
+        user_honor: await this.mapUserHonorPrivateUrls(updated, SINGLE_ROW),
         uploaded: {
           certificate:
             certificateFile && nextCertificateUrl
@@ -820,6 +1301,57 @@ export class HonorsService {
     };
   }
 
+  /**
+   * `certificate`, `images` and `document` of the PATCH are references the
+   * client sends back, and they end up in front of reviewers. Only accept
+   * references into our own buckets (key, public URL or this account's signed
+   * URL). A value the row already holds is kept as is, so legacy rows with
+   * foreign URLs can still be edited (e.g. removing one image).
+   */
+  private assertFileReferencesOwned(
+    current: {
+      certificate?: string | null;
+      document?: string | null;
+      images?: unknown;
+    },
+    dto: UpdateUserHonorDto,
+  ) {
+    const stored = (value: unknown): string[] =>
+      Array.isArray(value)
+        ? value.filter((item): item is string => typeof item === 'string')
+        : typeof value === 'string'
+          ? [value]
+          : [];
+    const check = (
+      bucket: StorageBucketAlias,
+      incoming: unknown,
+      existing: unknown,
+    ) => {
+      const known = new Set(stored(existing));
+      for (const value of stored(incoming)) {
+        if (
+          value.trim() === '' ||
+          known.has(value) ||
+          isCertificateImportObjectKey(value) ||
+          this.fileStorage.isOwnedReference(bucket, value)
+        ) {
+          continue;
+        }
+        throw new AppBadRequestException(
+          ErrorCode.HONOR_FILE_REFERENCE_INVALID,
+        );
+      }
+    };
+
+    check(
+      StorageBucketAlias.USERS_HONORS_CERT,
+      dto.certificate,
+      current.certificate,
+    );
+    check(StorageBucketAlias.USERS_HONORS, dto.images, current.images);
+    check(StorageBucketAlias.USERS_HONORS, dto.document, current.document);
+  }
+
   async updateUserHonor(
     userId: string,
     honorId: number,
@@ -836,6 +1368,9 @@ export class HonorsService {
     if (!userHonor) {
       throw new AppNotFoundException(ErrorCode.HONOR_USER_HONOR_NOT_FOUND);
     }
+
+    this.assertHonorIsMutable(userHonor.validation_status);
+    this.assertFileReferencesOwned(userHonor, dto);
 
     const updateData: any = {
       modified_at: new Date(),
@@ -859,18 +1394,72 @@ export class HonorsService {
       updateData.document = dto.document || null;
     }
 
-    // Actualizar fecha
+    // Permitir seleccionar o limpiar el modo de trabajo mientras el honor sea mutable
+    if (dto.completionMode !== undefined) {
+      updateData.completion_mode = dto.completionMode;
+    }
+
+    // Actualizar fecha de inicio
     if (dto.date) updateData.date = new Date(dto.date);
 
-    const updated = await this.prisma.users_honors.update({
+    // Instructor (D10) y fecha de finalización: solo con la fila mutable (guard de arriba).
+    const instructorData = await this.buildInstructorCompletionData(
+      userId,
+      userHonor,
+      dto,
+    );
+    Object.assign(updateData, instructorData);
+    const nextInstructor = {
+      instructor_user_id:
+        instructorData.instructor_user_id !== undefined
+          ? instructorData.instructor_user_id
+          : userHonor.instructor_user_id,
+      instructor_name:
+        instructorData.instructor_name !== undefined
+          ? instructorData.instructor_name
+          : userHonor.instructor_name,
+    };
+
+    const args = {
       where: { user_honor_id: userHonor.user_honor_id },
       data: updateData,
       include: {
-        honors: { select: { name: true, honor_image: true } },
+        ...USER_HONOR_INSTRUCTOR_INCLUDE,
+        honors: {
+          select: {
+            honor_id: true,
+            name: true,
+            honor_image: true,
+            club_type_id: true,
+            skill_level: true,
+            club_types: { select: { name: true } },
+            honors_categories: {
+              select: { honor_category_id: true, name: true },
+            },
+          },
+        },
       },
-    });
+    } satisfies Prisma.users_honorsUpdateArgs;
 
-    return this.mapUserHonorPrivateUrls(updated);
+    // Auditoría: solo cambia el tipo/identidad, nunca se copia el nombre libre.
+    const updated = sameInstructor(userHonor, nextInstructor)
+      ? await this.prisma.users_honors.update(args)
+      : await this.prisma.$transaction(async (tx) => {
+          const row = await tx.users_honors.update(args);
+          await tx.validation_logs.create({
+            data: {
+              entity_type: 'honor',
+              entity_id: String(userHonor.user_honor_id),
+              user_id: userId,
+              action: 'instructor_set',
+              performed_by: userId,
+              comment: `Instructor de la especialidad: ${instructorKind(nextInstructor)}`,
+            },
+          });
+          return row;
+        });
+
+    return this.mapUserHonorPrivateUrls(updated, SINGLE_ROW);
   }
 
   async abandonHonor(userId: string, honorId: number) {
@@ -885,6 +1474,9 @@ export class HonorsService {
     if (!userHonor) {
       throw new AppNotFoundException(ErrorCode.HONOR_USER_HONOR_NOT_FOUND);
     }
+
+    // No se puede abandonar un honor en revisión o aprobado
+    this.assertHonorIsMutable(userHonor.validation_status);
 
     return this.prisma.users_honors.update({
       where: { user_honor_id: userHonor.user_honor_id },
@@ -934,23 +1526,80 @@ export class HonorsService {
       active: true,
       date: dto.date ? new Date(dto.date) : new Date(),
       validate: dto.validate ?? false,
+      completion_mode: INITIAL_HONOR_COMPLETION_MODE,
       certificate: dto.certificate || '',
       images: (dto.images || []) as Prisma.InputJsonValue,
       document: dto.document || null,
     };
   }
 
+  /**
+   * D1/D10. Instructor y fecha de finalización que escribe el flujo normal.
+   * `undefined` = no cambia, `null` = borra, valor = asigna (y un usuario limpia
+   * el nombre libre y al revés). La elegibilidad se evalúa contra el DUEÑO de la
+   * especialidad (`ownerUserId`), no contra quien llama, y solo si el usuario
+   * elegido es distinto del actual. El rango de `completedAt` ya lo validó el DTO.
+   */
+  private async buildInstructorCompletionData(
+    ownerUserId: string,
+    current: InstructorColumns | null,
+    input: InstructorCompletionInput,
+  ): Promise<InstructorCompletionData> {
+    const givenUser = typeof input.instructorUserId === 'string';
+    const givenName = typeof input.instructorName === 'string';
+    if (givenUser && givenName) {
+      throw new AppBadRequestException(ErrorCode.HONOR_INSTRUCTOR_AMBIGUOUS);
+    }
+    if (givenUser && input.instructorUserId !== current?.instructor_user_id) {
+      await this.instructors.assertEligible(
+        ownerUserId,
+        input.instructorUserId as string,
+      );
+    }
+
+    const data: InstructorCompletionData = {};
+    if (input.instructorUserId !== undefined) {
+      data.instructor_user_id = input.instructorUserId;
+      if (givenUser) data.instructor_name = null;
+    }
+    if (input.instructorName !== undefined) {
+      data.instructor_name = input.instructorName;
+      if (givenName) data.instructor_user_id = null;
+    }
+    if (input.completedAt !== undefined) {
+      data.completed_at =
+        input.completedAt === null ? null : new Date(input.completedAt);
+    }
+    return data;
+  }
+
+  private assertHonorIsMutable(validationStatus?: string | null) {
+    if (
+      validationStatus &&
+      HONOR_MUTATION_BLOCKED_STATUSES.includes(
+        validationStatus as (typeof HONOR_MUTATION_BLOCKED_STATUSES)[number],
+      )
+    ) {
+      throw new AppBadRequestException(
+        ErrorCode.VALIDATION_HONOR_INVALID_STATUS,
+        {
+          status: validationStatus,
+        },
+      );
+    }
+  }
+
   private buildUpdateDataFromCreateDto(dto: CreateUserHonorDto) {
     const data: Prisma.users_honorsUncheckedUpdateInput = {
       active: true,
+      completion_mode: INITIAL_HONOR_COMPLETION_MODE,
       modified_at: new Date(),
     };
 
     if (dto.date !== undefined) data.date = new Date(dto.date);
     if (dto.validate !== undefined) data.validate = dto.validate;
     if (dto.certificate !== undefined) data.certificate = dto.certificate || '';
-    if (dto.images !== undefined)
-      data.images = (dto.images || []) as Prisma.InputJsonValue;
+    if (dto.images !== undefined) data.images = dto.images || [];
     if (dto.document !== undefined) data.document = dto.document || null;
 
     return data;
@@ -1107,6 +1756,7 @@ export class HonorsService {
 
   private async mapUserHonorPrivateUrls<T extends Record<string, any>>(
     userHonor: T,
+    options: { instructorPhoto?: boolean } = {},
   ): Promise<T> {
     if (!userHonor) return userHonor;
 
@@ -1139,8 +1789,13 @@ export class HonorsService {
 
     let images: unknown = userHonor.images;
     if (hasImages && Array.isArray(userHonor.images)) {
+      // Filas aprobadas antes de que `images` dejara de recibir PDFs: un PDF de
+      // una carga por certificado no se muestra como miniatura (sigue en
+      // `certificate`).
       const urls = userHonor.images.filter(
-        (value: unknown): value is string => typeof value === 'string',
+        (value: unknown): value is string =>
+          typeof value === 'string' &&
+          !(isCertificateImportObjectKey(value) && /\.pdf$/i.test(value)),
       );
       images = await Promise.all(
         urls.map((url) =>
@@ -1156,7 +1811,56 @@ export class HonorsService {
     if (hasDocument) mapped.document = document ?? null;
     if (hasImages) mapped.images = images;
 
+    // Bloque `instructor` (sin email). Solo si la fila trae la relación cargada,
+    // para no inventar "Usuario eliminado" donde solo hay una columna cruda. La
+    // foto se firma únicamente en respuestas de una sola fila.
+    if (
+      'instructor_user_id' in userHonor &&
+      (userHonor.instructor_user_id == null || userHonor.instructor)
+    ) {
+      const photoUrls =
+        options.instructorPhoto && userHonor.instructor
+          ? await this.instructors.photoUrlsFor([userHonor.instructor])
+          : undefined;
+      mapped.instructor = toInstructorView(userHonor, photoUrls);
+    }
+
+    // Who validated the honor, as display name and role only (the app shows
+    // them in the validation history). Only when the row carries the relation.
+    if ('validator' in userHonor) {
+      const validator = userHonor.validator as UserHonorValidator | null;
+      const name = validator
+        ? [
+            validator.name,
+            validator.paternal_last_name,
+            validator.maternal_last_name,
+          ]
+            .map((part) => part?.trim())
+            .filter((part): part is string => Boolean(part))
+            .join(' ')
+        : '';
+      const role = validator ? this.pickValidatorRole(validator) : null;
+      mapped.validated_by_name = name || null;
+      mapped.validated_by_role_name = role?.role_name ?? null;
+      mapped.validated_by_role_label = role?.description?.trim() || null;
+      delete mapped.validator;
+    }
+
     return mapped as T;
+  }
+
+  /**
+   * Global roles come first: they are the ones that review evidence. The base
+   * `user` and `member` roles say nothing about who validated, so they are
+   * never shown.
+   */
+  private pickValidatorRole(validator: UserHonorValidator) {
+    const globalRole = validator.users_roles?.find(
+      ({ roles }) => roles.role_name !== GlobalRole.USER,
+    )?.roles;
+    // The query already leaves `member` out of the club assignment.
+    const clubRole = validator.club_role_assignments?.[0]?.roles;
+    return globalRole ?? clubRole ?? null;
   }
 
   private async resolvePrivateAssetUrl(
@@ -1165,13 +1869,20 @@ export class HonorsService {
   ): Promise<string | null> {
     if (!value) return null;
 
+    // Al aprobar una carga por certificado se copia la referencia del archivo del
+    // lote, que vive en CERTIFICATE_IMPORTS: firmarla con el bucket de honores
+    // daría una URL a un objeto que no existe.
+    const bucket = isCertificateImportObjectKey(value)
+      ? StorageBucketAlias.CERTIFICATE_IMPORTS
+      : bucketAlias;
+
     try {
-      return await this.fileStorage.getSignedDownloadUrl(bucketAlias, value, {
+      return await this.fileStorage.getSignedDownloadUrl(bucket, value, {
         expiresInSeconds: HonorsService.PRIVATE_ASSET_URL_TTL_SECONDS,
       });
     } catch (error) {
       this.logger.warn(
-        `Failed to generate signed URL for ${bucketAlias}. Returning original value.`,
+        `Failed to generate signed URL for ${bucket}. Returning original value.`,
         error,
       );
       return value;

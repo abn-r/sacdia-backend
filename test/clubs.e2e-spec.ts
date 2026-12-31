@@ -8,9 +8,11 @@ import { PermissionsGuard } from '../src/common/guards';
 import {
   createBearerToken,
   createTestJwtService,
+  useE2ePermissionsPassthrough,
 } from './helpers/rbac-test-helpers';
 
 describe('Clubs E2E Tests', () => {
+  useE2ePermissionsPassthrough();
   let app: INestApplication;
   let prisma: PrismaService;
   let jwtService: JwtService;
@@ -68,7 +70,7 @@ describe('Clubs E2E Tests', () => {
   });
 
   describe('/api/v1/clubs (POST)', () => {
-    it('should create a new club', async () => {
+    it('should create a new club with Guías Mayores always active', async () => {
       const mockClub = {
         club_id: 1,
         name: 'Test Club',
@@ -76,11 +78,32 @@ describe('Clubs E2E Tests', () => {
         active: true,
       };
 
-      jest.spyOn(prisma.clubs, 'create').mockResolvedValue(mockClub as any);
-      // Spy on nested instance creation if necessary for service logic
-      // Assuming service simple create:
+      jest.spyOn(prisma.club_types, 'findMany').mockResolvedValue([
+        { club_type_id: 1, name: 'Aventureros' },
+        { club_type_id: 2, name: 'Conquistadores' },
+        { club_type_id: 99, name: 'Guías Mayores' },
+      ] as never);
+      // District 1 belongs to local field 1 and church 1 to district 1.
+      jest
+        .spyOn(prisma.districts, 'findUnique')
+        .mockResolvedValue({ local_field_id: 1 });
+      jest
+        .spyOn(prisma.churches, 'findUnique')
+        .mockResolvedValue({ districlub_type_id: 1 });
+      const createMany = jest.fn().mockResolvedValue({ count: 3 });
+      jest.spyOn(prisma, '$transaction').mockImplementation(async (fn) => {
+        const tx = {
+          clubs: {
+            create: jest.fn().mockResolvedValue(mockClub),
+          },
+          club_sections: {
+            createMany,
+          },
+        };
+        return (fn as (client: typeof tx) => Promise<typeof mockClub>)(tx);
+      });
 
-      return request(app.getHttpServer())
+      await request(app.getHttpServer())
         .post('/api/v1/clubs')
         .set(authHeaders())
         .send({
@@ -88,8 +111,17 @@ describe('Clubs E2E Tests', () => {
           local_field_id: 1,
           districlub_type_id: 1,
           church_id: 1,
+          enabled_club_type_ids: [1, 2],
         })
         .expect(201);
+
+      expect(createMany).toHaveBeenCalledWith({
+        data: expect.arrayContaining([
+          expect.objectContaining({ club_type_id: 1, active: true }),
+          expect.objectContaining({ club_type_id: 2, active: true }),
+          expect.objectContaining({ club_type_id: 99, active: true }),
+        ]),
+      });
     });
   });
 });

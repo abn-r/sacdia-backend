@@ -2,11 +2,11 @@ import {
   Controller,
   Get,
   Param,
-  ParseUUIDPipe,
   Query,
   Request,
   UseGuards,
 } from '@nestjs/common';
+import { ParseUuidParamPipe } from '../common/pipes/parse-uuid-param.pipe';
 import {
   ApiBearerAuth,
   ApiOperation,
@@ -15,8 +15,11 @@ import {
   ApiTags,
 } from '@nestjs/swagger';
 import { JwtAuthGuard } from '../common/guards';
+import { SkipPermissions } from '../common/decorators/skip-permissions.decorator';
+import { AuthorizationContextService } from '../common/services/authorization-context.service';
 import { ResourceQueryDto } from './dto/resource-query.dto';
 import { ResourcesService } from './resources.service';
+import { ActingScope } from '../auth/acting-for/acting-scope.decorator';
 
 /**
  * Controlador orientado a la app móvil.
@@ -28,20 +31,25 @@ import { ResourcesService } from './resources.service';
 @ApiTags('Resources (App)')
 @Controller('resources')
 @UseGuards(JwtAuthGuard)
+@SkipPermissions()
 @ApiBearerAuth()
 export class ResourcesAppController {
-  constructor(private readonly resourcesService: ResourcesService) {}
+  constructor(
+    private readonly resourcesService: ResourcesService,
+    private readonly authorizationContext: AuthorizationContextService,
+  ) {}
 
   // ---------------------------------------------------------------------------
   // GET /resources/me — Recursos visibles para el usuario autenticado
   // ---------------------------------------------------------------------------
 
+  @ActingScope('member:read')
   @Get('me')
   @ApiOperation({
     summary: 'Mis recursos',
     description:
       'Devuelve los recursos visibles para el usuario según su scope ' +
-      '(sistema, unión o campo local) y tipo de club. ' +
+      '(sistema, división, unión o campo local) y tipo de club. ' +
       'No requiere permiso RBAC explícito — solo autenticación.',
   })
   @ApiResponse({
@@ -50,13 +58,20 @@ export class ResourcesAppController {
   })
   @ApiResponse({ status: 401, description: 'Missing or invalid JWT' })
   async getMyResources(@Query() query: ResourceQueryDto, @Request() req: any) {
-    return this.resourcesService.getVisibleResources(query, req.authorization);
+    const resolved = await this.authorizationContext.resolveUserAuthorization(
+      req.user.sub,
+    );
+    return this.resourcesService.getVisibleResources(
+      query,
+      resolved.authorization,
+    );
   }
 
   // ---------------------------------------------------------------------------
   // GET /resources/me/:id — Recurso individual visible para el usuario
   // ---------------------------------------------------------------------------
 
+  @ActingScope('member:read')
   @Get('me/:id')
   @ApiOperation({
     summary: 'Obtener recurso visible',
@@ -69,16 +84,20 @@ export class ResourcesAppController {
   @ApiResponse({ status: 401, description: 'Missing or invalid JWT' })
   @ApiResponse({ status: 404, description: 'Recurso no encontrado' })
   async getMyResource(
-    @Param('id', ParseUUIDPipe) id: string,
+    @Param('id', ParseUuidParamPipe) id: string,
     @Request() req: any,
   ) {
-    return this.resourcesService.findOne(id);
+    const resolved = await this.authorizationContext.resolveUserAuthorization(
+      req.user.sub,
+    );
+    return this.resourcesService.findOneVisible(id, resolved.authorization);
   }
 
   // ---------------------------------------------------------------------------
   // GET /resources/me/:id/signed-url — URL firmada para el usuario
   // ---------------------------------------------------------------------------
 
+  @ActingScope('member:read')
   @Get('me/:id/signed-url')
   @ApiOperation({
     summary: 'Obtener URL firmada (app)',
@@ -94,9 +113,15 @@ export class ResourcesAppController {
   })
   @ApiResponse({ status: 404, description: 'Recurso no encontrado' })
   async getMyResourceSignedUrl(
-    @Param('id', ParseUUIDPipe) id: string,
+    @Param('id', ParseUuidParamPipe) id: string,
     @Request() req: any,
   ) {
-    return this.resourcesService.getSignedUrl(id);
+    const resolved = await this.authorizationContext.resolveUserAuthorization(
+      req.user.sub,
+    );
+    return this.resourcesService.getVisibleSignedUrl(
+      id,
+      resolved.authorization,
+    );
   }
 }

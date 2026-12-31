@@ -6,6 +6,10 @@ import {
 import { ErrorCode } from '../common/errors/error-codes';
 import { PrismaService } from '../prisma/prisma.service';
 import {
+  CatalogCacheService,
+  HONOR_REQUIREMENTS_CACHE_NAMESPACE,
+} from '../catalogs/catalog-cache.service';
+import {
   BatchReviewDto,
   CreateRequirementDto,
   ReorderRequirementsDto,
@@ -42,7 +46,10 @@ type RequirementNode = RawRequirement & { children: RequirementNode[] };
 
 @Injectable()
 export class AdminHonorsService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly catalogCache: CatalogCacheService,
+  ) {}
 
   // =========================================================================
   // PRIVATE HELPERS
@@ -107,7 +114,7 @@ export class AdminHonorsService {
       orderBy: { requirement_number: 'asc' },
     });
 
-    return this.buildTree(rows as RawRequirement[]);
+    return this.buildTree(rows);
   }
 
   /**
@@ -157,7 +164,7 @@ export class AdminHonorsService {
     }
 
     // Create requirement and update parent's has_sub_items in a transaction.
-    return this.prisma.$transaction(async (tx) => {
+    const record = await this.prisma.$transaction(async (tx) => {
       const requirement = await tx.honor_requirements.create({
         data: {
           honor_id: dto.honorId,
@@ -183,6 +190,8 @@ export class AdminHonorsService {
 
       return requirement;
     });
+    await this.catalogCache.bumpEpoch(HONOR_REQUIREMENTS_CACHE_NAMESPACE);
+    return record;
   }
 
   /**
@@ -201,7 +210,7 @@ export class AdminHonorsService {
       );
     }
 
-    return this.prisma.honor_requirements.update({
+    const record = await this.prisma.honor_requirements.update({
       where: { requirement_id: requirementId },
       data: {
         ...(dto.requirementNumber !== undefined && {
@@ -230,6 +239,8 @@ export class AdminHonorsService {
         modified_at: new Date(),
       },
     });
+    await this.catalogCache.bumpEpoch(HONOR_REQUIREMENTS_CACHE_NAMESPACE);
+    return record;
   }
 
   /**
@@ -251,7 +262,7 @@ export class AdminHonorsService {
 
     const now = new Date();
 
-    return this.prisma.$transaction(async (tx) => {
+    const record = await this.prisma.$transaction(async (tx) => {
       // Soft-delete children.
       await tx.honor_requirements.updateMany({
         where: { parent_id: requirementId, active: true },
@@ -264,6 +275,8 @@ export class AdminHonorsService {
         data: { active: false, modified_at: now },
       });
     });
+    await this.catalogCache.bumpEpoch(HONOR_REQUIREMENTS_CACHE_NAMESPACE);
+    return record;
   }
 
   /**
@@ -293,6 +306,7 @@ export class AdminHonorsService {
         }),
       ),
     );
+    await this.catalogCache.bumpEpoch(HONOR_REQUIREMENTS_CACHE_NAMESPACE);
 
     return { reordered: dto.requirementIds.length };
   }
@@ -339,6 +353,7 @@ export class AdminHonorsService {
         modified_at: new Date(),
       },
     });
+    await this.catalogCache.bumpEpoch(HONOR_REQUIREMENTS_CACHE_NAMESPACE);
 
     return {
       reviewed: updated.count,

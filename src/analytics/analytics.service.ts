@@ -1,5 +1,12 @@
 import { Injectable, Logger } from '@nestjs/common';
 import {
+  NOT_TERMINAL_ENROLLMENT_SQL,
+  NOT_TERMINAL_ENROLLMENT_WHERE,
+} from '../classes/class-progress-mutable';
+import {
+  Prisma,
+  evidence_validation_enum,
+  honor_validation_status_enum,
   investiture_status_enum,
   investiture_action_enum,
 } from '@prisma/client';
@@ -7,7 +14,12 @@ import { PrismaService } from '../prisma/prisma.service';
 import {
   SlaDashboardDto,
   InvestiturePipelineItemDto,
+  EvidenceSlaDto,
 } from './dto/sla-dashboard.dto';
+import {
+  EVIDENCE_REVIEW_OVERDUE_DAYS,
+  evidenceOverdueCutoff,
+} from '../evidence-review/evidence-review-sla';
 
 // ─── Simple in-memory cache (60s TTL) ────────────────────────────────────────
 type CacheEntry<T> = {
@@ -78,15 +90,19 @@ export class AnalyticsService {
   // PUBLIC API
   // ──────────────────────────────────────────────────────────────────────────
 
-  async getSlaDashboard(localFieldId?: number): Promise<SlaDashboardDto> {
-    const cacheKey = `sla:${localFieldId ?? 'global'}`;
+  async getSlaDashboard(
+    scopedClubSectionIds?: number[],
+  ): Promise<SlaDashboardDto> {
+    const cacheKey = scopedClubSectionIds
+      ? `sla:sections:${scopedClubSectionIds.sort((a, b) => a - b).join(',')}`
+      : 'sla:global';
 
     const cached = this.getFromCache(cacheKey);
     if (cached) {
       return { ...cached, cached: true };
     }
 
-    const result = await this.computeSlaDashboard(localFieldId);
+    const result = await this.computeSlaDashboard(scopedClubSectionIds);
     this.cache.set(cacheKey, {
       data: result,
       expiresAt: Date.now() + this.CACHE_TTL_MS,
@@ -100,31 +116,13 @@ export class AnalyticsService {
   // ──────────────────────────────────────────────────────────────────────────
 
   private async computeSlaDashboard(
-    localFieldId?: number,
+    scopedClubSectionIds?: number[],
   ): Promise<SlaDashboardDto> {
     const now = new Date();
     // 90-day window for approval rate and overdue detection
     const cutoff90d = new Date(now.getTime() - 90 * 24 * 60 * 60 * 1000);
     // 12-week window for throughput chart (week 0 = current incomplete week)
     const cutoff12w = new Date(now.getTime() - 84 * 24 * 60 * 60 * 1000);
-
-    // ── Scope filter for coordinator (optional) ───────────────────────────
-    // enrollments → users → club_section → club → local_field
-    // We filter at the enrollment level by joining through users clubs if localFieldId provided.
-    // Simpler approach: filter clubs by local_field_id, then filter club_section_ids from those clubs.
-    let scopedClubSectionIds: number[] | undefined;
-    if (localFieldId !== undefined) {
-      const clubSections = await this.prisma.club_sections.findMany({
-        where: {
-          clubs: {
-            local_field_id: localFieldId,
-          },
-          active: true,
-        },
-        select: { club_section_id: true },
-      });
-      scopedClubSectionIds = clubSections.map((c) => c.club_section_id);
-    }
 
     // Build enrollment filter
     const enrollmentUserFilter = scopedClubSectionIds
@@ -134,6 +132,22 @@ export class AnalyticsService {
               some: {
                 club_section_id: { in: scopedClubSectionIds },
                 active: true,
+              },
+            },
+          },
+        }
+      : {};
+
+    // Evidence review queue scope: mirrors EvidenceReviewService
+    // (active member assignment in a scoped club section).
+    const pendingReviewUserFilter = scopedClubSectionIds
+      ? {
+          users: {
+            club_role_assignments: {
+              some: {
+                club_section_id: { in: scopedClubSectionIds },
+                active: true,
+                status: 'active',
               },
             },
           },
@@ -151,6 +165,7 @@ export class AnalyticsService {
       throughputResult,
       approvalRateResult,
       overdueCount,
+      evidenceSla,
     ] = await Promise.all([
       // 1. Investiture pipeline by status
       this.prisma.enrollments.groupBy({
@@ -163,91 +178,71 @@ export class AnalyticsService {
         _count: { enrollment_id: true },
       }),
 
-      // 2a. Class section progress pending validation
+      // 2a. Class section progress awaiting review. Same filter as
+      // GET /evidence-review/pending so the KPI matches the review queue.
       this.prisma.class_section_progress.count({
         where: {
-          status: 'PENDING',
+          status: evidence_validation_enum.SUBMITTED,
           active: true,
-          ...(scopedClubSectionIds
-            ? {
-                enrollments: {
-                  users: {
-                    club_role_assignments: {
-                      some: {
-                        club_section_id: { in: scopedClubSectionIds },
-                        active: true,
-                      },
-                    },
-                  },
-                },
-              }
-            : {}),
+          submitted_at: { not: null },
+          ...NOT_TERMINAL_ENROLLMENT_WHERE,
+          ...pendingReviewUserFilter,
         },
       }),
 
-      // 2b. User honors pending validation
+      // 2b. User honors awaiting review (same filter as the review queue).
       this.prisma.users_honors.count({
         where: {
-          validation_status: 'PENDING_REVIEW',
+          validation_status: honor_validation_status_enum.PENDING_REVIEW,
           active: true,
-          ...(scopedClubSectionIds
-            ? {
-                users: {
-                  club_role_assignments: {
-                    some: {
-                      club_section_id: { in: scopedClubSectionIds },
-                      active: true,
-                    },
-                  },
-                },
-              }
-            : {}),
+          submitted_at: { not: null },
+          ...pendingReviewUserFilter,
         },
       }),
 
       // 3a. Camporee clubs pending approval
-      this.prisma.camporee_clubs.count({
-        where: {
-          status: 'registered',
-          active: true,
-          ...(localFieldId ? { local_field_id: localFieldId } : {}),
-        },
-      }),
+      scopedClubSectionIds
+        ? Promise.resolve(0)
+        : this.prisma.camporee_clubs.count({
+            where: {
+              status: 'registered',
+              active: true,
+            },
+          }),
 
       // 3b. Camporee members pending approval
-      this.prisma.camporee_members.count({
-        where: {
-          status: 'registered',
-          active: true,
-          ...(localFieldId ? { local_field_id: localFieldId } : {}),
-        },
-      }),
+      scopedClubSectionIds
+        ? Promise.resolve(0)
+        : this.prisma.camporee_members.count({
+            where: {
+              status: 'registered',
+              active: true,
+            },
+          }),
 
       // 3c. Camporee payments pending approval
-      this.prisma.camporee_payments.count({
-        where: {
-          status: 'registered',
-          ...(localFieldId
-            ? {
-                camporee_member: {
-                  local_field_id: localFieldId,
-                },
-              }
-            : {}),
-        },
-      }),
+      scopedClubSectionIds
+        ? Promise.resolve(0)
+        : this.prisma.camporee_payments.count({
+            where: {
+              status: 'registered',
+            },
+          }),
 
       // 4. Timing: avg days per stage using raw SQL for date math
-      this.computeTimingMetrics(localFieldId, scopedClubSectionIds),
+      this.computeTimingMetrics(scopedClubSectionIds),
 
       // 5. Throughput: 12-week approved/rejected counts
-      this.computeThroughput(cutoff12w, localFieldId, scopedClubSectionIds),
+      this.computeThroughput(cutoff12w, scopedClubSectionIds),
 
       // 6. Approval rate last 90 days
-      this.computeApprovalRate(cutoff90d, localFieldId, scopedClubSectionIds),
+      this.computeApprovalRate(cutoff90d, scopedClubSectionIds),
 
       // 7. Overdue: enrollments submitted >30 days ago still not field_approved
-      this.countOverdue(localFieldId, scopedClubSectionIds),
+      this.countOverdue(scopedClubSectionIds),
+
+      // 8. Evidence review queue age (pending / overdue / average days)
+      this.computeEvidenceSla(now, scopedClubSectionIds),
     ]);
 
     // ── Build pipeline array ──────────────────────────────────────────────
@@ -282,6 +277,7 @@ export class AnalyticsService {
         honors_pending: honorsPending,
         total_pending: classSectionsPending + honorsPending,
       },
+      evidence: evidenceSla,
       camporee: {
         clubs_pending: camporeeClubsPending,
         members_pending: camporeesMembersPending,
@@ -299,11 +295,18 @@ export class AnalyticsService {
   // TIMING METRICS (raw SQL for date arithmetic)
   // ──────────────────────────────────────────────────────────────────────────
 
-  private async computeTimingMetrics(
-    localFieldId?: number,
-    _scopedClubSectionIds?: number[],
-  ) {
+  private async computeTimingMetrics(scopedClubSectionIds?: number[]) {
     try {
+      if (scopedClubSectionIds?.length === 0) {
+        return {
+          avg_days_to_submit: null,
+          avg_days_club_approval: null,
+          avg_days_coordinator_approval: null,
+          avg_days_field_approval: null,
+          avg_days_total: null,
+        };
+      }
+
       // We use the investiture_validation_history table to compute stage durations.
       // LAG() window function measures days between consecutive stage transitions.
       // avg_days_total uses MIN/MAX per enrollment that reached INVESTIDO — not the last stage gap.
@@ -321,25 +324,29 @@ export class AnalyticsService {
       const toNum = (v: string | null) =>
         v != null ? Math.round(parseFloat(v) * 10) / 10 : null;
 
-      if (localFieldId !== undefined) {
-        // Parameterized path with localFieldId
+      if (scopedClubSectionIds !== undefined) {
+        const scopedSectionSql = Prisma.join(scopedClubSectionIds);
         const [stageRows, totalRows] = await Promise.all([
           this.prisma.$queryRaw<StageRow[]>`
-            WITH enrollment_actions AS (
+            WITH scoped_users AS (
+              SELECT DISTINCT cra.user_id
+              FROM club_role_assignments cra
+              WHERE cra.club_section_id IN (${scopedSectionSql})
+                AND cra.active = true
+            ),
+            enrollment_actions AS (
               SELECT
                 h.enrollment_id,
                 h.action,
                 h.created_at,
-                LAG(h.created_at) OVER (PARTITION BY h.enrollment_id ORDER BY h.created_at) AS prev_at
-              FROM investiture_validation_history h
-              JOIN enrollments e ON e.enrollment_id = h.enrollment_id
+                LAG(h.created_at) OVER (
+                  PARTITION BY h.enrollment_id ORDER BY h.created_at
+                ) AS prev_at
+              FROM enrollments e
+              JOIN scoped_users su ON su.user_id = e.user_id
+              JOIN investiture_validation_history h
+                ON h.enrollment_id = e.enrollment_id
               WHERE e.active = true
-                AND e.user_id IN (
-                  SELECT DISTINCT cra.user_id FROM club_role_assignments cra
-                  JOIN club_sections cs ON cs.club_section_id = cra.club_section_id
-                  JOIN clubs c ON c.club_id = cs.main_club_id
-                  WHERE c.local_field_id = ${localFieldId} AND cra.active = true
-                )
             )
             SELECT
               AVG(CASE WHEN action = 'SUBMITTED'
@@ -354,24 +361,28 @@ export class AnalyticsService {
             WHERE prev_at IS NOT NULL
           `,
           this.prisma.$queryRaw<TotalRow[]>`
-            WITH enrollment_total AS (
+            WITH scoped_users AS (
+              SELECT DISTINCT cra.user_id
+              FROM club_role_assignments cra
+              WHERE cra.club_section_id IN (${scopedSectionSql})
+                AND cra.active = true
+            ),
+            invested AS (
+              SELECT DISTINCT h.enrollment_id
+              FROM investiture_validation_history h
+              WHERE h.action = 'INVESTIDO'
+            ),
+            enrollment_total AS (
               SELECT
                 h.enrollment_id,
                 EXTRACT(EPOCH FROM (MAX(h.created_at) - MIN(h.created_at))) / 86400.0 AS total_days
-              FROM investiture_validation_history h
-              JOIN enrollments e ON e.enrollment_id = h.enrollment_id
-              WHERE h.enrollment_id IN (
-                SELECT DISTINCT ivh.enrollment_id
-                FROM investiture_validation_history ivh
-                WHERE ivh.action = 'INVESTIDO'
-              )
-                AND e.active = true
-                AND e.user_id IN (
-                  SELECT DISTINCT cra.user_id FROM club_role_assignments cra
-                  JOIN club_sections cs ON cs.club_section_id = cra.club_section_id
-                  JOIN clubs c ON c.club_id = cs.main_club_id
-                  WHERE c.local_field_id = ${localFieldId} AND cra.active = true
-                )
+              FROM invested i
+              JOIN enrollments e
+                ON e.enrollment_id = i.enrollment_id
+               AND e.active = true
+              JOIN scoped_users su ON su.user_id = e.user_id
+              JOIN investiture_validation_history h
+                ON h.enrollment_id = i.enrollment_id
               GROUP BY h.enrollment_id
             )
             SELECT AVG(total_days) AS avg_days_total FROM enrollment_total
@@ -394,7 +405,7 @@ export class AnalyticsService {
         };
       }
 
-      // Global path — no field filter
+      // Global path — drive from enrollments (active) / INVESTIDO, not full history scan
       const [stageRows, totalRows] = await Promise.all([
         this.prisma.$queryRaw<StageRow[]>`
           WITH enrollment_actions AS (
@@ -402,9 +413,12 @@ export class AnalyticsService {
               h.enrollment_id,
               h.action,
               h.created_at,
-              LAG(h.created_at) OVER (PARTITION BY h.enrollment_id ORDER BY h.created_at) AS prev_at
-            FROM investiture_validation_history h
-            JOIN enrollments e ON e.enrollment_id = h.enrollment_id
+              LAG(h.created_at) OVER (
+                PARTITION BY h.enrollment_id ORDER BY h.created_at
+              ) AS prev_at
+            FROM enrollments e
+            JOIN investiture_validation_history h
+              ON h.enrollment_id = e.enrollment_id
             WHERE e.active = true
           )
           SELECT
@@ -420,18 +434,21 @@ export class AnalyticsService {
           WHERE prev_at IS NOT NULL
         `,
         this.prisma.$queryRaw<TotalRow[]>`
-          WITH enrollment_total AS (
+          WITH invested AS (
+            SELECT DISTINCT h.enrollment_id
+            FROM investiture_validation_history h
+            WHERE h.action = 'INVESTIDO'
+          ),
+          enrollment_total AS (
             SELECT
               h.enrollment_id,
               EXTRACT(EPOCH FROM (MAX(h.created_at) - MIN(h.created_at))) / 86400.0 AS total_days
-            FROM investiture_validation_history h
-            JOIN enrollments e ON e.enrollment_id = h.enrollment_id
-            WHERE h.enrollment_id IN (
-              SELECT DISTINCT ivh.enrollment_id
-              FROM investiture_validation_history ivh
-              WHERE ivh.action = 'INVESTIDO'
-            )
-              AND e.active = true
+            FROM invested i
+            JOIN enrollments e
+              ON e.enrollment_id = i.enrollment_id
+             AND e.active = true
+            JOIN investiture_validation_history h
+              ON h.enrollment_id = i.enrollment_id
             GROUP BY h.enrollment_id
           )
           SELECT AVG(total_days) AS avg_days_total FROM enrollment_total
@@ -468,10 +485,13 @@ export class AnalyticsService {
 
   private async computeThroughput(
     since: Date,
-    localFieldId?: number,
-    _scopedClubSectionIds?: number[],
+    scopedClubSectionIds?: number[],
   ) {
     try {
+      if (scopedClubSectionIds?.length === 0) {
+        return [];
+      }
+
       type ThroughputRow = {
         week: string;
         approved: string;
@@ -480,36 +500,45 @@ export class AnalyticsService {
 
       let rows: ThroughputRow[];
 
-      if (localFieldId !== undefined) {
+      if (scopedClubSectionIds !== undefined) {
+        const scopedSectionSql = Prisma.join(scopedClubSectionIds);
         rows = await this.prisma.$queryRaw<ThroughputRow[]>`
           SELECT
-            TO_CHAR(DATE_TRUNC('week', h.created_at), 'IYYY-"W"IW') AS week,
-            COUNT(*) FILTER (WHERE h.action = 'FIELD_APPROVED') AS approved,
-            COUNT(*) FILTER (WHERE h.action = 'REJECTED') AS rejected
-          FROM investiture_validation_history h
-          WHERE h.created_at >= ${since}
-            AND h.action IN ('FIELD_APPROVED', 'REJECTED')
-            AND h.enrollment_id IN (
-              SELECT e.enrollment_id FROM enrollments e
-              JOIN club_role_assignments cra ON cra.user_id = e.user_id
-              JOIN club_sections cs ON cs.club_section_id = cra.club_section_id
-              JOIN clubs c ON c.club_id = cs.main_club_id
-              WHERE c.local_field_id = ${localFieldId} AND cra.active = true
-            )
-          GROUP BY DATE_TRUNC('week', h.created_at)
-          ORDER BY DATE_TRUNC('week', h.created_at) ASC
+            TO_CHAR(DATE_TRUNC('week', filtered.created_at), 'IYYY-"W"IW') AS week,
+            COUNT(*) FILTER (WHERE filtered.action = 'FIELD_APPROVED') AS approved,
+            COUNT(*) FILTER (WHERE filtered.action = 'REJECTED') AS rejected
+          FROM (
+            SELECT h.created_at, h.action
+            FROM investiture_validation_history h
+            WHERE h.action IN ('FIELD_APPROVED', 'REJECTED')
+              AND h.created_at >= ${since}
+              AND EXISTS (
+                SELECT 1
+                FROM enrollments e
+                JOIN club_role_assignments cra ON cra.user_id = e.user_id
+                WHERE e.enrollment_id = h.enrollment_id
+                  AND e.active = true
+                  AND cra.club_section_id IN (${scopedSectionSql})
+                  AND cra.active = true
+              )
+          ) filtered
+          GROUP BY DATE_TRUNC('week', filtered.created_at)
+          ORDER BY DATE_TRUNC('week', filtered.created_at) ASC
         `;
       } else {
         rows = await this.prisma.$queryRaw<ThroughputRow[]>`
           SELECT
-            TO_CHAR(DATE_TRUNC('week', h.created_at), 'IYYY-"W"IW') AS week,
-            COUNT(*) FILTER (WHERE h.action = 'FIELD_APPROVED') AS approved,
-            COUNT(*) FILTER (WHERE h.action = 'REJECTED') AS rejected
-          FROM investiture_validation_history h
-          WHERE h.created_at >= ${since}
-            AND h.action IN ('FIELD_APPROVED', 'REJECTED')
-          GROUP BY DATE_TRUNC('week', h.created_at)
-          ORDER BY DATE_TRUNC('week', h.created_at) ASC
+            TO_CHAR(DATE_TRUNC('week', filtered.created_at), 'IYYY-"W"IW') AS week,
+            COUNT(*) FILTER (WHERE filtered.action = 'FIELD_APPROVED') AS approved,
+            COUNT(*) FILTER (WHERE filtered.action = 'REJECTED') AS rejected
+          FROM (
+            SELECT h.created_at, h.action
+            FROM investiture_validation_history h
+            WHERE h.action IN ('FIELD_APPROVED', 'REJECTED')
+              AND h.created_at >= ${since}
+          ) filtered
+          GROUP BY DATE_TRUNC('week', filtered.created_at)
+          ORDER BY DATE_TRUNC('week', filtered.created_at) ASC
         `;
       }
 
@@ -530,25 +559,26 @@ export class AnalyticsService {
 
   private async computeApprovalRate(
     since: Date,
-    localFieldId?: number,
-    _scopedClubSectionIds?: number[],
+    scopedClubSectionIds?: number[],
   ) {
     try {
+      if (scopedClubSectionIds?.length === 0) {
+        return { resolved: 0, approved: 0, rate: 0 };
+      }
+
       const [approvedCount, rejectedCount] = await Promise.all([
         this.prisma.investiture_validation_history.count({
           where: {
             action: investiture_action_enum.FIELD_APPROVED,
             created_at: { gte: since },
-            ...(localFieldId
+            ...(scopedClubSectionIds
               ? {
                   enrollments: {
                     users: {
                       club_role_assignments: {
                         some: {
                           active: true,
-                          club_sections: {
-                            clubs: { local_field_id: localFieldId },
-                          },
+                          club_section_id: { in: scopedClubSectionIds },
                         },
                       },
                     },
@@ -561,16 +591,14 @@ export class AnalyticsService {
           where: {
             action: investiture_action_enum.REJECTED,
             created_at: { gte: since },
-            ...(localFieldId
+            ...(scopedClubSectionIds
               ? {
                   enrollments: {
                     users: {
                       club_role_assignments: {
                         some: {
                           active: true,
-                          club_sections: {
-                            clubs: { local_field_id: localFieldId },
-                          },
+                          club_section_id: { in: scopedClubSectionIds },
                         },
                       },
                     },
@@ -593,13 +621,90 @@ export class AnalyticsService {
   }
 
   // ──────────────────────────────────────────────────────────────────────────
+  // EVIDENCE REVIEW SLA (age of the GET /evidence-review/pending queue)
+  // ──────────────────────────────────────────────────────────────────────────
+
+  private async computeEvidenceSla(
+    now: Date,
+    scopedClubSectionIds?: number[],
+  ): Promise<EvidenceSlaDto> {
+    const empty: EvidenceSlaDto = {
+      pending: 0,
+      overdue: 0,
+      avg_days: null,
+      overdue_threshold_days: EVIDENCE_REVIEW_OVERDUE_DAYS,
+    };
+    if (scopedClubSectionIds?.length === 0) return empty;
+
+    // Same items and scope as EvidenceReviewService.getPending: class sections
+    // SUBMITTED + honors PENDING_REVIEW, active, submitted, owned by a member
+    // with an active assignment in a scoped club section.
+    const scopeFilter = (userIdColumn: Prisma.Sql) =>
+      scopedClubSectionIds
+        ? Prisma.sql`
+            AND EXISTS (
+              SELECT 1
+              FROM club_role_assignments cra
+              WHERE cra.user_id = ${userIdColumn}
+                AND cra.active = true
+                AND cra.status = 'active'
+                AND cra.club_section_id IN (${Prisma.join(scopedClubSectionIds)})
+            )`
+        : Prisma.empty;
+
+    type EvidenceSlaRow = {
+      pending: number | bigint | null;
+      overdue: number | bigint | null;
+      avg_days: string | number | null;
+    };
+
+    try {
+      const rows = await this.prisma.$queryRaw<EvidenceSlaRow[]>`
+        WITH pending AS (
+          SELECT csp.submitted_at
+          FROM class_section_progress csp
+          WHERE csp.status = 'SUBMITTED'
+            AND csp.active = true
+            AND csp.submitted_at IS NOT NULL
+            ${Prisma.raw(NOT_TERMINAL_ENROLLMENT_SQL)}
+            ${scopeFilter(Prisma.sql`csp.user_id`)}
+          UNION ALL
+          SELECT uh.submitted_at
+          FROM users_honors uh
+          WHERE uh.validation_status = 'PENDING_REVIEW'
+            AND uh.active = true
+            AND uh.submitted_at IS NOT NULL
+            ${scopeFilter(Prisma.sql`uh.user_id`)}
+        )
+        SELECT
+          COUNT(*)::int AS pending,
+          COUNT(*) FILTER (WHERE submitted_at <= ${evidenceOverdueCutoff(now)})::int AS overdue,
+          AVG(EXTRACT(EPOCH FROM (${now}::timestamptz - submitted_at)) / 86400.0) AS avg_days
+        FROM pending
+      `;
+
+      const row = rows[0];
+      const avg = row?.avg_days != null ? Number(row.avg_days) : null;
+      return {
+        pending: Number(row?.pending ?? 0),
+        overdue: Number(row?.overdue ?? 0),
+        avg_days:
+          avg != null && Number.isFinite(avg)
+            ? Math.round(Math.max(avg, 0) * 10) / 10
+            : null,
+        overdue_threshold_days: EVIDENCE_REVIEW_OVERDUE_DAYS,
+      };
+    } catch (error) {
+      this.logger.warn('Evidence SLA query failed, returning zeros', error);
+      return empty;
+    }
+  }
+
+  // ──────────────────────────────────────────────────────────────────────────
   // OVERDUE DETECTION
   // ──────────────────────────────────────────────────────────────────────────
 
-  private async countOverdue(
-    localFieldId?: number,
-    scopedClubSectionIds?: number[],
-  ): Promise<number> {
+  private async countOverdue(scopedClubSectionIds?: number[]): Promise<number> {
     try {
       // Overdue = submitted for validation >30 days ago and still not field_approved
       const overdueDate = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);

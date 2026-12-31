@@ -49,6 +49,16 @@ ON CONFLICT (permission_name) DO UPDATE SET
   modified_at = now();
 
 -- ============================
+-- Coordination
+-- ============================
+INSERT INTO permissions (permission_name, description, active) VALUES
+  ('coordination:manage', 'Manage coordination zones and coordinator assignments', true)
+ON CONFLICT (permission_name) DO UPDATE SET
+  description = EXCLUDED.description,
+  active = EXCLUDED.active,
+  modified_at = now();
+
+-- ============================
 -- Users
 -- ============================
 INSERT INTO permissions (permission_name, description, active) VALUES
@@ -56,7 +66,9 @@ INSERT INTO permissions (permission_name, description, active) VALUES
   ('users:read_detail', 'Read detailed user information', true),
   ('users:update', 'Update user information', true),
   ('users:update_profile', 'Update own profile and picture', true),
-  ('users:update_admin', 'Admin user management operations', true)
+  ('users:update_admin', 'Admin user management operations', true),
+  ('users:create', 'Create new users (manual single creation with email invite)', true),
+  ('users:bulk_create', 'Bulk create users from uploaded Excel/CSV file', true)
 ON CONFLICT (permission_name) DO UPDATE SET
   description = EXCLUDED.description,
   active = EXCLUDED.active,
@@ -288,7 +300,9 @@ ON CONFLICT (permission_name) DO UPDATE SET
 INSERT INTO permissions (permission_name, description, active) VALUES
   ('insurance:read', 'Read insurance records', true),
   ('insurance:create', 'Create insurance records', true),
-  ('insurance:update', 'Update insurance records', true)
+  ('insurance:update', 'Update insurance records', true),
+  ('insurance:review', 'Confirm, reject, or reverse insurance purchases in the effective Local Field', true),
+  ('insurance:configure', 'Configure insurance products and cycles for a Local Field', true)
 ON CONFLICT (permission_name) DO UPDATE SET
   description = EXCLUDED.description,
   active = EXCLUDED.active,
@@ -323,7 +337,8 @@ ON CONFLICT (permission_name) DO UPDATE SET
 -- ============================
 INSERT INTO permissions (permission_name, description, active) VALUES
   ('annual_folders:evaluate', 'Evaluate annual folder sections (assign points)', true),
-  ('annual_folders:submit', 'Submit entire annual folder for review (coordinator/field-level only)', true)
+  ('annual_folders:read', 'Consult the annual folder review queue and folders (read-only)', true),
+  ('annual_folders:submit', 'Submit entire annual folder for review (club director/secretariat only)', true)
 ON CONFLICT (permission_name) DO UPDATE SET
   description = EXCLUDED.description,
   active = EXCLUDED.active,
@@ -361,6 +376,8 @@ INSERT INTO permissions (permission_name, description, active) VALUES
   ('member_rankings:read_section', 'Read section member rankings', true),
   ('member_rankings:read_club',    'Read club member rankings', true),
   ('member_rankings:read_lf',      'Read local field member rankings', true),
+  ('member_rankings:read_union',   'Read union member rankings', true),
+  ('member_rankings:read_division','Read division member rankings', true),
   ('member_rankings:read_global',  'Read all member rankings', true),
   ('member_ranking_weights:read',  'Read member ranking weights', true),
   ('member_ranking_weights:write', 'Write/CRUD member ranking weights', true)
@@ -375,6 +392,8 @@ ON CONFLICT (permission_name) DO UPDATE SET
 INSERT INTO permissions (permission_name, description, active) VALUES
   ('section_rankings:read_club',   'Read club section rankings', true),
   ('section_rankings:read_lf',     'Read local field section rankings', true),
+  ('section_rankings:read_union',  'Read union section rankings', true),
+  ('section_rankings:read_division','Read division section rankings', true),
   ('section_rankings:read_global', 'Read all section rankings', true)
 ON CONFLICT (permission_name) DO UPDATE SET
   description = EXCLUDED.description,
@@ -385,23 +404,7 @@ ON CONFLICT (permission_name) DO UPDATE SET
 -- Investiture
 -- ============================
 INSERT INTO permissions (permission_name, description, active) VALUES
-  ('investiture:submit', 'Submit enrollment for investiture validation', true),
-  ('investiture:validate', 'Validate investiture submissions', true),
-  ('investiture:mark_invested', 'Mark member as invested', true),
   ('investiture:read', 'Read investiture history and pending', true)
-ON CONFLICT (permission_name) DO UPDATE SET
-  description = EXCLUDED.description,
-  active = EXCLUDED.active,
-  modified_at = now();
-
--- ============================
--- Investiture Configuration
--- ============================
-INSERT INTO permissions (permission_name, description, active) VALUES
-  ('investiture_config:read', 'Read investiture configuration', true),
-  ('investiture_config:create', 'Create investiture configuration', true),
-  ('investiture_config:update', 'Update investiture configuration', true),
-  ('investiture_config:delete', 'Delete investiture configuration', true)
 ON CONFLICT (permission_name) DO UPDATE SET
   description = EXCLUDED.description,
   active = EXCLUDED.active,
@@ -418,21 +421,33 @@ ON CONFLICT (permission_name) DO UPDATE SET
   modified_at = now();
 
 -- ============================
--- Folders (catalog browse — broad read grant, original semantics)
+-- Certifications (configurable engine — definition authoring and review)
 -- ============================
 INSERT INTO permissions (permission_name, description, active) VALUES
-  ('folders:read', 'Browse folders catalog', true)
+  ('certifications:configure', 'Create/edit certification definitions, versions, eligibility rules and requirement trees (DRAFT only)', true),
+  ('certifications:publish', 'Publish or retire a certification version', true),
+  ('certifications:review', 'Review submitted certification requirements/closeouts', true),
+  ('certifications:certify', 'Approve final certification review and mark member as certified', true)
 ON CONFLICT (permission_name) DO UPDATE SET
   description = EXCLUDED.description,
   active = EXCLUDED.active,
   modified_at = now();
 
 -- ============================
--- Corrective migration (Sprint C collision fix)
+-- Folders legacy permissions
 -- ============================
--- Soft-remove permissions mistakenly added in Sprint C collision.
--- These were added with wrong semantics (user-progression, not catalog-browse).
--- Rows remain for FK integrity; active=false removes them from grants.
+-- Legacy /folders runtime and user-folder progression were retired before
+-- production in favor of the canonical annual-folders flow. Rows remain only
+-- for FK/history compatibility; active=false keeps them out of new grants.
+INSERT INTO permissions (permission_name, description, active) VALUES
+  ('folders:read', 'DEPRECATED — legacy folders catalog browse retired in favor of annual-folders', false),
+  ('folders:manage', 'DEPRECATED — legacy folders catalog manage retired in favor of annual-folders', false)
+ON CONFLICT (permission_name) DO UPDATE SET
+  description = EXCLUDED.description,
+  active = EXCLUDED.active,
+  modified_at = now();
+
+-- Corrective migration (Sprint C collision fix)
 UPDATE permissions SET active = false, modified_at = now()
 WHERE permission_name IN ('certifications:manage', 'folders:manage');
 
@@ -448,11 +463,11 @@ ON CONFLICT (permission_name) DO UPDATE SET
   modified_at = now();
 
 -- ============================
--- User Folders (own domain, admin-level operations on user folder progression)
+-- User Folders legacy permissions
 -- ============================
 INSERT INTO permissions (permission_name, description, active) VALUES
-  ('user_folders:read',   'Read any user folder enrollment and progress (admin-level)', true),
-  ('user_folders:manage', 'Enroll, update/delete user folder assignments (admin-level)', true)
+  ('user_folders:read',   'DEPRECATED — legacy user folder enrollment/progress retired in favor of annual-folders', false),
+  ('user_folders:manage', 'DEPRECATED — legacy user folder enrollment/progress retired in favor of annual-folders', false)
 ON CONFLICT (permission_name) DO UPDATE SET
   description = EXCLUDED.description,
   active = EXCLUDED.active,
@@ -551,8 +566,8 @@ INSERT INTO permissions (permission_name, description, active) VALUES
   ('health:update', 'Update user health information', true),
   ('emergency_contacts:read', 'Read user emergency contacts', true),
   ('emergency_contacts:update', 'Update user emergency contacts', true),
-  ('legal_representative:read', 'Read user legal representative info', true),
-  ('legal_representative:update', 'Update user legal representative info', true),
+  ('guardianship:read', 'Read user guardianship (family) info', true),
+  ('guardianship:update', 'Update user guardianship (family) access', true),
   ('post_registration:read', 'Read user post-registration data', true)
 ON CONFLICT (permission_name) DO UPDATE SET
   description = EXCLUDED.description,
@@ -578,7 +593,10 @@ ON CONFLICT (permission_name) DO UPDATE SET
 -- ============================
 INSERT INTO permissions (permission_name, description, active) VALUES
   ('reports:read', 'View and preview monthly reports', true),
-  ('reports:download', 'Download generated reports', true)
+  ('reports:download', 'Download generated reports', true),
+  ('reports:submit', 'Draft, edit, generate and submit monthly reports', true),
+  ('reports:update', 'Edit, regenerate and finalize quarterly and annual club reports', true),
+  ('reports:write', 'Re-render the stored PDF of a generated or submitted monthly report', true)
 ON CONFLICT (permission_name) DO UPDATE SET
   description = EXCLUDED.description,
   active = EXCLUDED.active,
@@ -613,7 +631,8 @@ ON CONFLICT (permission_name) DO UPDATE SET
 -- ============================
 INSERT INTO permissions (permission_name, description, active) VALUES
   ('camporees:read', 'View camporees information', true),
-  ('camporees:register', 'Register/enroll club to camporees', true)
+  ('camporees:register', 'Register/enroll club to camporees', true),
+  ('camporees:register_active_section', 'Register the director active club section in a camporee', true)
 ON CONFLICT (permission_name) DO UPDATE SET
   description = EXCLUDED.description,
   active = EXCLUDED.active,
@@ -703,6 +722,115 @@ WHERE permission_name IN ('users:update', 'classes:update', 'user_honors:update'
 INSERT INTO permissions (permission_name, description, active) VALUES
   ('ranking_weights:read',  'Read ranking weight configurations', true),
   ('ranking_weights:write', 'Create/update/delete ranking weight overrides', true)
+ON CONFLICT (permission_name) DO UPDATE SET
+  description = EXCLUDED.description,
+  active = EXCLUDED.active,
+  modified_at = now();
+
+-- ============================
+-- Materiales (órdenes de insumos)
+-- ============================
+INSERT INTO permissions (permission_name, description, active) VALUES
+  ('materiales:read', 'Ver catálogo y órdenes de materiales', true),
+  ('materiales:create', 'Crear órdenes de materiales', true),
+  ('materiales:approve', 'Revisar líneas y aprobar/cancelar órdenes', true),
+  ('materiales:upload-receipt', 'Subir comprobantes de pago', true),
+  ('materiales:validate-receipt', 'Aprobar/rechazar comprobantes', true),
+  ('materiales:deliver', 'Marcar órdenes como entregadas', true),
+  ('materiales:manage-inventory', 'CRUD de productos e inventario de materiales', true),
+  ('materiales:configure', 'Editar configuración bancaria y de entrega', true)
+ON CONFLICT (permission_name) DO UPDATE SET
+  description = EXCLUDED.description,
+  active = EXCLUDED.active,
+  modified_at = now();
+
+-- ============================
+-- Audit (global viewer — super-admin only)
+-- ============================
+INSERT INTO permissions (permission_name, description, active) VALUES
+  ('audit:read', 'Read the global audit log viewer (super-admin only)', true)
+ON CONFLICT (permission_name) DO UPDATE SET
+  description = EXCLUDED.description,
+  active = EXCLUDED.active,
+  modified_at = now();
+
+-- ============================
+-- Field Payment Orders (órdenes de pago territoriales: seguros + camporees)
+-- ============================
+INSERT INTO permissions (permission_name, description, active) VALUES
+  ('field-payment-orders:read', 'Read field payment orders within own scope', true),
+  ('field-payment-orders:create', 'Issue group field payment orders for own club section', true),
+  ('field-payment-orders:upload-proof', 'Upload payment proof for own field payment orders', true),
+  ('field-payment-orders:cancel', 'Cancel own field payment orders before approval', true),
+  ('field-payment-orders:review', 'Approve or reject field payment order proofs in the effective Local Field', true),
+  ('field-payment-orders:configure', 'Manage Local Field payment instructions (bank/cashier) for payment orders', true)
+ON CONFLICT (permission_name) DO UPDATE SET
+  description = EXCLUDED.description,
+  active = EXCLUDED.active,
+  modified_at = now();
+
+-- ============================
+-- Camporee Orders (pedidos de mercancía por camporee; cobra el Campo Local)
+-- ============================
+INSERT INTO permissions (permission_name, description, active) VALUES
+  ('camporee-orders:read', 'Read camporee order catalog, offerings and orders within own scope', true),
+  ('camporee-orders:catalog-manage', 'Create and update the territorial camporee-order product library within own scope', true),
+  ('camporee-orders:offering-configure', 'Configure camporee order settings and offerings for an organized camporee', true),
+  ('camporee-orders:create', 'Issue or cancel camporee merchandise orders for own club section', true),
+  ('camporee-orders:upload-proof', 'Upload payment proof for own camporee merchandise orders', true),
+  ('camporee-orders:review', 'Approve or reject camporee order proofs in the effective Local Field', true),
+  ('camporee-orders:authorize-without-proof', 'Mark a camporee order paid without proof (Local Field caja exception)', true),
+  ('camporee-orders:deliver', 'Mark a camporee order delivered from Local Field to the club section', true),
+  ('camporee-orders:distribute', 'Record delivery of a camporee-order line to the beneficiary member', true)
+ON CONFLICT (permission_name) DO UPDATE SET
+  description = EXCLUDED.description,
+  active = EXCLUDED.active,
+  modified_at = now();
+
+-- ============================
+-- Camporee Supplies (insumos diarios por sección y slot; cobra el Campo Local)
+-- ============================
+INSERT INTO permissions (permission_name, description, active) VALUES
+  ('camporee-supplies:read', 'Read camporee supply catalog, plans and reports within own scope', true),
+  ('camporee-supplies:plan', 'Draft, submit and adjust the enrolled section supply plan', true),
+  ('camporee-supplies:configure', 'Configure supply cutoff, delivery slots and products for an organized camporee', true),
+  ('camporee-supplies:review-pay', 'Mark camporee supply payment documents paid or refunded in the effective Local Field', true),
+  ('camporee-supplies:deliver', 'Record partial supply delivery from Local Field to the club section', true)
+ON CONFLICT (permission_name) DO UPDATE SET
+  description = EXCLUDED.description,
+  active = EXCLUDED.active,
+  modified_at = now();
+
+-- ============================
+-- Family (Phase 3c: director-created minors and independent consent verification)
+-- ============================
+-- Same rows as migration 20261022130000_seed_family_permissions.
+INSERT INTO permissions (permission_name, description, active) VALUES
+  ('dependents:create', 'Register a minor in a club section under club custody', true),
+  ('consent:verify', 'Verify the signed consent form of a minor without approving membership', true)
+ON CONFLICT (permission_name) DO UPDATE SET
+  description = EXCLUDED.description,
+  active = EXCLUDED.active,
+  modified_at = now();
+
+-- ============================
+-- Service credentials (constancia de consejería: revisión y requisitos por cargo)
+-- ============================
+-- Same rows as migration 20261110130000_service_credentials_permissions.
+INSERT INTO permissions (permission_name, description, active) VALUES
+  ('service_credentials:review', 'Review counselor credentials of people in own scope (Local Field, coordinators, district pastors)', true),
+  ('role_requirements:manage', 'Change the mode, start date and equivalent certification of a club role requirement', true)
+ON CONFLICT (permission_name) DO UPDATE SET
+  description = EXCLUDED.description,
+  active = EXCLUDED.active,
+  modified_at = now();
+
+-- ============================
+-- Club enrollments (validación de la inscripción anual de sección)
+-- ============================
+-- Same row as migration 20261111130000_club_enrollments_validate_permission.
+INSERT INTO permissions (permission_name, description, active) VALUES
+  ('club_enrollments:validate', 'Approve or reject the annual enrollment of club sections inside own scope (Local Field, Union, Division, coordinators, district pastors, admins)', true)
 ON CONFLICT (permission_name) DO UPDATE SET
   description = EXCLUDED.description,
   active = EXCLUDED.active,

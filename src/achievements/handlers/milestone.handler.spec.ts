@@ -9,6 +9,7 @@ describe('MilestoneHandler', () => {
   const mockPrismaService: any = {
     achievement_event_log: {
       findMany: jest.fn(),
+      findFirst: jest.fn(),
     },
   };
 
@@ -130,7 +131,7 @@ describe('MilestoneHandler', () => {
       expect(result.errors).toContain('operator must be eq');
     });
 
-    it('should fail when target is an object (not string or number)', () => {
+    it('should fail when target is an object (not string, number or boolean)', () => {
       const result = handler.validateCriteria({
         event: 'profile.updated',
         field: 'status',
@@ -139,7 +140,9 @@ describe('MilestoneHandler', () => {
       });
 
       expect(result.valid).toBe(false);
-      expect(result.errors).toContain('target must be a string or number');
+      expect(result.errors).toContain(
+        'target must be a string, number or boolean',
+      );
     });
 
     it('should fail when target is null', () => {
@@ -151,7 +154,59 @@ describe('MilestoneHandler', () => {
       });
 
       expect(result.valid).toBe(false);
-      expect(result.errors).toContain('target must be a string or number');
+      expect(result.errors).toContain(
+        'target must be a string, number or boolean',
+      );
+    });
+
+    it('should accept criteria without field and target', () => {
+      const result = handler.validateCriteria({
+        event: 'member_of_month.awarded',
+        operator: 'eq',
+      });
+      expect(result.valid).toBe(true);
+      expect(result.errors).toBeUndefined();
+    });
+
+    it('should accept a boolean target', () => {
+      const result = handler.validateCriteria({
+        event: 'x.y',
+        field: 'awarded',
+        operator: 'eq',
+        target: true,
+      });
+      expect(result.valid).toBe(true);
+    });
+
+    it('should fail when target is present without field', () => {
+      const result = handler.validateCriteria({
+        event: 'x.y',
+        operator: 'eq',
+        target: 'a',
+      });
+      expect(result.valid).toBe(false);
+      expect(result.errors).toContain('field must be a non-empty string');
+    });
+
+    it('should fail when field is present without target', () => {
+      const result = handler.validateCriteria({
+        event: 'x.y',
+        field: 'status',
+        operator: 'eq',
+      });
+      expect(result.valid).toBe(false);
+      expect(result.errors).toContain(
+        'target must be a string, number or boolean',
+      );
+    });
+
+    it('should fail without field when operator is not eq', () => {
+      const result = handler.validateCriteria({
+        event: 'x.y',
+        operator: 'gte',
+      });
+      expect(result.valid).toBe(false);
+      expect(result.errors).toContain('operator must be eq');
     });
 
     it('should fail when criteria is null', () => {
@@ -251,6 +306,81 @@ describe('MilestoneHandler', () => {
       expect(result.matched).toBe(true);
     });
 
+    it('without field: matches on the live event without querying history', async () => {
+      const result = await handler.evaluate(
+        'user-1',
+        makeAchievement({ event: 'member_of_month.awarded', operator: 'eq' }),
+        {
+          eventType: 'member_of_month.awarded',
+          payload: { section_id: 1, month: 1, year: 2026, total_points: 9 },
+        },
+      );
+
+      expect(result.matched).toBe(true);
+      expect(result.currentProgress).toBe(1);
+      expect(
+        mockPrismaService.achievement_event_log.findFirst,
+      ).not.toHaveBeenCalled();
+    });
+
+    it('without field: matches historically when any event row exists', async () => {
+      mockPrismaService.achievement_event_log.findFirst.mockResolvedValue({
+        event_id: 7,
+      });
+
+      const result = await handler.evaluate(
+        'user-1',
+        makeAchievement({ event: 'member_of_month.awarded', operator: 'eq' }),
+        { eventType: 'some.other.event', payload: {} },
+      );
+
+      expect(result.matched).toBe(true);
+      expect(
+        mockPrismaService.achievement_event_log.findFirst,
+      ).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { user_id: 'user-1', event_type: 'member_of_month.awarded' },
+        }),
+      );
+    });
+
+    it('without field: does not match when the user never had the event', async () => {
+      mockPrismaService.achievement_event_log.findFirst.mockResolvedValue(null);
+
+      const result = await handler.evaluate(
+        'user-1',
+        makeAchievement({ event: 'member_of_month.awarded', operator: 'eq' }),
+        { eventType: 'some.other.event', payload: {} },
+      );
+
+      expect(result.matched).toBe(false);
+      expect(result.currentProgress).toBe(0);
+    });
+
+    it('with boolean target: matches live payload and historical rows', async () => {
+      const criteria = {
+        event: 'x.y',
+        field: 'awarded',
+        operator: 'eq',
+        target: true,
+      };
+      const live = await handler.evaluate('user-1', makeAchievement(criteria), {
+        eventType: 'x.y',
+        payload: { awarded: true },
+      });
+      expect(live.matched).toBe(true);
+
+      mockPrismaService.achievement_event_log.findMany.mockResolvedValue([
+        { event_payload: { awarded: false } },
+        { event_payload: { awarded: true } },
+      ]);
+      const hist = await handler.evaluate('user-1', makeAchievement(criteria), {
+        eventType: 'other',
+        payload: {},
+      });
+      expect(hist.matched).toBe(true);
+    });
+
     it('should return matched=false with progress 0/1 when no historical match', async () => {
       mockPrismaService.achievement_event_log.findMany.mockResolvedValue([]);
 
@@ -335,5 +465,18 @@ describe('MilestoneHandler', () => {
       expect(result.current).toBe(0);
       expect(result.percentage).toBe(0);
     });
+  });
+
+  it('calculateProgress without field reports 1/1 when an event row exists', async () => {
+    mockPrismaService.achievement_event_log.findFirst.mockResolvedValue({
+      event_id: 1,
+    });
+
+    const result = await handler.calculateProgress('user-1', {
+      achievement_id: 1,
+      criteria: { event: 'member_of_month.awarded', operator: 'eq' },
+    } as any);
+
+    expect(result).toEqual({ current: 1, target: 1, percentage: 100 });
   });
 });

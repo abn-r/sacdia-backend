@@ -8,9 +8,8 @@ import {
   IsEnum,
   IsInt,
   Min,
-  MaxLength,
-  Matches,
 } from 'class-validator';
+import { MaxLengthIfString } from '../../common/validation/max-length-if-string.decorator';
 import { Type } from 'class-transformer';
 import { ApiPropertyOptional } from '@nestjs/swagger';
 import { blood_type } from '@prisma/client';
@@ -19,34 +18,25 @@ export class UpdateUserDto {
   @ApiPropertyOptional({ example: 'Carlos' })
   @IsOptional()
   @IsString()
-  @MaxLength(100)
+  @MaxLengthIfString(100)
   name?: string;
 
   @ApiPropertyOptional({ example: 'Mendoza' })
   @IsOptional()
   @IsString()
-  @MaxLength(100)
+  @MaxLengthIfString(100)
   paternal_last_name?: string;
 
   @ApiPropertyOptional({ example: 'Ruiz' })
   @IsOptional()
   @IsString()
-  @MaxLength(100)
+  @MaxLengthIfString(100)
   maternal_last_name?: string;
-
-  @ApiPropertyOptional({ example: '+52 55 1234 5678' })
-  @IsOptional()
-  @IsString()
-  @MaxLength(25)
-  @Matches(/^\+?[\d\s\-(). ext]{7,25}$/, {
-    message: 'phone must be a valid phone number',
-  })
-  phone?: string;
 
   @ApiPropertyOptional({ example: 'Av. Reforma 123, CDMX' })
   @IsOptional()
   @IsString()
-  @MaxLength(255)
+  @MaxLengthIfString(255)
   address?: string;
 
   @ApiPropertyOptional({ example: 'M', enum: ['M', 'F'] })
@@ -56,10 +46,11 @@ export class UpdateUserDto {
 
   @ApiPropertyOptional({
     example: '2000-01-15',
-    description: 'Fecha de nacimiento (YYYY-MM-DD)',
+    description:
+      'Fecha de nacimiento (YYYY-MM-DD; también acepta una fecha-hora ISO 8601). Una fecha imposible (2017-02-31) es 400.',
   })
   @IsOptional()
-  @IsDateString()
+  @IsDateString({ strict: true })
   birthday?: string;
 
   @ApiPropertyOptional({ example: true })
@@ -72,7 +63,7 @@ export class UpdateUserDto {
     description: 'Fecha de bautismo (requerido si baptism=true)',
   })
   @IsOptional()
-  @IsDateString()
+  @IsDateString({ strict: true })
   @ValidateIf((o) => o.baptism === true)
   baptism_date?: string;
 
@@ -87,7 +78,9 @@ export class UpdateUserDto {
 
   @ApiPropertyOptional({
     example: 1,
-    description: 'ID del país',
+    description:
+      'Solo lectura en actualización self-service. Usar flujo administrativo para cambios territoriales.',
+    deprecated: true,
   })
   @IsOptional()
   @Type(() => Number)
@@ -97,7 +90,9 @@ export class UpdateUserDto {
 
   @ApiPropertyOptional({
     example: 1,
-    description: 'ID de la unión',
+    description:
+      'Solo lectura en actualización self-service. Usar flujo administrativo para cambios territoriales.',
+    deprecated: true,
   })
   @IsOptional()
   @Type(() => Number)
@@ -107,7 +102,9 @@ export class UpdateUserDto {
 
   @ApiPropertyOptional({
     example: 1,
-    description: 'ID del campo local',
+    description:
+      'Solo lectura en actualización self-service. Usar flujo administrativo para cambios territoriales.',
+    deprecated: true,
   })
   @IsOptional()
   @Type(() => Number)

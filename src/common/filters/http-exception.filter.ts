@@ -34,6 +34,16 @@ export class HttpExceptionFilter implements ExceptionFilter {
     const ctx = host.switchToHttp();
     const response = ctx.getResponse<Response>();
     const request = ctx.getRequest<Request>();
+
+    // Already answered (e.g. the 30s timeout middleware sent a 408): a second
+    // write throws ERR_HTTP_HEADERS_SENT. Drop the late error quietly.
+    if (response.headersSent) {
+      this.logger.debug(
+        `Response already sent for ${request.method} ${request.url}; dropping late ${exception.getStatus()}: ${exception.message}`,
+      );
+      return;
+    }
+
     const status = exception.getStatus();
     const exceptionResponse = exception.getResponse();
 
@@ -64,7 +74,7 @@ export class HttpExceptionFilter implements ExceptionFilter {
 
     // ── AppException: domain error with ErrorCode ──────────────────────────
     if (exception instanceof AppException) {
-      const { code, namedArgs, details } = exception.getResponse();
+      const { code, namedArgs, details, data } = exception.getResponse();
       const lang = this.resolveLang(host);
 
       let translatedMessage: string;
@@ -87,11 +97,24 @@ export class HttpExceptionFilter implements ExceptionFilter {
             })
           : translatedMessage;
 
+      // Throttling-style domain errors carry the wait in `retry_after_seconds`:
+      // clients read the Retry-After header, never `details`.
+      const retryAfter = (
+        namedArgs as { retry_after_seconds?: unknown } | undefined
+      )?.retry_after_seconds;
+      if (typeof retryAfter === 'number' && Number.isFinite(retryAfter)) {
+        response.setHeader(
+          'Retry-After',
+          String(Math.max(1, Math.ceil(retryAfter))),
+        );
+      }
+
       return response.status(status).json({
         status: 'error',
         statusCode: status,
         code,
         message: maskedMessage,
+        ...(data !== undefined ? { data } : {}),
         ...(process.env.NODE_ENV !== 'production' && details !== undefined
           ? { details }
           : {}),
@@ -231,6 +254,12 @@ export class HttpExceptionFilter implements ExceptionFilter {
    */
   private static readonly SENSITIVE_KEYS = new Set([
     'password',
+    // Login identifier (an email or a supervised login handle) and the handle.
+    'identifier',
+    'login_handle',
+    // Device pairing token (QR) and its deep-link payload.
+    'pairing_token',
+    'qr_payload',
     'currentpassword',
     'newpassword',
     'oldpassword',
@@ -247,6 +276,9 @@ export class HttpExceptionFilter implements ExceptionFilter {
     'sessiontoken',
     'id_token',
     'idtoken',
+    'nonce',
+    'authorizationcode',
+    'authorization_code',
     'authorization',
     'secret',
     'client_secret',

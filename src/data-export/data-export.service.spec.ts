@@ -5,6 +5,7 @@ import {
 } from '@nestjs/common';
 import { ErrorCode } from '../common/errors/error-codes';
 import { DataExportService } from './data-export.service';
+import { StorageBucketAlias } from '../common/services/file-storage.service';
 
 const mockPrisma = {
   data_export_requests: {
@@ -13,13 +14,27 @@ const mockPrisma = {
     findUnique: jest.fn(),
     create: jest.fn(),
     update: jest.fn(),
+    updateMany: jest.fn(),
     deleteMany: jest.fn(),
   },
+  users: { findUnique: jest.fn() },
+  users_honors: { findMany: jest.fn() },
+  class_section_progress: { findMany: jest.fn() },
+  club_role_assignments: { findMany: jest.fn() },
+  user_fcm_tokens: { findMany: jest.fn() },
+  notification_deliveries: { findMany: jest.fn() },
+  session: { findMany: jest.fn() },
+  notification_preferences: { findMany: jest.fn() },
+  evidence_files: { findMany: jest.fn() },
+  legal_acceptances: { findMany: jest.fn() },
+  guardianships: { findMany: jest.fn() },
+  dependent_profiles: { findUnique: jest.fn() },
 };
 
 const mockFileStorage = {
   getSignedDownloadUrl: jest.fn(),
   deleteMany: jest.fn(),
+  upload: jest.fn(),
 };
 
 const mockQueue = {
@@ -35,6 +50,16 @@ const mockEmailService = {
   sendDataExportReady: jest.fn(),
 };
 
+// Pass-through run lock: the lock itself is covered in cron-run-lock.service.spec.
+const mockRunLock = {
+  runExclusive: jest.fn(
+    async (_job: string, _ttl: number, fn: () => unknown) => ({
+      ran: true,
+      value: await fn(),
+    }),
+  ),
+};
+
 function makeService(): DataExportService {
   return new DataExportService(
     mockPrisma as any,
@@ -42,6 +67,7 @@ function makeService(): DataExportService {
     mockQueue as any,
     mockCronLogger as any,
     mockEmailService as any,
+    mockRunLock as any,
   );
 }
 
@@ -198,6 +224,50 @@ describe('DataExportService', () => {
   });
 
   // -------------------------------------------------------------------------
+  // cleanupExpiredExports
+  // -------------------------------------------------------------------------
+
+  describe('cleanupExpiredExports', () => {
+    it('deletes expired R2 objects and marks rows as expired in batches', async () => {
+      mockCronLogger.track.mockImplementationOnce(async (_key, callback) =>
+        callback(),
+      );
+      mockPrisma.data_export_requests.findMany.mockResolvedValueOnce([
+        { export_id: 'exp-1', r2_key: 'user/exp-1.json' },
+        { export_id: 'exp-2', r2_key: 'user/exp-2.json' },
+        { export_id: 'exp-3', r2_key: null },
+      ]);
+      mockFileStorage.deleteMany.mockResolvedValueOnce(undefined);
+      mockPrisma.data_export_requests.updateMany.mockResolvedValueOnce({
+        count: 3,
+      });
+      mockPrisma.data_export_requests.deleteMany.mockResolvedValueOnce({
+        count: 0,
+      });
+
+      await service.cleanupExpiredExports();
+
+      expect(mockFileStorage.deleteMany).toHaveBeenCalledWith('DATA_EXPORTS', [
+        'user/exp-1.json',
+        'user/exp-2.json',
+      ]);
+      expect(mockPrisma.data_export_requests.updateMany).toHaveBeenCalledWith({
+        where: {
+          export_id: { in: ['exp-1', 'exp-2', 'exp-3'] },
+          status: 'ready',
+        },
+        data: { status: 'expired' },
+      });
+      expect(mockPrisma.data_export_requests.deleteMany).toHaveBeenCalledWith({
+        where: {
+          status: 'expired',
+          completed_at: { lt: expect.any(Date) },
+        },
+      });
+    });
+  });
+
+  // -------------------------------------------------------------------------
   // getDownloadUrl
   // -------------------------------------------------------------------------
 
@@ -332,6 +402,172 @@ describe('DataExportService', () => {
 
       const result = await service.getDownloadUrl(userId, exportId);
       expect(result.url).toBe('https://signed-url');
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // runExport — payload
+  // -------------------------------------------------------------------------
+
+  describe('runExport payload', () => {
+    const exportId = 'exp-1';
+    const userId = 'user-1';
+
+    function arrangeExport(legalRows: unknown[]) {
+      mockPrisma.data_export_requests.findUnique.mockResolvedValueOnce({
+        export_id: exportId,
+        user_id: userId,
+        status: 'pending',
+      });
+      mockPrisma.data_export_requests.update.mockResolvedValue({});
+      mockPrisma.users.findUnique.mockResolvedValue({
+        user_id: userId,
+        email: null,
+      });
+      for (const model of [
+        mockPrisma.users_honors,
+        mockPrisma.class_section_progress,
+        mockPrisma.club_role_assignments,
+        mockPrisma.user_fcm_tokens,
+        mockPrisma.notification_deliveries,
+        mockPrisma.session,
+        mockPrisma.notification_preferences,
+        mockPrisma.evidence_files,
+      ]) {
+        model.findMany.mockResolvedValue([]);
+      }
+      mockPrisma.legal_acceptances.findMany.mockResolvedValue(legalRows);
+      mockPrisma.guardianships.findMany.mockResolvedValue([]);
+      mockPrisma.dependent_profiles.findUnique.mockResolvedValue(null);
+      mockFileStorage.upload.mockResolvedValue({
+        key: `${userId}/${exportId}.json`,
+      });
+    }
+
+    function uploadedPayload() {
+      const [bucket, , buffer] = mockFileStorage.upload.mock.calls[0];
+      expect(bucket).toBe(StorageBucketAlias.DATA_EXPORTS);
+      return JSON.parse((buffer as Buffer).toString('utf-8'));
+    }
+
+    it('includes legal_acceptances and bumps schema_version to 1.2.0', async () => {
+      const rows = [
+        {
+          document_type: 'terms',
+          document_version: '2.0.0-family',
+          accepted_at: new Date('2026-10-15T22:01:00.000Z'),
+          method: 'register_checkbox',
+          ip_address: '203.0.113.45',
+          user_agent: 'SACDIA/1.0',
+        },
+      ];
+      arrangeExport(rows);
+
+      const result = await service.runExport(exportId, userId);
+
+      expect(result.failed).toBeUndefined();
+      expect(mockPrisma.legal_acceptances.findMany).toHaveBeenCalledWith({
+        where: { user_id: userId },
+        select: {
+          document_type: true,
+          document_version: true,
+          accepted_at: true,
+          method: true,
+          ip_address: true,
+          user_agent: true,
+        },
+        orderBy: { accepted_at: 'desc' },
+      });
+      const payload = uploadedPayload();
+      expect(payload.export_metadata.schema_version).toBe('1.2.0');
+      expect(payload.legal_acceptances).toEqual([
+        { ...rows[0], accepted_at: '2026-10-15T22:01:00.000Z' },
+      ]);
+    });
+
+    it('exports guardianships as dependent and as guardian without tokens or evidence keys', async () => {
+      arrangeExport([]);
+      const base = {
+        custodian_club_id: null,
+        is_custodian: false,
+        consent_status: 'verified',
+        sworn_declaration_at: null,
+        verification_method: 'director_paper_form',
+        verified_at: new Date('2026-10-16T10:00:00.000Z'),
+        revoked_at: null,
+        revoked_reason: null,
+        created_at: new Date('2026-10-15T10:00:00.000Z'),
+        relationship_type: { name: 'Madre' },
+      };
+      mockPrisma.guardianships.findMany.mockResolvedValue([
+        {
+          ...base,
+          guardianship_id: 'g-1',
+          dependent_user_id: userId,
+          guardian_user_id: 'guardian-1',
+          is_primary: true,
+        },
+        {
+          ...base,
+          guardianship_id: 'g-2',
+          dependent_user_id: 'child-1',
+          guardian_user_id: userId,
+          is_primary: false,
+        },
+      ]);
+      mockPrisma.dependent_profiles.findUnique.mockResolvedValue({
+        created_by_user_id: 'guardian-1',
+        created_at: new Date('2026-10-15T10:00:00.000Z'),
+        frozen_at: null,
+        purge_after: null,
+      });
+
+      await service.runExport(exportId, userId);
+
+      const select = mockPrisma.guardianships.findMany.mock.calls[0][0].select;
+      expect(select).not.toHaveProperty('external_name');
+      expect(select).not.toHaveProperty('external_phone');
+      expect(select).not.toHaveProperty('consent_evidences');
+      const payload = uploadedPayload();
+      expect(payload.family.as_dependent).toHaveLength(1);
+      expect(payload.family.as_dependent[0]).toMatchObject({
+        guardianship_id: 'g-1',
+        relationship_type: 'Madre',
+      });
+      expect(payload.family.as_guardian).toHaveLength(1);
+      expect(payload.family.as_guardian[0].guardianship_id).toBe('g-2');
+      expect(payload.family.dependent_profile.created_by_user_id).toBe(
+        'guardian-1',
+      );
+    });
+
+    it('exports an empty family block for a user without guardianships', async () => {
+      arrangeExport([]);
+
+      await service.runExport(exportId, userId);
+
+      expect(uploadedPayload().family).toEqual({
+        dependent_profile: null,
+        as_dependent: [],
+        as_guardian: [],
+      });
+    });
+
+    it('exports an empty legal_acceptances list for a user with none', async () => {
+      arrangeExport([]);
+
+      await service.runExport(exportId, userId);
+
+      expect(uploadedPayload().legal_acceptances).toEqual([]);
+    });
+
+    it('skips the ready email, without a failure, when the user has no email', async () => {
+      arrangeExport([]);
+
+      const result = await service.runExport(exportId, userId);
+
+      expect(result.failed).toBeUndefined();
+      expect(mockEmailService.sendDataExportReady).not.toHaveBeenCalled();
     });
   });
 });

@@ -1,0 +1,300 @@
+import { writeFileSync } from 'node:fs';
+import { Client } from 'pg';
+import {
+  executeAuthorizationP0Preflight,
+  type AuthorizationP0PreflightReport,
+} from '../src/common/authorization-p0-preflight';
+import { loadCanonicalGeographicIanaTimezoneCatalog } from '../src/common/timezone/canonical-geographic-iana-timezone';
+
+type Row = Record<string, unknown>;
+type Catalog = ReturnType<typeof loadCanonicalGeographicIanaTimezoneCatalog>;
+type Schema = {
+  local_fields_timezone: 'ready' | 'schema_not_ready';
+  director_succession_plans: 'ready' | 'schema_not_ready';
+  director_succession_plans_missing_columns: string[];
+};
+type RawReport = AuthorizationP0PreflightReport;
+type Lifecycle = {
+  client?: Client;
+  connected: boolean;
+  backendPid?: number;
+  cancellation?: Promise<void>;
+  connectionString?: string;
+  cleanup?: Promise<void>;
+  signal?: NodeJS.Signals;
+};
+function setting(name: string, fallback: number, maximum: number): number {
+  const value = Number(process.env[name]);
+  return Number.isInteger(value) && value > 0
+    ? Math.min(value, maximum)
+    : fallback;
+}
+
+function errorReport(diagnostic: string): Row {
+  return {
+    report_version: 'authorization-director-succession-p0/v2',
+    dry_run: true,
+    status: 'error',
+    error: { diagnostic },
+  };
+}
+let outputWritten = false;
+function emit(report: Row, exitCode: number): void {
+  if (outputWritten) return;
+  outputWritten = true;
+  writeFileSync(process.stdout.fd, `${JSON.stringify(report)}\n`);
+  console.error(`authorization P0 preflight: ${String(report.status)}`);
+  process.exitCode = exitCode;
+}
+
+async function cleanup(lifecycle: Lifecycle): Promise<void> {
+  if (lifecycle.cleanup) return lifecycle.cleanup;
+  lifecycle.cleanup = (async () => {
+    await lifecycle.cancellation?.catch(() => undefined);
+    const client = lifecycle.client;
+    if (!client) return;
+    await client.end().catch(() => undefined);
+    lifecycle.connected = false;
+  })();
+  return lifecycle.cleanup;
+}
+
+async function cancelActiveQuery(lifecycle: Lifecycle): Promise<void> {
+  if (!lifecycle.client) return;
+  if (!lifecycle.backendPid || !lifecycle.connectionString) {
+    await lifecycle.client.end().catch(() => undefined);
+    return;
+  }
+  const cancellation = new Client({
+    connectionString: lifecycle.connectionString,
+    connectionTimeoutMillis: 1_000,
+    query_timeout: 1_000,
+  });
+  cancellation.on('error', () => undefined);
+  try {
+    await cancellation.connect();
+    await cancellation.query('SELECT pg_cancel_backend($1)', [
+      lifecycle.backendPid,
+    ]);
+  } finally {
+    await cancellation.end().catch(() => undefined);
+  }
+}
+
+function exitForSignal(signal: NodeJS.Signals): never {
+  const interrupted = signal === 'SIGINT';
+  const exitCode = interrupted ? 130 : 143;
+  emit(errorReport(interrupted ? 'INTERRUPTED' : 'TERMINATED'), exitCode);
+  process.exit(exitCode);
+}
+
+function installSignalHandlers(lifecycle: Lifecycle): () => void {
+  const handler = (signal: NodeJS.Signals) => {
+    if (lifecycle.signal) return;
+    lifecycle.signal = signal;
+    lifecycle.cancellation = cancelActiveQuery(lifecycle);
+    if (!lifecycle.backendPid)
+      void lifecycle.cancellation.finally(() => exitForSignal(signal));
+  };
+  const onInterrupt = () => handler('SIGINT');
+  const onTerminate = () => handler('SIGTERM');
+  process.once('SIGINT', onInterrupt);
+  process.once('SIGTERM', onTerminate);
+  return () => {
+    process.off('SIGINT', onInterrupt);
+    process.off('SIGTERM', onTerminate);
+  };
+}
+
+function classifyRow(
+  id: string,
+  row: Row,
+  catalog: Catalog,
+  schema: Schema,
+): Row {
+  if (id !== 'local_field_timezones' && row.reason !== 'timezone_unavailable')
+    return row;
+  if (
+    id === 'local_field_timezones' &&
+    schema.local_fields_timezone !== 'ready'
+  ) {
+    return { ...row, reason: 'MISSING', diagnostic: 'SCHEMA_NOT_READY' };
+  }
+  const result = catalog.classify(
+    row.timezone,
+    () => row.timezone_supported === true,
+  );
+  return result.ok
+    ? row
+    : { ...row, reason: result.reason, diagnostic: result.diagnostic };
+}
+
+export function finalizeChecks(
+  raw: RawReport,
+  catalog: Catalog,
+  sampleLimit: number,
+) {
+  const bootstrap =
+    process.env.NODE_ENV === 'production' &&
+    process.env.DEV_LOCAL_FIELD_TIMEZONE_BOOTSTRAP === 'true';
+  const checks = raw.checks.map((check) => ({
+    ...check,
+    rows: check.rows.map((row) =>
+      classifyRow(check.id, row, catalog, raw.schema as Schema),
+    ),
+  }));
+  checks.push({
+    id: 'production_timezone_bootstrap',
+    total_count: bootstrap ? 1 : 0,
+    rows: bootstrap ? [{ reason: 'bootstrap_forbidden_in_production' }] : [],
+    sample_count: bootstrap ? 1 : 0,
+    truncated: false,
+  });
+  const schema = raw.schema as Schema;
+  const missingSchema = [
+    ...(schema.local_fields_timezone === 'ready'
+      ? []
+      : [{ resource: 'local_fields.timezone', reason: 'SCHEMA_NOT_READY' }]),
+    ...(schema.director_succession_plans === 'ready'
+      ? []
+      : [
+          {
+            resource: 'director_succession_plans',
+            reason: 'SCHEMA_NOT_READY',
+            missing_columns: schema.director_succession_plans_missing_columns,
+          },
+        ]),
+  ];
+  checks.push({
+    id: 'required_schema_readiness',
+    total_count: missingSchema.length,
+    rows: missingSchema,
+    sample_count: missingSchema.length,
+    truncated: false,
+  });
+  const unsupported = [...catalog.canonical]
+    .map((timezone) => ({ timezone, result: catalog.classify(timezone) }))
+    .filter(({ result }) => !result.ok);
+  checks.push({
+    id: 'production_node_icu_timezones',
+    total_count: unsupported.length,
+    rows: unsupported.slice(0, sampleLimit).map(({ timezone, result }) => ({
+      timezone,
+      ...(!result.ok && {
+        reason: result.reason,
+        diagnostic: result.diagnostic,
+      }),
+    })),
+    sample_count: Math.min(unsupported.length, sampleLimit),
+    truncated: unsupported.length > sampleLimit,
+  });
+  return checks.map((check) => ({
+    ...check,
+    sample_count: check.rows.length,
+    truncated: check.total_count > check.rows.length,
+  }));
+}
+
+export function classifyOperationalFailure(
+  error: unknown,
+  connected: boolean,
+): string {
+  if (!connected) return 'DATABASE_UNAVAILABLE';
+  const timeout =
+    (error as { code?: string }).code === '57014' ||
+    String(error).toLowerCase().includes('timeout');
+  return timeout ? 'QUERY_TIMEOUT' : 'PREFLIGHT_FAILED';
+}
+
+async function run(lifecycle: Lifecycle): Promise<Row> {
+  const databaseUrl = process.env.AUTHORIZATION_P0_VERIFY_DATABASE_URL;
+  if (!databaseUrl) throw new Error('MISSING_DATABASE_URL');
+  let catalog: Catalog;
+  try {
+    catalog = loadCanonicalGeographicIanaTimezoneCatalog();
+  } catch {
+    throw new Error('CATALOG_INTEGRITY_ERROR');
+  }
+  const statementTimeout = setting(
+    'AUTHORIZATION_P0_STATEMENT_TIMEOUT_MS',
+    5_000,
+    60_000,
+  );
+  const lockTimeout = setting(
+    'AUTHORIZATION_P0_LOCK_TIMEOUT_MS',
+    1_000,
+    10_000,
+  );
+  const sampleLimit = setting('AUTHORIZATION_P0_SAMPLE_LIMIT', 50, 100);
+  const client = new Client({
+    connectionString: databaseUrl,
+    connectionTimeoutMillis: setting(
+      'AUTHORIZATION_P0_CONNECTION_TIMEOUT_MS',
+      3_000,
+      30_000,
+    ),
+    statement_timeout: statementTimeout,
+    query_timeout: setting('AUTHORIZATION_P0_QUERY_TIMEOUT_MS', 6_000, 65_000),
+    lock_timeout: lockTimeout,
+    idle_in_transaction_session_timeout: 10_000,
+  });
+  lifecycle.client = client;
+  lifecycle.connectionString = databaseUrl;
+  client.on('error', () => undefined);
+  try {
+    await client.connect();
+    lifecycle.connected = true;
+    const backend = await client.query<{ pid: number }>(
+      'SELECT pg_backend_pid()::int pid',
+    );
+    lifecycle.backendPid = backend.rows[0].pid;
+    if (lifecycle.signal) throw new Error('PREFLIGHT_INTERRUPTED');
+    const raw = await executeAuthorizationP0Preflight(client, {
+      canonicalTimezones: [...catalog.canonical],
+      sampleLimit,
+      now: new Date(),
+      statementTimeoutMs: statementTimeout,
+      lockTimeoutMs: lockTimeout,
+    });
+    const checks = finalizeChecks(raw, catalog, sampleLimit);
+    const blockers = checks.filter((check) => check.total_count > 0);
+    return {
+      report_version: 'authorization-director-succession-p0/v2',
+      dry_run: true,
+      status: blockers.length === 0 ? 'clean' : 'blocked',
+      summary: {
+        blocker_checks: blockers.length,
+        blocker_rows: blockers.reduce(
+          (sum, check) => sum + check.total_count,
+          0,
+        ),
+      },
+      schema: raw.schema,
+      timezone_catalog: catalog.metadata,
+      checks,
+    };
+  } catch (error) {
+    throw new Error(classifyOperationalFailure(error, lifecycle.connected), {
+      cause: error,
+    });
+  } finally {
+    await cleanup(lifecycle);
+  }
+}
+
+export async function main(): Promise<void> {
+  const lifecycle: Lifecycle = { connected: false };
+  const removeSignalHandlers = installSignalHandlers(lifecycle);
+  try {
+    const report = await run(lifecycle);
+    if (!lifecycle.signal) emit(report, report.status === 'clean' ? 0 : 1);
+  } catch (error) {
+    if (!lifecycle.signal) emit(errorReport((error as Error).message), 1);
+  } finally {
+    await cleanup(lifecycle);
+    removeSignalHandlers();
+    if (lifecycle.signal) exitForSignal(lifecycle.signal);
+  }
+}
+
+if (require.main === module) void main();

@@ -1,8 +1,8 @@
 /**
  * Phase E i18n — Admin CRUD DTOs for 10 catalog tables with translation support.
  *
- * Catalogs: classes, class_modules, class_sections, folders, folders_modules,
- * folders_sections, finances_categories, inventory_categories, honors, master_honors.
+ * Catalogs: classes, class_modules, class_sections, finance_categories,
+ * inventory_categories, honors, master_honors.
  *
  * All DTOs follow the honors_categories pattern:
  *   - Base fields mirror column constraints from schema.prisma.
@@ -14,27 +14,33 @@ import { ApiProperty, ApiPropertyOptional, PartialType } from '@nestjs/swagger';
 import {
   ArrayMaxSize,
   IsBoolean,
+  IsArray,
+  ArrayMinSize,
+  IsEnum,
+  IsIn,
   IsInt,
   IsNotEmpty,
   IsOptional,
   IsString,
-  MaxLength,
   Min,
+  ValidateIf,
   ValidateNested,
 } from 'class-validator';
+import { MaxLengthIfString } from '../../common/validation/max-length-if-string.decorator';
 import { Type } from 'class-transformer';
+import { HONOR_ASSET_KINDS } from '../honor-assets.service';
+import type { HonorAssetKind } from '../honor-assets.service';
+import {
+  master_honor_applicability_scope_enum,
+  master_honor_requirement_group_type_enum,
+} from '@prisma/client';
 import { CatalogTranslationDto } from '../../common/dto/catalog-translation.dto';
 
-// ─── SHARED: translation field mixin ─────────────────────────────────────────
-
-const translationsField = () => {
-  return (target: object, propertyKey: string) => {
-    IsOptional()(target, propertyKey);
-    ValidateNested({ each: true })(target, propertyKey);
-    Type(() => CatalogTranslationDto)(target, propertyKey);
-    ArrayMaxSize(3)(target, propertyKey);
-  };
-};
+export enum ClassRequirementTrackDto {
+  BASIC = 'BASIC',
+  ADVANCED = 'ADVANCED',
+  EXTRA = 'EXTRA',
+}
 
 // ─── CLASSES ──────────────────────────────────────────────────────────────────
 
@@ -42,7 +48,7 @@ export class CreateClassDto {
   @ApiProperty({ example: 'Conquistadores', maxLength: 255 })
   @IsString()
   @IsNotEmpty()
-  @MaxLength(255)
+  @MaxLengthIfString(255)
   name!: string;
 
   @ApiPropertyOptional({ example: 'Clase de conquistadores para jóvenes' })
@@ -72,11 +78,38 @@ export class CreateClassDto {
   @IsBoolean()
   requires_invested_gm?: boolean;
 
+  @ApiPropertyOptional({ example: false })
+  @IsOptional()
+  @IsBoolean()
+  advanced_enabled?: boolean;
+
   @ApiPropertyOptional({ example: 0 })
   @IsOptional()
   @IsInt()
   @Min(0)
   display_order?: number;
+
+  @ApiPropertyOptional({ example: 2025, nullable: true })
+  @IsOptional()
+  @IsInt()
+  available_from_year_id?: number | null;
+
+  @ApiPropertyOptional({ example: 2026, nullable: true })
+  @IsOptional()
+  @IsInt()
+  available_until_year_id?: number | null;
+
+  @ApiPropertyOptional({ example: 1 })
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  min_duration_years?: number;
+
+  @ApiPropertyOptional({ example: 1 })
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  max_duration_years?: number;
 
   @ApiPropertyOptional({
     description: 'Non-es translations (pt-BR, en, fr).',
@@ -97,7 +130,7 @@ export class CreateClassModuleDto {
   @ApiProperty({ example: 'Módulo 1 — Fe', maxLength: 255 })
   @IsString()
   @IsNotEmpty()
-  @MaxLength(255)
+  @MaxLengthIfString(255)
   name!: string;
 
   @ApiPropertyOptional({ example: 'Descripción del módulo' })
@@ -134,7 +167,7 @@ export class CreateClassSectionDto {
   @ApiProperty({ example: 'Sección 1 — Introducción', maxLength: 255 })
   @IsString()
   @IsNotEmpty()
-  @MaxLength(255)
+  @MaxLengthIfString(255)
   name!: string;
 
   @ApiPropertyOptional({ example: 'Descripción de la sección' })
@@ -153,6 +186,53 @@ export class CreateClassSectionDto {
   active?: boolean;
 
   @ApiPropertyOptional({
+    enum: ClassRequirementTrackDto,
+    example: ClassRequirementTrackDto.BASIC,
+  })
+  @IsOptional()
+  @IsEnum(ClassRequirementTrackDto)
+  requirement_track?: ClassRequirementTrackDto;
+
+  @ApiPropertyOptional({ example: true })
+  @IsOptional()
+  @IsBoolean()
+  required_for_investiture?: boolean;
+
+  @ApiPropertyOptional({ example: 0 })
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  display_order?: number | null;
+
+  @ApiPropertyOptional({ example: 1, nullable: true })
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  owner_division_id?: number | null;
+
+  @ApiPropertyOptional({ example: 1, nullable: true })
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  owner_union_id?: number | null;
+
+  @ApiPropertyOptional({ example: 1, nullable: true })
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  owner_local_field_id?: number | null;
+
+  @ApiPropertyOptional({ example: 2025, nullable: true })
+  @IsOptional()
+  @IsInt()
+  available_from_year_id?: number | null;
+
+  @ApiPropertyOptional({ example: 2026, nullable: true })
+  @IsOptional()
+  @IsInt()
+  available_until_year_id?: number | null;
+
+  @ApiPropertyOptional({
     description: 'Non-es translations (pt-BR, en, fr).',
     type: [CatalogTranslationDto],
   })
@@ -165,168 +245,13 @@ export class CreateClassSectionDto {
 
 export class UpdateClassSectionDto extends PartialType(CreateClassSectionDto) {}
 
-// ─── FOLDERS ─────────────────────────────────────────────────────────────────
-
-export class CreateFolderDto {
-  @ApiProperty({ example: 'Carpeta Anual 2025', maxLength: 255 })
-  @IsString()
-  @IsNotEmpty()
-  @MaxLength(255)
-  name!: string;
-
-  @ApiPropertyOptional({ example: 'Descripción de la carpeta' })
-  @IsOptional()
-  @IsString()
-  description?: string;
-
-  @ApiPropertyOptional({ example: false })
-  @IsOptional()
-  @IsBoolean()
-  active?: boolean;
-
-  @ApiPropertyOptional({ example: 1, description: 'club_type FK' })
-  @IsOptional()
-  @IsInt()
-  @Min(1)
-  club_type?: number;
-
-  @ApiPropertyOptional({ example: 1, description: 'ecclesiastical_year_id FK' })
-  @IsOptional()
-  @IsInt()
-  @Min(1)
-  ecclesiastical_year_id?: number;
-
-  @ApiPropertyOptional({
-    description: 'Non-es translations (pt-BR, en, fr).',
-    type: [CatalogTranslationDto],
-  })
-  @IsOptional()
-  @ValidateNested({ each: true })
-  @Type(() => CatalogTranslationDto)
-  @ArrayMaxSize(3)
-  translations?: CatalogTranslationDto[];
-}
-
-export class UpdateFolderDto extends PartialType(CreateFolderDto) {}
-
-// ─── FOLDERS MODULES ──────────────────────────────────────────────────────────
-
-export class CreateFolderModuleDto {
-  @ApiProperty({ example: 'Módulo de Adoración', maxLength: 255 })
-  @IsString()
-  @IsNotEmpty()
-  @MaxLength(255)
-  name!: string;
-
-  @ApiPropertyOptional({ example: 'Descripción del módulo de carpeta' })
-  @IsOptional()
-  @IsString()
-  description?: string;
-
-  @ApiPropertyOptional({ example: 1, description: 'folder_id FK' })
-  @IsOptional()
-  @IsInt()
-  @Min(1)
-  folder_id?: number;
-
-  @ApiPropertyOptional({ example: true })
-  @IsOptional()
-  @IsBoolean()
-  active?: boolean;
-
-  @ApiPropertyOptional({
-    example: 100,
-    description: 'Max points for this module',
-  })
-  @IsOptional()
-  @IsInt()
-  @Min(0)
-  max_points?: number;
-
-  @ApiPropertyOptional({ example: 60, description: 'Minimum points required' })
-  @IsOptional()
-  @IsInt()
-  @Min(0)
-  minimum_points?: number;
-
-  @ApiPropertyOptional({
-    description: 'Non-es translations (pt-BR, en, fr).',
-    type: [CatalogTranslationDto],
-  })
-  @IsOptional()
-  @ValidateNested({ each: true })
-  @Type(() => CatalogTranslationDto)
-  @ArrayMaxSize(3)
-  translations?: CatalogTranslationDto[];
-}
-
-export class UpdateFolderModuleDto extends PartialType(CreateFolderModuleDto) {}
-
-// ─── FOLDERS SECTIONS ─────────────────────────────────────────────────────────
-
-export class CreateFolderSectionDto {
-  @ApiProperty({ example: 'Sección de Música', maxLength: 255 })
-  @IsString()
-  @IsNotEmpty()
-  @MaxLength(255)
-  name!: string;
-
-  @ApiPropertyOptional({ example: 'Descripción de la sección de carpeta' })
-  @IsOptional()
-  @IsString()
-  description?: string;
-
-  @ApiPropertyOptional({
-    example: 1,
-    description: 'module_id FK (folder_module_id)',
-  })
-  @IsOptional()
-  @IsInt()
-  @Min(1)
-  module_id?: number;
-
-  @ApiPropertyOptional({ example: true })
-  @IsOptional()
-  @IsBoolean()
-  active?: boolean;
-
-  @ApiPropertyOptional({
-    example: 50,
-    description: 'Max points for this section',
-  })
-  @IsOptional()
-  @IsInt()
-  @Min(0)
-  max_points?: number;
-
-  @ApiPropertyOptional({ example: 30, description: 'Minimum points required' })
-  @IsOptional()
-  @IsInt()
-  @Min(0)
-  minimum_points?: number;
-
-  @ApiPropertyOptional({
-    description: 'Non-es translations (pt-BR, en, fr).',
-    type: [CatalogTranslationDto],
-  })
-  @IsOptional()
-  @ValidateNested({ each: true })
-  @Type(() => CatalogTranslationDto)
-  @ArrayMaxSize(3)
-  translations?: CatalogTranslationDto[];
-}
-
-export class UpdateFolderSectionDto extends PartialType(
-  CreateFolderSectionDto,
-) {}
-
 // ─── FINANCES CATEGORIES ──────────────────────────────────────────────────────
 
 export class CreateFinanceCategoryDto {
   @ApiProperty({ example: 'Diezmos', maxLength: 100 })
   @IsString()
   @IsNotEmpty()
-  @MaxLength(100)
+  @MaxLengthIfString(100)
   name!: string;
 
   @ApiPropertyOptional({ example: 'Categoría de ingresos por diezmos' })
@@ -334,9 +259,9 @@ export class CreateFinanceCategoryDto {
   @IsString()
   description?: string;
 
-  @ApiProperty({ example: 1, description: 'Type: 1=income, 2=expense' })
+  @ApiProperty({ example: 0, description: 'Type: 0=income, 1=expense' })
   @IsInt()
-  @Min(1)
+  @IsIn([0, 1])
   type!: number;
 
   @ApiPropertyOptional({ example: 0, description: 'Icon identifier' })
@@ -387,7 +312,7 @@ export class InventoryTranslationDto {
   })
   @IsOptional()
   @IsString()
-  @MaxLength(100)
+  @MaxLengthIfString(100)
   name?: string;
 }
 
@@ -395,7 +320,7 @@ export class CreateInventoryCategoryDto {
   @ApiProperty({ example: 'Equipamiento', maxLength: 100 })
   @IsString()
   @IsNotEmpty()
-  @MaxLength(100)
+  @MaxLengthIfString(100)
   name!: string;
 
   @ApiPropertyOptional({ example: 0, description: 'Icon identifier' })
@@ -430,7 +355,7 @@ export class CreateHonorCatalogDto {
   @ApiProperty({ example: 'Natación', maxLength: 100 })
   @IsString()
   @IsNotEmpty()
-  @MaxLength(100)
+  @MaxLengthIfString(100)
   name!: string;
 
   @ApiPropertyOptional({ example: 'Honor de natación para conquistadores' })
@@ -511,11 +436,110 @@ export class UpdateHonorCatalogDto extends PartialType(CreateHonorCatalogDto) {}
 /**
  * master_honors_translations has only `name` (no description field).
  */
+
+export class MasterHonorRuleOptionDto {
+  @ApiPropertyOptional({ example: 1, description: 'option_id (for updates)' })
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  option_id?: number;
+
+  @ApiProperty({ example: 'Natación avanzada', maxLength: 200 })
+  @IsString()
+  @IsNotEmpty()
+  @MaxLengthIfString(200)
+  label!: string;
+
+  @ApiPropertyOptional({ example: 0 })
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  display_order = 0;
+
+  @ApiProperty({
+    example: [1, 2],
+    description: 'Honor IDs included in this option',
+  })
+  @IsArray()
+  @ArrayMinSize(1)
+  @IsInt({ each: true })
+  @Min(1, { each: true })
+  honor_ids!: number[];
+
+  @ApiPropertyOptional({ example: true })
+  @IsOptional()
+  @IsBoolean()
+  active?: boolean;
+}
+
+export class MasterHonorRequirementGroupDto {
+  @ApiPropertyOptional({ example: 10, description: 'group_id (for updates)' })
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  group_id?: number;
+
+  @ApiProperty({
+    enum: master_honor_requirement_group_type_enum,
+    example: master_honor_requirement_group_type_enum.EXPLICIT_OPTIONS,
+  })
+  @IsEnum(master_honor_requirement_group_type_enum)
+  group_type!: master_honor_requirement_group_type_enum;
+
+  @ApiPropertyOptional({ example: 'Especialidades base', maxLength: 200 })
+  @IsOptional()
+  @IsString()
+  @MaxLengthIfString(200)
+  title?: string;
+
+  @ApiPropertyOptional({
+    example: 'Mínimo 3 entre estas especialidades',
+  })
+  @IsOptional()
+  @IsString()
+  description?: string;
+
+  @ApiProperty({ example: 2 })
+  @IsInt()
+  @Min(1)
+  minimum_required!: number;
+
+  @ApiPropertyOptional({
+    example: 3,
+    description: 'Required for CATEGORY_COUNT groups',
+  })
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  honors_category_id?: number;
+
+  @ApiPropertyOptional({ example: 0 })
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  display_order?: number;
+
+  @ApiPropertyOptional({ example: true })
+  @IsOptional()
+  @IsBoolean()
+  active?: boolean;
+
+  @ApiPropertyOptional({
+    description: 'Group-specific options for EXPLICIT_OPTIONS groups',
+    type: [MasterHonorRuleOptionDto],
+  })
+  @IsOptional()
+  @IsArray()
+  @ValidateNested({ each: true })
+  @Type(() => MasterHonorRuleOptionDto)
+  options?: MasterHonorRuleOptionDto[];
+}
+
 export class CreateMasterHonorDto {
   @ApiProperty({ example: 'Maestro en Natación', maxLength: 100 })
   @IsString()
   @IsNotEmpty()
-  @MaxLength(100)
+  @MaxLengthIfString(100)
   name!: string;
 
   @ApiPropertyOptional({
@@ -532,6 +556,50 @@ export class CreateMasterHonorDto {
   active?: boolean;
 
   @ApiPropertyOptional({
+    enum: master_honor_applicability_scope_enum,
+    example: master_honor_applicability_scope_enum.ALL,
+    description:
+      'Define si aplica a todas las divisiones o a una lista específica.',
+  })
+  @IsOptional()
+  @IsEnum(master_honor_applicability_scope_enum)
+  applicability_scope?: master_honor_applicability_scope_enum;
+
+  @ApiPropertyOptional({ example: 'Enfocado a servicio y liderazgo' })
+  @IsOptional()
+  @IsString()
+  philosophy?: string | null;
+
+  @ApiPropertyOptional({
+    example:
+      'Requiere aprobación de una comisión local y evidencia de 6 meses.',
+  })
+  @IsOptional()
+  @IsString()
+  notes?: string | null;
+
+  @ApiPropertyOptional({
+    description:
+      'IDs de divisiones cuando applicability_scope es SELECTED_DIVISIONS',
+    type: [Number],
+  })
+  @IsOptional()
+  @IsArray()
+  @IsInt({ each: true })
+  @Min(1, { each: true })
+  division_ids?: number[];
+
+  @ApiPropertyOptional({
+    type: [MasterHonorRequirementGroupDto],
+    description: 'Reglas de requisitos configurables para la maestría',
+  })
+  @IsArray()
+  @IsOptional()
+  @ValidateNested({ each: true })
+  @Type(() => MasterHonorRequirementGroupDto)
+  requirement_groups?: MasterHonorRequirementGroupDto[];
+
+  @ApiPropertyOptional({
     description: 'Non-es translations for name only (pt-BR, en, fr).',
     type: [CatalogTranslationDto],
   })
@@ -543,3 +611,64 @@ export class CreateMasterHonorDto {
 }
 
 export class UpdateMasterHonorDto extends PartialType(CreateMasterHonorDto) {}
+
+// ─── CLASS HONORS ─────────────────────────────────────────────────────────────
+
+export enum ClassHonorRelationTypeDto {
+  REQUIRED = 'REQUIRED',
+  RECOMMENDED = 'RECOMMENDED',
+  ELECTIVE = 'ELECTIVE',
+}
+
+export class CreateClassHonorDto {
+  @ApiProperty({ example: 12, description: 'honor_id FK' })
+  @IsInt()
+  @Min(1)
+  honor_id!: number;
+
+  @ApiProperty({
+    enum: ClassHonorRelationTypeDto,
+    example: ClassHonorRelationTypeDto.RECOMMENDED,
+  })
+  @IsEnum(ClassHonorRelationTypeDto)
+  relation_type!: ClassHonorRelationTypeDto;
+
+  @ApiPropertyOptional({
+    example: 12,
+    nullable: true,
+    description: 'Optional class_modules.module_id of the same class',
+  })
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  @Type(() => Number)
+  module_id?: number | null;
+}
+
+export class UpdateClassHonorDto {
+  @ApiPropertyOptional({
+    nullable: true,
+    description: 'null unassigns the module; omit to leave unchanged',
+  })
+  @IsOptional()
+  @ValidateIf((_, value) => value !== null)
+  @IsInt()
+  @Min(1)
+  @Type(() => Number)
+  module_id?: number | null;
+}
+
+// ─── CLASS PREREQUISITES ──────────────────────────────────────────────────────
+
+export class CreateClassPrerequisiteDto {
+  @ApiProperty({ example: 5, description: 'prerequisite_class_id FK' })
+  @IsInt()
+  @Min(1)
+  prerequisite_class_id!: number;
+}
+
+export class UploadHonorAssetQueryDto {
+  @ApiProperty({ enum: HONOR_ASSET_KINDS, example: 'image' })
+  @IsIn(HONOR_ASSET_KINDS)
+  kind!: HonorAssetKind;
+}

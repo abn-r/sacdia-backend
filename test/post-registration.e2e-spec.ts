@@ -6,27 +6,26 @@ import { AppModule } from '../src/app.module';
 import { PermissionsGuard } from '../src/common/guards';
 import { BetterAuthService } from '../src/better-auth/better-auth.service';
 import { PrismaService } from '../src/prisma/prisma.service';
-import { Prisma } from '@prisma/client';
 import {
   createBearerToken,
   createTestJwtService,
+  useE2ePermissionsPassthrough,
 } from './helpers/rbac-test-helpers';
 
 describe('Post-registration step 3 E2E', () => {
+  useE2ePermissionsPassthrough();
   let app: INestApplication;
   let prisma: PrismaService;
   let jwtService: JwtService;
 
   const mockBetterAuthService = {
-    signInWithPassword: jest.fn(),
+    signInWithIdentifier: jest.fn(),
     refreshSession: jest.fn(),
     signOut: jest.fn(),
     createUser: jest.fn(),
     signJwt: jest.fn().mockReturnValue('fake-jwt'),
     resetPasswordForEmail: jest.fn(),
     updatePasswordById: jest.fn(),
-    getOAuthUrl: jest.fn(),
-    handleOAuthCallback: jest.fn(),
     enrollTotp: jest.fn(),
     verifyTotp: jest.fn(),
     disableTotp: jest.fn(),
@@ -116,15 +115,15 @@ describe('Post-registration step 3 E2E', () => {
         update: jest.fn(),
       },
       users_pr: {
+        // The row already exists: PostRegistrationRowService.ensure reads it.
+        findUnique: jest.fn().mockResolvedValue({ user_id: 'user-1' }),
         update: jest.fn().mockResolvedValue({}),
       },
     };
 
     jest
       .spyOn(prisma, '$transaction')
-      .mockImplementationOnce((callback) =>
-        callback(tx as unknown as Prisma.TransactionClient),
-      );
+      .mockImplementationOnce((callback) => callback(tx));
 
     await request(getHttpServer())
       .post('/api/v1/users/owner-user-1/post-registration/step-3/complete')
@@ -178,15 +177,14 @@ describe('Post-registration step 3 E2E', () => {
         update: jest.fn(),
       },
       users_pr: {
+        findUnique: jest.fn().mockResolvedValue({ user_id: 'user-1' }),
         update: jest.fn(),
       },
     };
 
     jest
       .spyOn(prisma, '$transaction')
-      .mockImplementationOnce((callback) =>
-        callback(tx as unknown as Prisma.TransactionClient),
-      );
+      .mockImplementationOnce((callback) => callback(tx));
 
     await request(getHttpServer())
       .post('/api/v1/users/owner-user-1/post-registration/step-3/complete')

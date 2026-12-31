@@ -1,9 +1,50 @@
-import { Injectable, Inject, Logger } from '@nestjs/common';
-import { AppUnauthorizedException } from '../errors/app.exception';
+import {
+  forwardRef,
+  Injectable,
+  Inject,
+  Logger,
+  Optional,
+} from '@nestjs/common';
+import {
+  AppNotFoundException,
+  AppUnauthorizedException,
+} from '../errors/app.exception';
 import { ErrorCode } from '../errors/error-codes';
 import { CACHE_MANAGER } from '@nestjs/cache-manager';
 import type { Cache } from 'cache-manager';
 import { PrismaService } from '../../prisma/prisma.service';
+import {
+  actorCanAccessHierarchyScope,
+  resolveActorTerritoryScope,
+} from '../authorization/actor-territory-scope';
+import {
+  InstitutionalHierarchyService,
+  type HierarchyContext,
+} from './institutional-hierarchy.service';
+import {
+  ECCLESIASTICAL_YEAR_TIMEZONE,
+  EcclesiasticalYearService,
+  ecclesiasticalCalendarRevision,
+  type EcclesiasticalYear,
+} from './ecclesiastical-year.service';
+import { ClubCycleReadinessService } from './club-cycle-readiness.service';
+import { forgetInRequest, memoizeInRequest } from '../context/request-memo';
+import { toDateValue } from '../age/age.util';
+import { CLOCK, type Clock } from '../clock/clock';
+import {
+  type BusinessDate,
+  ZonedBusinessTimeService,
+} from '../clock/zoned-business-time.service';
+import { TemporalContextFactory } from '../clock/temporal-context.factory';
+import { ClubAssignmentEffectivityPolicy } from '../authorization/club-assignment-effectivity.policy';
+import { toTemporalLocalField } from '../authorization/club-assignment-temporal';
+import { GlobalRole } from '../authorization/roles';
+import { NotificationsService } from '../../notifications/notifications.service';
+
+export const CANONICAL_CLUB_ASSIGNMENT_ORDER = [
+  { start_date: 'desc' as const },
+  { assignment_id: 'asc' as const },
+];
 
 export type AuthorizationScopeNode = {
   id: number | string;
@@ -11,6 +52,7 @@ export type AuthorizationScopeNode = {
 };
 
 export type AuthorizationTerritoryScope = {
+  division?: AuthorizationScopeNode;
   country?: AuthorizationScopeNode;
   union?: AuthorizationScopeNode;
   local_field?: AuthorizationScopeNode;
@@ -26,12 +68,15 @@ export type ClubAuthorizationGrant = {
   assignment_id: string;
   role_name: string;
   permissions: string[];
+  operational: boolean;
+  ecclesiastical_year_id: number;
   club: {
     club_id: number;
     club_name: string;
   };
   section: {
     club_section_id: number;
+    club_type_id: number;
     club_type_name?: string | null;
   };
   scope: AuthorizationTerritoryScope;
@@ -50,6 +95,7 @@ export type EffectiveClubAuthorization = {
   };
   section: {
     club_section_id: number;
+    club_type_id: number;
     club_type_name?: string | null;
   };
 };
@@ -58,6 +104,8 @@ export type AuthorizationSnapshot = {
   grants: {
     global_roles: GlobalAuthorizationGrant[];
     club_assignments: ClubAuthorizationGrant[];
+    /** Direct user grants from users_permissions (not role-derived). */
+    direct_permissions: string[];
   };
   active_assignment: {
     assignment_id: string | null;
@@ -75,6 +123,7 @@ export type LegacyAssignmentContext = {
   assignment_id: string;
   role_name: string;
   club_section_id: number;
+  club_type_id: number;
   club_id: number;
   club_name: string;
   club_type: string | null;
@@ -83,7 +132,7 @@ export type LegacyAssignmentContext = {
 export type ResolvedAuthorizationProfile = {
   profile: {
     user_id: string;
-    email: string;
+    email: string | null;
     name: string | null;
     paternal_last_name: string | null;
     maternal_last_name: string | null;
@@ -91,6 +140,7 @@ export type ResolvedAuthorizationProfile = {
     birthday: Date | null;
     baptism: boolean;
     baptism_date: Date | null;
+    blood: string | null;
     user_image: string | null;
     country_id: number | null;
     union_id: number | null;
@@ -140,8 +190,10 @@ type ClubHierarchyRecord = {
 
 type ClubAssignmentRecord = {
   assignment_id: string;
+  ecclesiastical_year_id: number;
+  active: boolean;
   status: string | null;
-  start_date: Date | null;
+  start_date: Date;
   end_date: Date | null;
   expires_at: Date | null;
   roles: {
@@ -150,6 +202,7 @@ type ClubAssignmentRecord = {
   };
   club_sections?: {
     club_section_id: number;
+    club_type_id: number;
     club_types?: { name: string | null } | null;
     clubs?: ClubHierarchyRecord | null;
   } | null;
@@ -157,10 +210,26 @@ type ClubAssignmentRecord = {
 
 /**
  * Cache key for a user's resolved authorization context.
- * Convention mirrors CATALOG_CACHE_KEYS: `auth:context:{userId}`
+ * Versioned so deployments can bypass stale snapshots produced by older
+ * authorization-resolution semantics. v9 (family Phase 4): cached permission
+ * name sets carried `legal_representative:*`, renamed to `guardianship:*`.
  */
 export const AUTH_CONTEXT_CACHE_KEY = (userId: string): string =>
+  `auth:context:v9:${userId}`;
+
+const LEGACY_AUTH_CONTEXT_CACHE_KEY = (userId: string): string =>
   `auth:context:${userId}`;
+
+const PREVIOUS_AUTH_CONTEXT_CACHE_KEYS = (userId: string): string[] => [
+  `auth:context:v8:${userId}`,
+  `auth:context:v7:${userId}`,
+  `auth:context:v6:${userId}`,
+  `auth:context:v5:${userId}`,
+  `auth:context:v4:${userId}`,
+  `auth:context:v3:${userId}`,
+  `auth:context:v2:${userId}`,
+  LEGACY_AUTH_CONTEXT_CACHE_KEY(userId),
+];
 
 /**
  * TTL for user authorization context — 5 minutes in milliseconds.
@@ -176,6 +245,7 @@ const CLUB_SCOPE_SELECT = {
     select: {
       local_field_id: true,
       name: true,
+      timezone: true,
       unions: {
         select: {
           union_id: true,
@@ -192,13 +262,99 @@ const CLUB_SCOPE_SELECT = {
   },
 } as const;
 
+type AuthContextCacheEnvelope = {
+  calendarRevision: string;
+  payload: ResolvedAuthorizationProfile;
+};
+
+/**
+ * Optional date read back from the cache. `undefined` means "unreadable" (the
+ * whole entry is then discarded); `null` stays null.
+ */
+function reviveOptionalDate(value: unknown): Date | null | undefined {
+  if (value === null || value === undefined) {
+    return null;
+  }
+  return toDateValue(value as Date | string) ?? undefined;
+}
+
+/**
+ * The Redis store (Keyv) serializes the payload as JSON, so every `Date` of a
+ * cache HIT comes back as an ISO string. Callers rely on real Dates
+ * (`ageToday(profile.birthday)`, `expires_at.getTime()`), so turn them back
+ * into Dates here, once, at the cache boundary. Returns null when a date is
+ * unreadable: the caller then treats the entry as a miss and reloads it.
+ */
+export function reviveCachedAuthorizationProfile(
+  payload: ResolvedAuthorizationProfile,
+): ResolvedAuthorizationProfile | null {
+  if (!payload?.profile || !payload.authorization?.grants) {
+    return null;
+  }
+  const birthday = reviveOptionalDate(payload.profile.birthday);
+  const baptismDate = reviveOptionalDate(payload.profile.baptism_date);
+  const createdAt = toDateValue(payload.profile.created_at);
+  if (birthday === undefined || baptismDate === undefined || !createdAt) {
+    return null;
+  }
+
+  const clubAssignments: ClubAuthorizationGrant[] = [];
+  for (const grant of payload.authorization.grants.club_assignments ?? []) {
+    const startDate = reviveOptionalDate(grant.start_date);
+    const endDate = reviveOptionalDate(grant.end_date);
+    const expiresAt = reviveOptionalDate(grant.expires_at);
+    if (
+      startDate === undefined ||
+      endDate === undefined ||
+      expiresAt === undefined
+    ) {
+      return null;
+    }
+    clubAssignments.push({
+      ...grant,
+      ...('start_date' in grant ? { start_date: startDate } : {}),
+      ...('end_date' in grant ? { end_date: endDate } : {}),
+      ...('expires_at' in grant ? { expires_at: expiresAt } : {}),
+    });
+  }
+
+  return {
+    ...payload,
+    profile: {
+      ...payload.profile,
+      birthday,
+      baptism_date: baptismDate,
+      created_at: createdAt,
+    },
+    authorization: {
+      ...payload.authorization,
+      grants: {
+        ...payload.authorization.grants,
+        club_assignments: clubAssignments,
+      },
+    },
+  };
+}
+
 @Injectable()
 export class AuthorizationContextService {
   private readonly logger = new Logger(AuthorizationContextService.name);
 
   constructor(
     private readonly prisma: PrismaService,
+    private readonly hierarchy: InstitutionalHierarchyService,
+    private readonly ecclesiasticalYear: EcclesiasticalYearService,
+    private readonly clubCycleReadiness: ClubCycleReadinessService,
+    private readonly zonedBusinessTime: ZonedBusinessTimeService,
+    @Inject(CLOCK) private readonly clock: Clock,
     @Inject(CACHE_MANAGER) private readonly cacheManager: Cache,
+    private readonly assignmentEffectivity: ClubAssignmentEffectivityPolicy,
+    private readonly temporalContexts: TemporalContextFactory,
+    // Optional + forwardRef: NotificationsService injects this service too,
+    // and several specs build the service without it.
+    @Optional()
+    @Inject(forwardRef(() => NotificationsService))
+    private readonly notifications?: NotificationsService,
   ) {}
 
   /**
@@ -207,41 +363,104 @@ export class AuthorizationContextService {
    * are mutated so that the next request reflects the updated state.
    *
    * Mutation points that MUST call this method:
-   *   - RbacService.assignRoleToUser / removeRoleFromUser / bootstrapAdmin
+   *   - RbacService.assignPermissionToUser / removePermissionFromUser
+   *   - GlobalUserRoleWriteService / RbacService.bootstrapAdmin
    *   - RbacService.assignPermissionsToRole / removePermissionFromRole / syncRolePermissions
-   *     (affects all users that hold the modified role — per-role invalidation is not
-   *      implemented; rely on TTL expiry for role-level permission changes)
+   *     (affects all users that hold the modified role)
    *   - ClubsService.assignRole / updateRoleAssignment / removeRoleAssignment
    *   - MembershipRequestsService.approve / reject
    *   - RequestsService / PostRegistrationService when creating or mutating assignments
    */
   async invalidateUserAuthorizationCache(userId: string): Promise<void> {
-    const key = AUTH_CONTEXT_CACHE_KEY(userId);
+    const keys = [
+      AUTH_CONTEXT_CACHE_KEY(userId),
+      ...PREVIOUS_AUTH_CONTEXT_CACHE_KEYS(userId),
+    ];
+
+    forgetInRequest(`auth-context:${userId}:`);
+    for (const key of keys) {
+      try {
+        await this.cacheManager.del(key);
+        this.logger.debug(`Auth context cache INVALIDATED — ${key}`);
+      } catch (err) {
+        this.logger.warn(
+          `Auth context cache DEL fallido para "${key}": ${this.extractMessage(err)}`,
+        );
+      }
+    }
+
+    // Again: a read that ran during the DEL may have memoized the old value.
+    forgetInRequest(`auth-context:${userId}:`);
+
+    this.publishAuthorizationInvalidation(userId);
+  }
+
+  /**
+   * Silent `authorization` push to the user's devices so the app re-reads
+   * `GET /auth/me` (capabilities, territory, assignable roles). Fire-and-forget:
+   * never awaited by the caller's response, never throws, a no-op when
+   * NotificationsService is absent or the queue (Redis/BullMQ) is down.
+   */
+  private publishAuthorizationInvalidation(userId: string): void {
+    if (!this.notifications) {
+      return;
+    }
     try {
-      await this.cacheManager.del(key);
-      this.logger.debug(`Auth context cache INVALIDATED — ${key}`);
+      void this.notifications
+        .sendSilentToUser({
+          userId,
+          resource: 'authorization',
+          action: 'UPDATED',
+          timestamp: this.clock.now().toISOString(),
+        })
+        .catch((err: unknown) => {
+          this.logger.warn(
+            `Authorization invalidation push fallido para ${userId}: ${this.extractMessage(err)}`,
+          );
+        });
     } catch (err) {
       this.logger.warn(
-        `Auth context cache DEL fallido para "${key}": ${this.extractMessage(err)}`,
+        `Authorization invalidation push fallido para ${userId}: ${this.extractMessage(err)}`,
       );
     }
   }
 
+  /**
+   * Loaded once per HTTP request. Every caller in the request gets the same
+   * object: do not mutate it.
+   */
   async resolveUserAuthorization(
     userId: string,
   ): Promise<ResolvedAuthorizationProfile> {
-    const cacheKey = AUTH_CONTEXT_CACHE_KEY(userId);
+    return memoizeInRequest(`auth-context:${userId}:`, () =>
+      this.loadUserAuthorization(userId),
+    );
+  }
 
-    // ── Cache HIT path ──────────────────────────────────────────────────────
+  private async loadUserAuthorization(
+    userId: string,
+  ): Promise<ResolvedAuthorizationProfile> {
+    const cacheKey = AUTH_CONTEXT_CACHE_KEY(userId);
+    const currentYear = await this.resolveCurrentYearForAuthorization();
+    const calendarRevision = currentYear
+      ? ecclesiasticalCalendarRevision(currentYear)
+      : 'none';
+
     try {
-      const cached =
-        await this.cacheManager.get<ResolvedAuthorizationProfile>(cacheKey);
-      if (cached !== null && cached !== undefined) {
-        this.logger.debug(`Auth context cache HIT  — ${cacheKey}`);
-        return cached;
+      const cached = await this.cacheManager.get<
+        AuthContextCacheEnvelope | ResolvedAuthorizationProfile
+      >(cacheKey);
+      if (this.isFreshEnvelope(cached, calendarRevision)) {
+        const revived = reviveCachedAuthorizationProfile(cached.payload);
+        if (revived) {
+          this.logger.debug(`Auth context cache HIT  — ${cacheKey}`);
+          return revived;
+        }
+        this.logger.warn(
+          `Auth context cache entry with unreadable dates ignored — ${cacheKey}`,
+        );
       }
     } catch (err) {
-      // Redis down or deserialization error — degrade gracefully to DB
       this.logger.warn(
         `Auth context cache GET fallido para "${cacheKey}": ${this.extractMessage(err)}`,
       );
@@ -249,7 +468,6 @@ export class AuthorizationContextService {
 
     this.logger.debug(`Auth context cache MISS — ${cacheKey}`);
 
-    // ── DB query (unchanged) ────────────────────────────────────────────────
     const user = await this.prisma.users.findUnique({
       where: { user_id: userId },
       select: {
@@ -262,6 +480,7 @@ export class AuthorizationContextService {
         birthday: true,
         baptism: true,
         baptism_date: true,
+        blood: true,
         user_image: true,
         country_id: true,
         union_id: true,
@@ -319,9 +538,11 @@ export class AuthorizationContextService {
         },
         club_role_assignments: {
           where: { active: true },
-          orderBy: { start_date: 'desc' },
+          orderBy: CANONICAL_CLUB_ASSIGNMENT_ORDER,
           select: {
             assignment_id: true,
+            ecclesiastical_year_id: true,
+            active: true,
             status: true,
             start_date: true,
             end_date: true,
@@ -344,8 +565,22 @@ export class AuthorizationContextService {
             club_sections: {
               select: {
                 club_section_id: true,
+                club_type_id: true,
                 club_types: { select: { name: true } },
                 clubs: { select: CLUB_SCOPE_SELECT },
+              },
+            },
+          },
+        },
+        users_permissions: {
+          where: {
+            active: true,
+            permissions: { active: true },
+          },
+          select: {
+            permissions: {
+              select: {
+                permission_name: true,
               },
             },
           },
@@ -357,24 +592,36 @@ export class AuthorizationContextService {
       throw new AppUnauthorizedException(ErrorCode.AUTH_CONTEXT_USER_NOT_FOUND);
     }
 
-    const globalScope = this.buildUserScope(user);
+    const globalScope = await this.buildUserScope(user);
     const globalGrants = user.users_roles.map((record) => ({
       role_name: record.roles.role_name,
       permissions: this.collectPermissionNames(record.roles.role_permissions),
       scope: globalScope,
     }));
 
-    // All grants (active + pending) — exposed in authorization.grants.club_assignments
+    const currentYearId = currentYear?.year_id ?? null;
+    const clubIds = (user.club_role_assignments ?? [])
+      .map((assignment) => assignment.club_sections?.clubs?.club_id)
+      .filter((id): id is number => id != null);
+    const cycleReady =
+      currentYearId != null
+        ? await this.clubCycleReadiness.readinessByClub(clubIds, currentYearId)
+        : new Map<number, boolean>();
+
     const clubGrants = (user.club_role_assignments ?? [])
-      .map((assignment) => this.buildClubGrant(assignment))
+      .map((assignment) =>
+        this.buildClubGrant(assignment, currentYearId, cycleReady),
+      )
       .filter((assignment): assignment is ClubAuthorizationGrant =>
         Boolean(assignment),
       );
 
-    // Only status:'active' grants are used for permission resolution and active context
-    const activeClubGrants = clubGrants.filter(
-      (grant) => grant.status === 'active',
-    );
+    // Only status:'active' grants whose ecclesiastical_year_id matches the
+    // current year are used for permission resolution and active context.
+    // Grants from past/future years or with non-active status appear in
+    // grants.club_assignments (with empty permissions) but do NOT contribute
+    // to effective.permissions.
+    const activeClubGrants = clubGrants.filter((grant) => grant.operational);
 
     const persistedActiveAssignmentId =
       user.users_pr?.active_club_assignment_id ?? null;
@@ -389,8 +636,14 @@ export class AuthorizationContextService {
     const globalPermissions = this.uniqueSorted(
       globalGrants.flatMap((grant) => grant.permissions),
     );
+    const directPermissions = this.uniqueSorted(
+      (user.users_permissions ?? [])
+        .map((record) => record.permissions?.permission_name)
+        .filter((name): name is string => Boolean(name)),
+    );
     const effectivePermissions = this.uniqueSorted([
       ...globalPermissions,
+      ...directPermissions,
       ...(activeClubGrant?.permissions ?? []),
     ]);
 
@@ -409,6 +662,7 @@ export class AuthorizationContextService {
         birthday: user.birthday,
         baptism: user.baptism,
         baptism_date: user.baptism_date,
+        blood: this.formatBloodType(user.blood),
         user_image: user.user_image,
         country_id: user.country_id,
         union_id: user.union_id,
@@ -420,6 +674,7 @@ export class AuthorizationContextService {
         grants: {
           global_roles: globalGrants,
           club_assignments: clubGrants,
+          direct_permissions: directPermissions,
         },
         active_assignment: {
           assignment_id: activeClubGrant?.assignment_id ?? null,
@@ -441,7 +696,10 @@ export class AuthorizationContextService {
       },
       legacy: {
         roles: globalGrants.map((grant) => grant.role_name),
-        permissions: globalPermissions,
+        permissions: this.uniqueSorted([
+          ...globalPermissions,
+          ...directPermissions,
+        ]),
         club: activeClubGrant
           ? {
               club_id: activeClubGrant.club.club_id,
@@ -461,12 +719,21 @@ export class AuthorizationContextService {
 
     // ── Cache SET path ──────────────────────────────────────────────────────
     try {
-      await this.cacheManager.set(cacheKey, result, AUTH_CONTEXT_TTL_MS);
-      this.logger.debug(
-        `Auth context cache SET  — ${cacheKey} (TTL ${AUTH_CONTEXT_TTL_MS}ms)`,
+      const ttlMs = this.cacheTtlMs(
+        currentYear,
+        user.club_role_assignments ?? [],
       );
+      if (ttlMs > 0) {
+        const envelope: AuthContextCacheEnvelope = {
+          calendarRevision,
+          payload: result,
+        };
+        await this.cacheManager.set(cacheKey, envelope, ttlMs);
+        this.logger.debug(
+          `Auth context cache SET  — ${cacheKey} (TTL ${ttlMs}ms)`,
+        );
+      }
     } catch (err) {
-      // Redis down — return DB result without caching, degrade gracefully
       this.logger.warn(
         `Auth context cache SET fallido para "${cacheKey}": ${this.extractMessage(err)}`,
       );
@@ -503,66 +770,66 @@ export class AuthorizationContextService {
    * the same request window are cheap.
    */
   async isSuperAdmin(userId: string): Promise<boolean> {
-    return this.hasAnyGlobalRole(userId, ['super-admin']);
+    return this.hasAnyGlobalRole(userId, [GlobalRole.SUPER_ADMIN]);
   }
 
-  async canManageClub(userId: string, clubId: number): Promise<boolean> {
-    const [resolved, club] = await Promise.all([
-      this.resolveUserAuthorization(userId),
-      this.prisma.clubs.findUnique({
-        where: { club_id: clubId },
-        select: {
-          local_field_id: true,
-          local_fields: {
-            select: {
-              union_id: true,
-            },
-          },
-        },
-      }),
-    ]);
-
-    if (!club) {
+  /**
+   * @param resolvedProfile - The caller's already-resolved profile, when the
+   *   caller has it (e.g. PermissionsGuard), to skip resolving it again.
+   */
+  async canManageClub(
+    userId: string,
+    clubId: number,
+    resolvedProfile?: ResolvedAuthorizationProfile,
+  ): Promise<boolean> {
+    const resolved =
+      resolvedProfile ?? (await this.resolveUserAuthorization(userId));
+    let clubScope: HierarchyContext;
+    try {
+      clubScope = await this.hierarchy.resolveCurrent({ clubId });
+    } catch {
       return false;
     }
 
-    const roleNames = new Set(
-      resolved.authorization.grants.global_roles.map((grant) =>
-        grant.role_name.toLowerCase(),
-      ),
-    );
-    const scope = resolved.authorization.effective.scope.global;
-    const localFieldId = scope.local_field?.id;
-    const unionId = scope.union?.id;
+    return this.canAccessHierarchyScope(resolved, clubScope, 'current-write');
+  }
 
-    if (await this.isSuperAdmin(userId)) {
-      return true;
-    }
-
-    const managesByLocalField =
-      typeof localFieldId === 'number' &&
-      localFieldId === club.local_field_id &&
-      (roleNames.has('admin') ||
-        roleNames.has('assistant-admin') ||
-        roleNames.has('coordinator'));
-
-    if (managesByLocalField) {
-      return true;
-    }
-
-    return (
-      typeof unionId === 'number' &&
-      unionId === club.local_fields?.union_id &&
-      (roleNames.has('admin') || roleNames.has('assistant-admin'))
+  canAccessHierarchyScope(
+    resolved: ResolvedAuthorizationProfile,
+    scope: {
+      division_id?: number | null;
+      union_id?: number | null;
+      local_field_id?: number | null;
+    },
+    _policy: 'current-write' | 'historical-read',
+  ): boolean {
+    return actorCanAccessHierarchyScope(
+      resolveActorTerritoryScope(resolved),
+      scope,
     );
   }
 
-  private buildUserScope(user: {
+  async canReadHistoricalScope(
+    userId: string,
+    scope: HierarchyContext,
+  ): Promise<boolean> {
+    const resolved = await this.resolveUserAuthorization(userId);
+    return this.canAccessHierarchyScope(resolved, scope, 'historical-read');
+  }
+
+  private async buildUserScope(user: {
+    union_id?: number | null;
+    local_field_id?: number | null;
     countries?: { country_id: number; name: string | null } | null;
     unions?: { union_id: number; name: string | null } | null;
     local_fields?: { local_field_id: number; name: string | null } | null;
-  }): AuthorizationTerritoryScope {
+  }): Promise<AuthorizationTerritoryScope> {
     const scope: AuthorizationTerritoryScope = {};
+
+    const division = await this.resolveUserDivisionScope(user);
+    if (division) {
+      scope.division = division;
+    }
 
     if (user.countries?.country_id) {
       scope.country = {
@@ -588,28 +855,77 @@ export class AuthorizationContextService {
     return scope;
   }
 
+  private async resolveUserDivisionScope(user: {
+    union_id?: number | null;
+    local_field_id?: number | null;
+  }): Promise<AuthorizationScopeNode | null> {
+    try {
+      const hierarchy = user.local_field_id
+        ? await this.hierarchy.resolveCurrent({
+            localFieldId: user.local_field_id,
+          })
+        : user.union_id
+          ? await this.hierarchy.resolveCurrent({ unionId: user.union_id })
+          : null;
+
+      if (!hierarchy?.division_id) {
+        return null;
+      }
+
+      return {
+        id: hierarchy.division_id,
+        name: hierarchy.division_name ?? null,
+      };
+    } catch (err) {
+      this.logger.warn(
+        `No se pudo resolver division institucional del usuario: ${this.extractMessage(err)}`,
+      );
+      return null;
+    }
+  }
+
   private buildClubGrant(
     assignment: ClubAssignmentRecord,
+    currentYearId: number | null,
+    cycleReady: Map<number, boolean>,
   ): ClubAuthorizationGrant | null {
-    const permissions = this.collectPermissionNames(
-      assignment.roles.role_permissions,
-    );
+    if (assignment.status === 'designated') {
+      return null;
+    }
+
+    const clubId = assignment.club_sections?.clubs?.club_id;
+    const cycleAllows = clubId == null || cycleReady.get(clubId) !== false;
+
+    const isOperational =
+      assignment.status === 'active' &&
+      this.isAssignmentEffective(assignment) &&
+      currentYearId !== null &&
+      assignment.ecclesiastical_year_id === currentYearId &&
+      cycleAllows;
+
+    const permissions = isOperational
+      ? this.collectPermissionNames(assignment.roles.role_permissions)
+      : [];
 
     if (assignment.club_sections?.clubs) {
       return {
         assignment_id: assignment.assignment_id,
         role_name: assignment.roles.role_name,
         permissions,
+        operational: isOperational,
+        ecclesiastical_year_id: assignment.ecclesiastical_year_id,
         club: {
           club_id: assignment.club_sections.clubs.club_id,
           club_name: assignment.club_sections.clubs.name ?? '',
         },
         section: {
           club_section_id: assignment.club_sections.club_section_id,
+          club_type_id: assignment.club_sections.club_type_id,
           club_type_name: assignment.club_sections.club_types?.name ?? null,
         },
         scope: this.buildClubScope(assignment.club_sections.clubs),
-        status: assignment.status ?? 'active',
+        // Use 'inactive' as the null-safe fallback — null status is not active.
+        status: assignment.status ?? 'inactive',
         start_date: assignment.start_date,
         end_date: assignment.end_date,
         expires_at: assignment.expires_at,
@@ -665,6 +981,29 @@ export class AuthorizationContextService {
     );
   }
 
+  /**
+   * Maps the Prisma `blood_type` enum to its human display value.
+   *
+   * Prisma's `@map("A+")` only affects the underlying Postgres value;
+   * the TypeScript client still returns the enum identifier
+   * (`A_POSITIVE`, `O_NEGATIVE`, …). The mobile app expects the
+   * display form (`"A+"`, `"O-"`).
+   */
+  private formatBloodType(value: string | null | undefined): string | null {
+    if (!value) return null;
+    const map: Record<string, string> = {
+      A_POSITIVE: 'A+',
+      A_NEGATIVE: 'A-',
+      B_POSITIVE: 'B+',
+      B_NEGATIVE: 'B-',
+      AB_POSITIVE: 'AB+',
+      AB_NEGATIVE: 'AB-',
+      O_POSITIVE: 'O+',
+      O_NEGATIVE: 'O-',
+    };
+    return map[value] ?? value;
+  }
+
   private toLegacyAssignmentContext(
     assignment: ClubAuthorizationGrant,
   ): LegacyAssignmentContext {
@@ -672,6 +1011,7 @@ export class AuthorizationContextService {
       assignment_id: assignment.assignment_id,
       role_name: assignment.role_name,
       club_section_id: assignment.section.club_section_id,
+      club_type_id: assignment.section.club_type_id,
       club_id: assignment.club.club_id,
       club_name: assignment.club.club_name,
       club_type: assignment.section.club_type_name ?? null,
@@ -680,5 +1020,96 @@ export class AuthorizationContextService {
 
   private extractMessage(err: unknown): string {
     return err instanceof Error ? err.message : String(err);
+  }
+
+  private async resolveCurrentYearForAuthorization(): Promise<EcclesiasticalYear | null> {
+    try {
+      return await this.ecclesiasticalYear.getCurrentYear();
+    } catch (err) {
+      if (
+        err instanceof AppNotFoundException &&
+        err.code === ErrorCode.CLASS_ACTIVE_YEAR_NOT_FOUND
+      ) {
+        this.logger.warn(
+          `No se encontró un año eclesiástico vigente; ninguna asignación de club otorgará permisos. ${this.extractMessage(err)}`,
+        );
+        return null;
+      }
+      throw err;
+    }
+  }
+
+  private isFreshEnvelope(
+    cached:
+      | AuthContextCacheEnvelope
+      | ResolvedAuthorizationProfile
+      | null
+      | undefined,
+    calendarRevision: string,
+  ): cached is AuthContextCacheEnvelope {
+    if (cached == null || typeof cached !== 'object') {
+      return false;
+    }
+    if (!('calendarRevision' in cached) || !('payload' in cached)) {
+      return false;
+    }
+    return cached.calendarRevision === calendarRevision;
+  }
+
+  /**
+   * Vigencia temporal del assignment (inicio, fin, expiracion) evaluada con la
+   * fecha de negocio de SU Campo Local. Toda decision pasa por la policy.
+   */
+  private isAssignmentEffective(assignment: ClubAssignmentRecord): boolean {
+    return this.assignmentEffectivity.isEffective(
+      assignment,
+      this.temporalContextFor(assignment),
+    );
+  }
+
+  private temporalContextFor(assignment: ClubAssignmentRecord) {
+    return this.temporalContexts.forLocalField(
+      toTemporalLocalField(assignment.club_sections?.clubs?.local_fields),
+    );
+  }
+
+  /**
+   * TTL = min(base, fin del anio eclesiastico actual, proxima frontera
+   * temporal (inicio/fin/expiracion) de cualquier assignment cargado).
+   */
+  private cacheTtlMs(
+    currentYear: EcclesiasticalYear | null,
+    assignments: ClubAssignmentRecord[],
+  ): number {
+    let ttl = this.yearBoundaryTtlMs(currentYear);
+    const nowMs = this.clock.now().getTime();
+    for (const assignment of assignments) {
+      const boundary = this.assignmentEffectivity.nextBoundary(
+        assignment,
+        this.temporalContextFor(assignment),
+      );
+      if (boundary) {
+        ttl = Math.min(ttl, boundary.getTime() - nowMs);
+      }
+    }
+    return ttl;
+  }
+
+  private yearBoundaryTtlMs(currentYear: EcclesiasticalYear | null): number {
+    if (currentYear == null) {
+      return AUTH_CONTEXT_TTL_MS;
+    }
+    const endDate = currentYear.end_date
+      .toISOString()
+      .slice(0, 10) as BusinessDate;
+    const boundary = this.zonedBusinessTime.startOfNextBusinessDate(
+      endDate,
+      ECCLESIASTICAL_YEAR_TIMEZONE,
+    );
+    const remaining = boundary.getTime() - this.clock.now().getTime();
+    if (remaining <= 0) {
+      return 0;
+    }
+    return Math.min(AUTH_CONTEXT_TTL_MS, remaining);
   }
 }

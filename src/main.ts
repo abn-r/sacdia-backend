@@ -5,8 +5,9 @@
 // skipped even when REDIS_URL is present in .env.
 import 'dotenv/config';
 import { NestFactory } from '@nestjs/core';
-import { VersioningType } from '@nestjs/common';
-import { I18nValidationPipe, I18nValidationExceptionFilter } from 'nestjs-i18n';
+import { Logger as NestLogger, VersioningType } from '@nestjs/common';
+import { I18nValidationPipe } from 'nestjs-i18n';
+import { createValidationExceptionFilter } from './common/validation/validation-exception-filter';
 import { NestExpressApplication } from '@nestjs/platform-express';
 import { SwaggerModule, DocumentBuilder } from '@nestjs/swagger';
 import { Logger } from 'nestjs-pino';
@@ -16,8 +17,17 @@ import * as Sentry from '@sentry/node';
 import { AppModule } from './app.module';
 import { timeoutMiddleware } from './common/middleware/timeout.middleware';
 import { SanitizePipe } from './common/pipes/sanitize.pipe';
-import { AuditInterceptor } from './common/interceptors/audit.interceptor';
+import { auditContextMiddleware } from './audit-logs/audit-request-context';
+import { requestMemoMiddleware } from './common/context/request-memo';
 import { SentryInterceptor } from './common/interceptors/sentry.interceptor';
+import { GLOBAL_VALIDATION_PIPE_OPTIONS } from './config/i18n-validation-details';
+import {
+  jsonBodyLimitForPath,
+  urlencodedBodyLimitForPath,
+} from './config/request-body-limits';
+import { resolveTrustProxyHops } from './config/trust-proxy';
+import { buildCorsOriginCallback } from './config/cors.config';
+import express from 'express';
 // NOTE: HttpExceptionFilter and AllExceptionsFilter are registered via APP_FILTER
 // in CommonModule so they receive I18nService via DI. Do NOT use useGlobalFilters()
 // here — that would instantiate them without injection and break i18n.
@@ -52,13 +62,25 @@ async function bootstrap() {
       'x-session-token',
       'x-refresh-token',
       'x-bootstrap-secret',
+      'x-sacdia-proxy-secret',
     ]);
     const SENSITIVE_BODY_FIELDS = new Set([
       'password',
+      // Login identifier (email or supervised login handle) and the handle.
+      'identifier',
+      'login_handle',
+      // Device pairing token (QR) and its deep-link payload.
+      'pairing_token',
+      'qr_payload',
       'refresh_token',
       'refreshToken',
       'access_token',
       'accessToken',
+      'idToken',
+      'id_token',
+      'nonce',
+      'authorizationCode',
+      'authorization_code',
       'blood',
       'birthday',
       'allergies',
@@ -74,7 +96,6 @@ async function bootstrap() {
         process.env.RENDER_GIT_COMMIT ||
         undefined,
       tracesSampleRate: process.env.NODE_ENV === 'production' ? 0.1 : 1.0,
-      profilesSampleRate: process.env.NODE_ENV === 'production' ? 0.1 : 1.0,
       beforeSend(event) {
         // Strip sensitive request headers
         if (event.request?.headers) {
@@ -131,15 +152,19 @@ async function bootstrap() {
     bufferLogs: true,
   });
   app.useLogger(app.get(Logger));
+  // Run the shutdown lifecycle on SIGTERM/SIGINT (Render deploys and
+  // restarts): queue workers drain their in-flight job, then the DB pool and
+  // Redis connections close. Without it a deploy behaved like a crash.
+  app.enableShutdownHooks();
 
   // ==========================================
   // TRUST PROXY — Client IP detection behind reverse proxies
   // ==========================================
-  // Must be set BEFORE any middleware that reads the client IP (helmet, throttler, etc.)
-  // Without this, ThrottlerGuard sees the proxy IP for all requests, making per-IP rate
-  // limiting completely ineffective when running behind Vercel / nginx / load balancers.
-  // Value 1 means: trust exactly one hop (the immediate upstream proxy).
-  app.set('trust proxy', 1);
+  // Must be set BEFORE any middleware that reads the client IP (helmet, throttler, etc.).
+  // Never `true`: leftmost X-Forwarded-For is client-spoofable.
+  // Production default is 1 (Render rewrites XFF; see resolveTrustProxyHops).
+  // Unauthenticated throttle keys on req.ip after this setting.
+  app.set('trust proxy', resolveTrustProxyHops());
 
   // ==========================================
   // SEGURIDAD - Helmet (Security Headers)
@@ -188,37 +213,76 @@ async function bootstrap() {
   app.use(timeoutMiddleware);
 
   // ==========================================
+  // AUDITORÍA - Request Context (AsyncLocalStorage)
+  // ==========================================
+  // Opens the per-request audit context (correlation_id + dedup flag) that
+  // HttpAuditInterceptor, AuditLogsService and CriticalAuditWriterService
+  // share. Must wrap the whole request, hence middleware — an interceptor's
+  // ALS scope would not cover the controller handler execution.
+  app.use(auditContextMiddleware);
+
+  // Per-request memo: permissions and coordinator scope are looked up once per
+  // request even when several guards and services ask for them.
+  app.use(requestMemoMiddleware);
+
+  // ==========================================
   // SEGURIDAD - Request Size Limits
   // ==========================================
-  app.useBodyParser('json', { limit: '10mb' });
-  app.useBodyParser('urlencoded', { extended: true, limit: '10mb' });
-  // Multipart/form-data size limits live in AppModule via MulterModule.register().
+  // JSON/urlencoded default 512kb (SEC-009). Rare admin catalog writes may use
+  // 10mb via request-body-limits.ts. Multipart uploads use MulterModule (10mb).
   // Do NOT add a raw body parser for multipart here — it consumes the stream
   // before Multer can parse boundaries, causing "Unexpected end of form" 400s.
+  app.use((req, res, next) => {
+    express.json({ limit: jsonBodyLimitForPath(req.path) })(req, res, (err) => {
+      if (err) {
+        next(err);
+        return;
+      }
+      express.urlencoded({
+        extended: true,
+        limit: urlencodedBodyLimitForPath(req.path),
+      })(req, res, next);
+    });
+  });
 
   // ==========================================
   // CORS
   // ==========================================
-  const allowedOrigins = process.env.ALLOWED_ORIGINS?.split(',') || [
-    'http://localhost:5173',
-    'http://localhost:3000',
-  ];
+  const isProduction = process.env.NODE_ENV === 'production';
+  const envOrigins = process.env.ALLOWED_ORIGINS?.split(',')
+    .map((o) => o.trim())
+    .filter(Boolean);
+  // Localhost fallbacks exist only outside production. In production the Joi
+  // env schema already requires ALLOWED_ORIGINS; the guard below covers
+  // degenerate values (e.g. ",") that survive the schema.
+  if (isProduction && (!envOrigins || envOrigins.length === 0)) {
+    throw new Error(
+      'ALLOWED_ORIGINS must contain at least one origin in production',
+    );
+  }
+  const defaultOrigins = isProduction
+    ? []
+    : ['http://localhost:5173', 'http://localhost:3000'];
+  // In non-production, always allow common local admin dev ports so worktree
+  // setups (3001 main, 3002 worktree) work without touching .env.
+  const localDevOrigins = isProduction
+    ? []
+    : ['http://localhost:3001', 'http://localhost:3002'];
+  const allowedOrigins = Array.from(
+    new Set([
+      ...(envOrigins && envOrigins.length > 0 ? envOrigins : defaultOrigins),
+      ...localDevOrigins,
+    ]),
+  );
 
   app.enableCors({
-    origin: (origin, callback) => {
-      // Allow requests without an Origin header (health checks, server-to-server,
-      // curl, mobile clients). CORS is a browser-only mechanism — non-browser
-      // requests never send Origin, so blocking them here only breaks health
-      // checks and legitimate API consumers. Auth is enforced by JWT guards.
-      if (!origin || allowedOrigins.includes(origin)) {
-        callback(null, true);
-      } else {
-        callback(new Error('Not allowed by CORS'));
-      }
-    },
+    // Disallowed origins get no CORS headers (browser blocks) instead of an
+    // Error that Express would turn into a logged 500 on the preflight.
+    origin: buildCorsOriginCallback(allowedOrigins, new NestLogger('Cors')),
     methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
     credentials: true,
     allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With'],
+    exposedHeaders: ['Content-Disposition'],
     maxAge: 3600,
   });
 
@@ -230,11 +294,7 @@ async function bootstrap() {
   // below can translate class-validator messages via nestjs-i18n.
   app.useGlobalPipes(
     new SanitizePipe(), // XSS Sanitization
-    new I18nValidationPipe({
-      whitelist: true,
-      transform: true,
-      forbidNonWhitelisted: true,
-    }),
+    new I18nValidationPipe(GLOBAL_VALIDATION_PIPE_OPTIONS),
   );
 
   // ==========================================
@@ -244,7 +304,9 @@ async function bootstrap() {
   // does NOT require injected services — it reads I18nContext from the CLS store
   // populated by nestjs-i18n middleware. Catches I18nValidationException thrown by
   // I18nValidationPipe and returns translated field-level messages.
-  app.useGlobalFilters(new I18nValidationExceptionFilter({ detailedErrors: true }));
+  // Body: { code: VALIDATION_FAILED, message: string[], errors: [{ field, message }] }.
+  // Constraint names are only added outside production; rejected values never.
+  app.useGlobalFilters(createValidationExceptionFilter());
 
   // ==========================================
   // SEGURIDAD - Global Filters (Exception Handling)
@@ -256,12 +318,13 @@ async function bootstrap() {
   // DO NOT call app.useGlobalFilters() here — it bypasses DI and breaks i18n injection.
 
   // ==========================================
-  // AUDITORÍA - Global Interceptors
+  // AUDITORÍA / OBSERVABILIDAD - Global Interceptors
   // ==========================================
-  app.useGlobalInterceptors(
-    new AuditInterceptor(),
-    ...(sentryEnabled ? [new SentryInterceptor()] : []),
-  );
+  // HttpAuditInterceptor is registered via APP_INTERCEPTOR in AuditLogsModule
+  // (needs AuditLogsService through DI). Only Sentry is registered here.
+  if (sentryEnabled) {
+    app.useGlobalInterceptors(new SentryInterceptor());
+  }
 
   // ==========================================
   // API Prefix + Versioning (URI-based)
@@ -310,7 +373,6 @@ Los endpoints de listado soportan: \`?page=1&limit=20\`
       .addTag('auth', 'Autenticación y registro')
       .addTag('users', 'Gestión de usuarios')
       .addTag('emergency-contacts', 'Contactos de emergencia')
-      .addTag('legal-representatives', 'Representantes legales')
       .addTag('post-registration', 'Post-registro y onboarding')
       .addTag('catalogs', 'Catálogos de referencia')
       .addTag('clubs', 'Gestión de clubes')
@@ -350,4 +412,10 @@ Los endpoints de listado soportan: \`?page=1&limit=20\`
   console.log(`📍 Base URL: http://localhost:${port}/api/v1`);
   console.log(`🔒 Security: Helmet, Rate Limiting, Compression enabled`);
 }
-bootstrap().catch(console.error);
+bootstrap().catch((error: unknown) => {
+  // A failed bootstrap must not leave a zombie process with no listening
+  // port: exit non-zero so the platform (Render) restarts it and reports the
+  // real failure instead of "No open ports detected".
+  console.error('Bootstrap failed; exiting with code 1', error);
+  process.exit(1);
+});

@@ -1,10 +1,24 @@
 import { Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import type { ThrottlerModuleOptions } from '@nestjs/throttler';
+import type {
+  ThrottlerModuleOptions,
+  ThrottlerOptions,
+} from '@nestjs/throttler';
+import { withTimeout } from '../common/utils/with-timeout';
 import { isPlaceholderUrl } from './bullmq.config';
-import { RedisThrottlerStorage } from './redis-throttler.storage';
+import {
+  isRedisBootOptional,
+  resolveThrottlerFallback,
+} from './redis-degraded.config';
+import {
+  RedisThrottlerStorage,
+  type RedisThrottlerStorageOptions,
+} from './redis-throttler.storage';
 
 const logger = new Logger('ThrottlerConfig');
+
+/** Upper bound for the boot-time Redis readiness check (connect + PING). */
+export const THROTTLER_READINESS_TIMEOUT_MS = 5_000;
 
 export const THROTTLER_TIERS = [
   {
@@ -24,21 +38,52 @@ export const THROTTLER_TIERS = [
   },
 ] as const;
 
-type RedisStorageFactory = (redisUrl: string) => RedisThrottlerStorage;
+/** Relaxed limits for local dev (Next.js fires many parallel server fetches). */
+export const THROTTLER_TIERS_DEV = [
+  {
+    name: 'short',
+    ttl: 1000,
+    limit: 30,
+  },
+  {
+    name: 'medium',
+    ttl: 10000,
+    limit: 200,
+  },
+  {
+    name: 'long',
+    ttl: 60000,
+    limit: 1000,
+  },
+] as const;
+
+export function getThrottlerTiers(nodeEnv: string | undefined) {
+  return nodeEnv === 'development' ? THROTTLER_TIERS_DEV : THROTTLER_TIERS;
+}
+
+type RedisStorageFactory = (
+  redisUrl: string,
+  options: RedisThrottlerStorageOptions,
+) => RedisThrottlerStorage;
 type ConfigReader = Pick<ConfigService, 'get'>;
 
 export async function buildThrottlerOptions(
   configService: ConfigReader,
-  createStorage: RedisStorageFactory = (redisUrl) =>
-    new RedisThrottlerStorage(redisUrl),
+  createStorage: RedisStorageFactory = (redisUrl, options) =>
+    new RedisThrottlerStorage(redisUrl, options),
 ): Promise<ThrottlerModuleOptions> {
   const nodeEnv = configService.get<string>('NODE_ENV') ?? 'development';
   const isProduction = nodeEnv === 'production';
+  const throttlers = [...getThrottlerTiers(nodeEnv)];
   const redisUrl = configService.get<string>('REDIS_URL')?.trim();
+  const bootOptional = isRedisBootOptional(
+    configService.get('REDIS_BOOT_OPTIONAL'),
+  );
 
   if (!redisUrl || isPlaceholderUrl(redisUrl)) {
     return handleRedisUnavailable(
       isProduction,
+      throttlers,
       'REDIS_URL is required for distributed rate limiting in production.',
     );
   }
@@ -46,23 +91,44 @@ export async function buildThrottlerOptions(
   if (!isValidRedisUrl(redisUrl)) {
     return handleRedisUnavailable(
       isProduction,
+      throttlers,
       'REDIS_URL must be a valid redis:// or rediss:// URL for rate limiting.',
     );
   }
 
-  const storage = createStorage(redisUrl);
+  const storage = createStorage(redisUrl, {
+    fallback: resolveThrottlerFallback(
+      configService.get('THROTTLER_REDIS_FALLBACK'),
+      configService.get('THROTTLER_FAIL_OPEN'),
+    ),
+  });
 
   try {
-    await storage.assertReady();
+    await withTimeout(
+      storage.assertReady(),
+      THROTTLER_READINESS_TIMEOUT_MS,
+      `Redis throttler readiness check timed out after ${THROTTLER_READINESS_TIMEOUT_MS} ms`,
+    );
     logger.log('Using Redis-backed distributed throttler storage');
     return {
-      throttlers: [...THROTTLER_TIERS],
+      throttlers,
       storage,
     };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
+    if (isProduction && bootOptional) {
+      // REDIS_BOOT_OPTIONAL: keep the Redis storage. Its client keeps
+      // reconnecting in the background, so distributed throttling resumes on
+      // its own once Redis returns; until then the runtime degraded policy
+      // (closed / memory / open) applies per request.
+      logger.error(
+        `Redis throttler connection failed: ${message}. REDIS_BOOT_OPTIONAL=true: starting anyway; the Redis client keeps reconnecting in the background.`,
+      );
+      return { throttlers, storage };
+    }
     return handleRedisUnavailable(
       isProduction,
+      throttlers,
       `Redis throttler connection failed: ${message}`,
     );
   }
@@ -70,6 +136,7 @@ export async function buildThrottlerOptions(
 
 function handleRedisUnavailable(
   isProduction: boolean,
+  throttlers: ThrottlerOptions[],
   message: string,
 ): ThrottlerModuleOptions {
   if (isProduction) {
@@ -77,7 +144,7 @@ function handleRedisUnavailable(
   }
 
   logger.warn(`${message} Falling back to in-memory throttler storage.`);
-  return [...THROTTLER_TIERS];
+  return throttlers;
 }
 
 function isValidRedisUrl(redisUrl: string): boolean {

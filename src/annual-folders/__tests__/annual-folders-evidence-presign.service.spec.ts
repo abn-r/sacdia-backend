@@ -1,5 +1,6 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { AnnualFoldersService } from '../annual-folders.service';
+import { AuthorizationContextService } from '../../common/services/authorization-context.service';
 import { PrismaService } from '../../prisma/prisma.service';
 import {
   FILE_STORAGE_SERVICE,
@@ -32,9 +33,19 @@ const SIGNED_URL = 'signed://presigned-url';
 const mockEvidenceClubChain = {
   annual_folder: {
     club_enrollment: {
+      club_section_id: 163,
       club_section: {
         clubs: { club_id: 10 },
       },
+    },
+  },
+};
+
+const mockFolderClubChain = {
+  club_enrollment: {
+    club_section_id: 163,
+    club_section: {
+      clubs: { club_id: 10 },
     },
   },
 };
@@ -43,6 +54,7 @@ const mockEvidenceClubChain = {
 const mockEvidenceTerritoryChain = {
   annual_folder: {
     club_enrollment: {
+      club_section_id: 163,
       club_section: {
         clubs: {
           club_id: 10,
@@ -108,12 +120,16 @@ const mockPrismaService = {
     findFirst: jest.fn(),
   },
   annual_folder_evidences: {
+    count: jest.fn(),
     findUnique: jest.fn(),
     create: jest.fn(),
     update: jest.fn(),
   },
   // super-admin bypass for assertEvidenceClubAccess / assertEvidenceTerritoryAccess
   users_roles: {
+    findFirst: jest.fn(),
+  },
+  club_role_assignments: {
     findFirst: jest.fn(),
   },
 };
@@ -134,6 +150,7 @@ describe('AnnualFoldersService — single-evidence presign', () => {
         AnnualFoldersService,
         { provide: PrismaService, useValue: mockPrismaService },
         { provide: FILE_STORAGE_SERVICE, useValue: mockFileStorageService },
+        { provide: AuthorizationContextService, useValue: {} },
       ],
     }).compile();
 
@@ -150,15 +167,17 @@ describe('AnnualFoldersService — single-evidence presign', () => {
   // ================================================================
   describe('uploadEvidence', () => {
     beforeEach(() => {
-      mockPrismaService.annual_folders.findUnique.mockResolvedValue(
-        mockOpenFolder,
-      );
+      mockPrismaService.annual_folders.findUnique
+        .mockResolvedValueOnce(mockFolderClubChain)
+        .mockResolvedValue(mockOpenFolder);
       mockPrismaService.folder_template_sections.findFirst.mockResolvedValue(
         mockSection,
       );
       mockFileStorageService.upload.mockResolvedValue({ url: RAW_KEY });
+      mockPrismaService.annual_folder_evidences.count.mockResolvedValue(0);
       mockPrismaService.annual_folder_evidences.create.mockResolvedValue({
         ...mockCreatedEvidence,
+        file_name: 'Evidencia 01.pdf',
       });
     });
 
@@ -177,6 +196,23 @@ describe('AnnualFoldersService — single-evidence presign', () => {
         StorageBucketAlias.EVIDENCE_FILES,
         RAW_KEY,
       );
+      expect(
+        mockPrismaService.annual_folder_evidences.count,
+      ).toHaveBeenCalledWith({
+        where: {
+          annual_folder_id: FOLDER_ID,
+          section_id: SECTION_ID,
+        },
+      });
+      expect(
+        mockPrismaService.annual_folder_evidences.create,
+      ).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            file_name: 'Evidencia 01.pdf',
+          }),
+        }),
+      );
       expect(result.file_url).toBe(SIGNED_URL);
     });
 
@@ -194,6 +230,32 @@ describe('AnnualFoldersService — single-evidence presign', () => {
       );
 
       expect(result.file_url).toBe(RAW_KEY);
+    });
+
+    it('rejects cross-club upload before R2 upload or evidence creation', async () => {
+      mockPrismaService.annual_folders.findUnique.mockReset();
+      mockPrismaService.annual_folders.findUnique.mockResolvedValue(
+        mockFolderClubChain,
+      );
+      mockPrismaService.users_roles.findFirst.mockResolvedValue(null);
+      mockPrismaService.club_role_assignments.findFirst.mockResolvedValue(null);
+
+      await expect(
+        service.uploadEvidence(
+          FOLDER_ID,
+          SECTION_ID,
+          { notes: undefined },
+          USER_ID,
+          mockMulterFile,
+        ),
+      ).rejects.toMatchObject({
+        code: 'ANNUAL_FOLDER_FOLDER_ACCESS_DENIED',
+      });
+
+      expect(mockFileStorageService.upload).not.toHaveBeenCalled();
+      expect(
+        mockPrismaService.annual_folder_evidences.create,
+      ).not.toHaveBeenCalled();
     });
   });
 

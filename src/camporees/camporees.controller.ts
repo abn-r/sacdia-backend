@@ -1,4 +1,8 @@
 import {
+  CamporeeDivisionClubRouteGuard,
+  CamporeeDivisionReadOnlyGuard,
+} from '../common/guards/camporee-division-read-only.guard';
+import {
   Controller,
   Get,
   Post,
@@ -8,15 +12,25 @@ import {
   Query,
   Body,
   ParseIntPipe,
-  ParseUUIDPipe,
   UseGuards,
+  UseInterceptors,
+  UploadedFile,
   Request,
 } from '@nestjs/common';
+import { ParseUuidParamPipe } from '../common/pipes/parse-uuid-param.pipe';
+import { FileInterceptor } from '@nestjs/platform-express';
+import { DEFAULT_UPLOAD_OPTIONS } from '../common/constants/upload-limits.constants';
+import {
+  FileValidationPipe,
+  ALLOWED_MIME_TYPES,
+} from '../common/pipes/file-validation.pipe';
 import {
   ApiTags,
   ApiOperation,
   ApiResponse,
   ApiBearerAuth,
+  ApiBody,
+  ApiConsumes,
   ApiParam,
   ApiQuery,
 } from '@nestjs/swagger';
@@ -39,9 +53,10 @@ import {
   UpdatePaymentDto,
   RejectEnrollmentDto,
   CamporeeStatusQueryDto,
-  UnionMembersPaginationDto,
-  CamporeeMembersPaginationDto,
+  UnionMembersListQueryDto,
+  CamporeeMembersListQueryDto,
 } from './dto';
+import { CamporeeSectionRegistrationDto } from './dto/camporee-section-registration.dto';
 
 @ApiTags('camporees')
 @Controller('camporees')
@@ -65,14 +80,27 @@ export class CamporeesController {
   @ApiQuery({ name: 'active', required: false, type: Boolean })
   @ApiQuery({ name: 'page', required: false, type: Number })
   @ApiQuery({ name: 'limit', required: false, type: Number })
+  @ApiQuery({
+    name: 'club_type_id',
+    required: false,
+    type: Number,
+    description:
+      '1=Aventureros, 2=Conquistadores, 3=Guías Mayores. Omítelo para el catálogo completo dentro del alcance.',
+  })
   @RequirePermissions('camporees:read')
   @AuthorizationResource({ type: 'active_assignment' })
-  @ApiResponse({ status: 200, description: 'Lista paginada de camporees' })
+  @ApiResponse({
+    status: 200,
+    description:
+      'Lista paginada de camporees. Cada fila incluye `phase` (calculada): preparation | registration_open | registration_closed | in_progress | finished',
+  })
   async findAll(
     @Request() req: any,
     @Query('active') active?: string,
     @Query('page', new ParseIntPipe({ optional: true })) page?: number,
     @Query('limit', new ParseIntPipe({ optional: true })) limit?: number,
+    @Query('club_type_id', new ParseIntPipe({ optional: true }))
+    clubTypeId?: number,
   ) {
     const pagination = new PaginationDto();
     if (page) pagination.page = page;
@@ -82,6 +110,7 @@ export class CamporeesController {
       {
         active:
           active === 'true' ? true : active === 'false' ? false : undefined,
+        clubTypeId,
       },
       pagination,
       req.authorization,
@@ -106,7 +135,8 @@ export class CamporeesController {
   @AuthorizationResource({ type: 'active_assignment' })
   @ApiResponse({
     status: 200,
-    description: 'Lista paginada de camporees de unión',
+    description:
+      'Lista paginada de camporees de unión. Cada fila incluye `phase` (calculada): preparation | registration_open | registration_closed | in_progress | finished',
   })
   async findAllUnion(
     @Request() req: any,
@@ -136,8 +166,12 @@ export class CamporeesController {
   @ApiOperation({ summary: 'Obtener camporee de unión por ID' })
   @ApiParam({ name: 'camporeeId', type: Number })
   @RequirePermissions('camporees:read')
-  @AuthorizationResource({ type: 'active_assignment' })
-  @ApiResponse({ status: 200, description: 'Camporee de unión encontrado' })
+  @AuthorizationResource({ type: 'union_camporee', idParam: 'camporeeId' })
+  @ApiResponse({
+    status: 200,
+    description:
+      'Camporee de unión encontrado. Incluye `phase` (calculada): preparation | registration_open | registration_closed | in_progress | finished',
+  })
   @ApiResponse({
     status: 404,
     description: 'Camporee de unión no encontrado',
@@ -147,6 +181,7 @@ export class CamporeesController {
   }
 
   @Post('union')
+  @UseGuards(CamporeeDivisionReadOnlyGuard)
   @RequirePermissions('camporees:create')
   @AuthorizationResource({ type: 'active_assignment' })
   @ApiOperation({
@@ -165,8 +200,15 @@ export class CamporeesController {
   }
 
   @Patch('union/:camporeeId')
+  @UseGuards(CamporeeDivisionReadOnlyGuard)
   @RequirePermissions('camporees:update')
-  @AuthorizationResource({ type: 'active_assignment' })
+  @AuthorizationResource({
+    type: 'active_assignment',
+    bind: [
+      { kind: 'union_camporee', source: 'param', field: 'camporeeId' },
+      { kind: 'union', source: 'body', field: 'union_id', optional: true },
+    ],
+  })
   @ApiOperation({ summary: 'Actualizar camporee de unión' })
   @ApiParam({ name: 'camporeeId', type: Number })
   @ApiResponse({ status: 200, description: 'Camporee de unión actualizado' })
@@ -177,13 +219,18 @@ export class CamporeesController {
   async updateUnion(
     @Param('camporeeId', ParseIntPipe) camporeeId: number,
     @Body() dto: UpdateUnionCamporeeDto,
+    @Request() req: any,
   ) {
-    return this.camporeesService.updateUnion(camporeeId, dto);
+    return this.camporeesService.updateUnion(camporeeId, dto, req.user.sub);
   }
 
   @Delete('union/:camporeeId')
+  @UseGuards(CamporeeDivisionReadOnlyGuard)
   @RequirePermissions('camporees:delete')
-  @AuthorizationResource({ type: 'active_assignment' })
+  @AuthorizationResource({
+    type: 'active_assignment',
+    bind: [{ kind: 'union_camporee', source: 'param', field: 'camporeeId' }],
+  })
   @ApiOperation({ summary: 'Desactivar camporee de unión' })
   @ApiParam({ name: 'camporeeId', type: Number })
   @ApiResponse({
@@ -203,6 +250,7 @@ export class CamporeesController {
   // ========================================
 
   @Post('union/:camporeeId/clubs')
+  @UseGuards(CamporeeDivisionClubRouteGuard)
   @RequirePermissions('attendance:manage')
   @AuthorizationResource({ type: 'union_camporee', idParam: 'camporeeId' })
   @ApiOperation({
@@ -258,6 +306,7 @@ export class CamporeesController {
   }
 
   @Delete('union/:camporeeId/clubs/:camporeeClubId')
+  @UseGuards(CamporeeDivisionClubRouteGuard)
   @RequirePermissions('attendance:manage')
   @AuthorizationResource({ type: 'union_camporee', idParam: 'camporeeId' })
   @ApiOperation({
@@ -284,6 +333,7 @@ export class CamporeesController {
   // ========================================
 
   @Post('union/:camporeeId/register')
+  @UseGuards(CamporeeDivisionClubRouteGuard)
   @RequirePermissions('attendance:manage')
   @AuthorizationResource({ type: 'union_camporee', idParam: 'camporeeId' })
   @ApiOperation({
@@ -339,17 +389,17 @@ export class CamporeesController {
   @ApiResponse({ status: 404, description: 'Camporee de unión no encontrado' })
   async getUnionMembers(
     @Param('camporeeId', ParseIntPipe) camporeeId: number,
-    @Query() query: CamporeeStatusQueryDto,
-    @Query() pagination: UnionMembersPaginationDto,
+    @Query() query: UnionMembersListQueryDto,
   ) {
     return this.camporeesService.getUnionMembers(
       camporeeId,
       query.status,
-      pagination,
+      query,
     );
   }
 
   @Delete('union/:camporeeId/members/:userId')
+  @UseGuards(CamporeeDivisionClubRouteGuard)
   @RequirePermissions('attendance:manage')
   @AuthorizationResource({ type: 'union_camporee', idParam: 'camporeeId' })
   @ApiOperation({
@@ -362,7 +412,7 @@ export class CamporeesController {
   @ApiResponse({ status: 404, description: 'Registro no encontrado' })
   async removeUnionMember(
     @Param('camporeeId', ParseIntPipe) camporeeId: number,
-    @Param('userId', ParseUUIDPipe) userId: string,
+    @Param('userId', ParseUuidParamPipe) userId: string,
   ) {
     return this.camporeesService.removeUnionMember(camporeeId, userId);
   }
@@ -372,6 +422,7 @@ export class CamporeesController {
   // ========================================
 
   @Post('union/:camporeeId/members/:memberId/payments')
+  @UseGuards(CamporeeDivisionClubRouteGuard)
   @RequirePermissions('attendance:manage')
   @AuthorizationResource({ type: 'union_camporee', idParam: 'camporeeId' })
   @ApiOperation({
@@ -496,6 +547,7 @@ export class CamporeesController {
   }
 
   @Patch('union/:camporeeId/clubs/:camporeeClubId/approve')
+  @UseGuards(CamporeeDivisionReadOnlyGuard)
   @RequirePermissions('attendance:approve_late')
   @AuthorizationResource({ type: 'union_camporee', idParam: 'camporeeId' })
   @ApiOperation({
@@ -518,6 +570,7 @@ export class CamporeesController {
   }
 
   @Patch('union/:camporeeId/clubs/:camporeeClubId/reject')
+  @UseGuards(CamporeeDivisionReadOnlyGuard)
   @RequirePermissions('attendance:approve_late')
   @AuthorizationResource({ type: 'union_camporee', idParam: 'camporeeId' })
   @ApiOperation({
@@ -542,6 +595,7 @@ export class CamporeesController {
   }
 
   @Patch('union/:camporeeId/members/:camporeeMemberId/approve')
+  @UseGuards(CamporeeDivisionReadOnlyGuard)
   @RequirePermissions('attendance:approve_late')
   @AuthorizationResource({ type: 'union_camporee', idParam: 'camporeeId' })
   @ApiOperation({
@@ -564,6 +618,7 @@ export class CamporeesController {
   }
 
   @Patch('union/:camporeeId/members/:camporeeMemberId/reject')
+  @UseGuards(CamporeeDivisionReadOnlyGuard)
   @RequirePermissions('attendance:approve_late')
   @AuthorizationResource({ type: 'union_camporee', idParam: 'camporeeId' })
   @ApiOperation({
@@ -609,6 +664,7 @@ export class CamporeesController {
   }
 
   @Patch(':camporeeId/clubs/:camporeeClubId/approve')
+  @UseGuards(CamporeeDivisionReadOnlyGuard)
   @RequirePermissions('attendance:approve_late')
   @AuthorizationResource({ type: 'camporee', idParam: 'camporeeId' })
   @ApiOperation({ summary: 'Aprobar inscripción tardía de club' })
@@ -629,6 +685,7 @@ export class CamporeesController {
   }
 
   @Patch(':camporeeId/clubs/:camporeeClubId/reject')
+  @UseGuards(CamporeeDivisionReadOnlyGuard)
   @RequirePermissions('attendance:approve_late')
   @AuthorizationResource({ type: 'camporee', idParam: 'camporeeId' })
   @ApiOperation({ summary: 'Rechazar inscripción tardía de club' })
@@ -651,6 +708,7 @@ export class CamporeesController {
   }
 
   @Patch(':camporeeId/members/:camporeeMemberId/approve')
+  @UseGuards(CamporeeDivisionReadOnlyGuard)
   @RequirePermissions('attendance:approve_late')
   @AuthorizationResource({ type: 'camporee', idParam: 'camporeeId' })
   @ApiOperation({ summary: 'Aprobar inscripción tardía de miembro' })
@@ -671,6 +729,7 @@ export class CamporeesController {
   }
 
   @Patch(':camporeeId/members/:camporeeMemberId/reject')
+  @UseGuards(CamporeeDivisionReadOnlyGuard)
   @RequirePermissions('attendance:approve_late')
   @AuthorizationResource({ type: 'camporee', idParam: 'camporeeId' })
   @ApiOperation({ summary: 'Rechazar inscripción tardía de miembro' })
@@ -696,18 +755,77 @@ export class CamporeesController {
   // LOCAL CAMPOREES (detail)
   // ========================================
 
+  @Get(':camporeeId/section-registration')
+  @RequirePermissions('camporees:read')
+  @AuthorizationResource({ type: 'camporee', idParam: 'camporeeId' })
+  @ApiOperation({
+    summary: 'Consultar inscripción de la sección activa',
+    description:
+      'Obtiene el estado contextual de inscripción al camporee para la sección activa del actor autenticado.',
+  })
+  @ApiParam({ name: 'camporeeId', type: Number })
+  @ApiResponse({
+    status: 200,
+    description: 'Estado contextual de inscripción de la sección activa',
+    type: CamporeeSectionRegistrationDto,
+  })
+  @ApiResponse({ status: 404, description: 'Camporee no encontrado' })
+  async getActiveSectionRegistration(
+    @Param('camporeeId', ParseIntPipe) camporeeId: number,
+    @Request() req: any,
+  ): Promise<CamporeeSectionRegistrationDto> {
+    return this.camporeesService.getActiveSectionRegistration(
+      camporeeId,
+      req.user.sub,
+      req.authorization,
+    );
+  }
+
+  @Post(':camporeeId/section-registration')
+  @RequirePermissions('camporees:register_active_section')
+  @AuthorizationResource({ type: 'camporee', idParam: 'camporeeId' })
+  @ApiOperation({
+    summary: 'Inscribir la sección activa',
+    description:
+      'Inscribe al camporee la sección activa del actor autenticado; no acepta un ID de sección enviado por el cliente.',
+  })
+  @ApiParam({ name: 'camporeeId', type: Number })
+  @ApiResponse({
+    status: 201,
+    description: 'Sección activa inscrita en el camporee',
+    type: CamporeeSectionRegistrationDto,
+  })
+  @ApiResponse({ status: 400, description: 'Inscripción no disponible' })
+  @ApiResponse({ status: 403, description: 'Permisos insuficientes' })
+  @ApiResponse({ status: 404, description: 'Camporee no encontrado' })
+  async registerActiveSection(
+    @Param('camporeeId', ParseIntPipe) camporeeId: number,
+    @Request() req: any,
+  ): Promise<CamporeeSectionRegistrationDto> {
+    return this.camporeesService.registerActiveSection(
+      camporeeId,
+      req.user.sub,
+      req.authorization,
+    );
+  }
+
   @Get(':camporeeId')
   @ApiOperation({ summary: 'Obtener camporee por ID' })
   @ApiParam({ name: 'camporeeId', type: Number })
   @RequirePermissions('camporees:read')
   @AuthorizationResource({ type: 'camporee', idParam: 'camporeeId' })
-  @ApiResponse({ status: 200, description: 'Camporee encontrado' })
+  @ApiResponse({
+    status: 200,
+    description:
+      'Camporee encontrado. Incluye `phase` (calculada): preparation | registration_open | registration_closed | in_progress | finished',
+  })
   @ApiResponse({ status: 404, description: 'Camporee no encontrado' })
   async findOne(@Param('camporeeId', ParseIntPipe) camporeeId: number) {
     return this.camporeesService.findOne(camporeeId);
   }
 
   @Post()
+  @UseGuards(CamporeeDivisionReadOnlyGuard)
   @RequirePermissions('camporees:create')
   @AuthorizationResource({ type: 'active_assignment' })
   @ApiOperation({
@@ -722,6 +840,7 @@ export class CamporeesController {
   }
 
   @Patch(':camporeeId')
+  @UseGuards(CamporeeDivisionReadOnlyGuard)
   @RequirePermissions('camporees:update')
   @AuthorizationResource({ type: 'camporee', idParam: 'camporeeId' })
   @ApiOperation({ summary: 'Actualizar camporee' })
@@ -731,11 +850,13 @@ export class CamporeesController {
   async update(
     @Param('camporeeId', ParseIntPipe) camporeeId: number,
     @Body() dto: UpdateCamporeeDto,
+    @Request() req: any,
   ) {
-    return this.camporeesService.update(camporeeId, dto);
+    return this.camporeesService.update(camporeeId, dto, req.user.sub);
   }
 
   @Delete(':camporeeId')
+  @UseGuards(CamporeeDivisionReadOnlyGuard)
   @RequirePermissions('camporees:delete')
   @AuthorizationResource({ type: 'camporee', idParam: 'camporeeId' })
   @ApiOperation({ summary: 'Desactivar camporee' })
@@ -751,6 +872,7 @@ export class CamporeesController {
   // ========================================
 
   @Post(':camporeeId/register')
+  @UseGuards(CamporeeDivisionClubRouteGuard)
   @RequirePermissions('attendance:manage')
   @AuthorizationResource({ type: 'camporee', idParam: 'camporeeId' })
   @ApiOperation({
@@ -760,12 +882,74 @@ export class CamporeesController {
   @ApiParam({ name: 'camporeeId', type: Number })
   @ApiResponse({ status: 201, description: 'Miembro registrado exitosamente' })
   @ApiResponse({ status: 400, description: 'Error de validación' })
+  @ApiResponse({
+    status: 422,
+    description: 'La sección o el miembro no son elegibles para el registro',
+    schema: {
+      type: 'object',
+      properties: {
+        code: {
+          type: 'string',
+          enum: [
+            'CAMPOREE_SECTION_REGISTRATION_REQUIRED',
+            'CAMPOREE_MEMBER_OUTSIDE_ACTIVE_SECTION',
+          ],
+        },
+      },
+    },
+  })
   @ApiResponse({ status: 404, description: 'Camporee no encontrado' })
   async registerMember(
     @Param('camporeeId', ParseIntPipe) camporeeId: number,
     @Body() dto: RegisterMemberDto,
+    @Request() req: any,
   ) {
-    return this.camporeesService.registerMember(camporeeId, dto);
+    return this.camporeesService.registerMember(
+      camporeeId,
+      dto,
+      req.user.sub,
+      req.authorization,
+    );
+  }
+
+  @Post(':camporeeId/participants')
+  @UseGuards(CamporeeDivisionClubRouteGuard)
+  @RequirePermissions('attendance:manage')
+  @AuthorizationResource({ type: 'camporee', idParam: 'camporeeId' })
+  @ApiOperation({
+    summary: 'Registrar participante en camporee',
+    description:
+      'Alias contextual para registrar participantes usando la sección activa del director',
+  })
+  @ApiParam({ name: 'camporeeId', type: Number })
+  @ApiResponse({ status: 201, description: 'Participante registrado' })
+  @ApiResponse({
+    status: 422,
+    description: 'La sección o el miembro no son elegibles para el registro',
+    schema: {
+      type: 'object',
+      properties: {
+        code: {
+          type: 'string',
+          enum: [
+            'CAMPOREE_SECTION_REGISTRATION_REQUIRED',
+            'CAMPOREE_MEMBER_OUTSIDE_ACTIVE_SECTION',
+          ],
+        },
+      },
+    },
+  })
+  async registerParticipants(
+    @Param('camporeeId', ParseIntPipe) camporeeId: number,
+    @Body() dto: RegisterMemberDto,
+    @Request() req: any,
+  ) {
+    return this.camporeesService.registerParticipants(
+      camporeeId,
+      dto,
+      req.user.sub,
+      req.authorization,
+    );
   }
 
   @Get(':camporeeId/members')
@@ -799,17 +983,13 @@ export class CamporeesController {
   @ApiResponse({ status: 404, description: 'Camporee no encontrado' })
   async getMembers(
     @Param('camporeeId', ParseIntPipe) camporeeId: number,
-    @Query() query: CamporeeStatusQueryDto,
-    @Query() pagination: CamporeeMembersPaginationDto,
+    @Query() query: CamporeeMembersListQueryDto,
   ) {
-    return this.camporeesService.getMembers(
-      camporeeId,
-      query.status,
-      pagination,
-    );
+    return this.camporeesService.getMembers(camporeeId, query.status, query);
   }
 
   @Delete(':camporeeId/members/:userId')
+  @UseGuards(CamporeeDivisionClubRouteGuard)
   @RequirePermissions('attendance:manage')
   @AuthorizationResource({ type: 'camporee', idParam: 'camporeeId' })
   @ApiOperation({
@@ -822,7 +1002,7 @@ export class CamporeesController {
   @ApiResponse({ status: 404, description: 'Registro no encontrado' })
   async removeMember(
     @Param('camporeeId', ParseIntPipe) camporeeId: number,
-    @Param('userId', ParseUUIDPipe) userId: string,
+    @Param('userId', ParseUuidParamPipe) userId: string,
   ) {
     return this.camporeesService.removeMember(camporeeId, userId);
   }
@@ -832,7 +1012,8 @@ export class CamporeesController {
   // ========================================
 
   @Post(':camporeeId/clubs')
-  @RequirePermissions('attendance:manage')
+  @UseGuards(CamporeeDivisionClubRouteGuard)
+  @RequirePermissions('camporees:register')
   @AuthorizationResource({ type: 'camporee', idParam: 'camporeeId' })
   @ApiOperation({
     summary: 'Inscribir club en camporee',
@@ -848,7 +1029,12 @@ export class CamporeesController {
     @Body() dto: EnrollClubDto,
     @Request() req: any,
   ) {
-    return this.camporeesService.enrollClub(camporeeId, dto, req.user.sub);
+    return this.camporeesService.enrollClub(
+      camporeeId,
+      dto,
+      req.user.sub,
+      req.authorization,
+    );
   }
 
   @Get(':camporeeId/clubs')
@@ -875,6 +1061,7 @@ export class CamporeesController {
   }
 
   @Delete(':camporeeId/clubs/:camporeeClubId')
+  @UseGuards(CamporeeDivisionClubRouteGuard)
   @RequirePermissions('attendance:manage')
   @AuthorizationResource({ type: 'camporee', idParam: 'camporeeId' })
   @ApiOperation({
@@ -900,6 +1087,7 @@ export class CamporeesController {
   // ========================================
 
   @Post(':camporeeId/members/:memberId/payments')
+  @UseGuards(CamporeeDivisionClubRouteGuard)
   @RequirePermissions('attendance:manage')
   @AuthorizationResource({ type: 'camporee', idParam: 'camporeeId' })
   @ApiOperation({
@@ -989,8 +1177,9 @@ export class CamporeesController {
   }
 
   @Patch('payments/:paymentId')
+  @UseGuards(CamporeeDivisionClubRouteGuard)
   @RequirePermissions('attendance:manage')
-  @AuthorizationResource({ type: 'active_assignment' })
+  @AuthorizationResource({ type: 'camporee_payment', idParam: 'paymentId' })
   @ApiOperation({
     summary: 'Actualizar pago',
     description: 'Actualiza los datos de un pago registrado',
@@ -999,15 +1188,88 @@ export class CamporeesController {
   @ApiResponse({ status: 200, description: 'Pago actualizado' })
   @ApiResponse({ status: 404, description: 'Pago no encontrado' })
   async updatePayment(
-    @Param('paymentId', ParseUUIDPipe) paymentId: string,
+    @Param('paymentId', ParseUuidParamPipe) paymentId: string,
     @Body() dto: UpdatePaymentDto,
   ) {
     return this.camporeesService.updatePayment(paymentId, dto);
   }
 
+  @Post(':camporeeId/payments/:paymentId/voucher')
+  @UseGuards(CamporeeDivisionClubRouteGuard)
+  @RequirePermissions('attendance:manage')
+  @AuthorizationResource({ type: 'camporee', idParam: 'camporeeId' })
+  @UseInterceptors(FileInterceptor('file', DEFAULT_UPLOAD_OPTIONS))
+  @ApiOperation({
+    summary: 'Adjuntar comprobante a un pago',
+    description:
+      'Sube un archivo (JPG, PNG, WebP o PDF, máximo 10MB) como comprobante del pago. ' +
+      'El MIME declarado debe coincidir con magic bytes. Reemplaza cualquier comprobante previo.',
+  })
+  @ApiParam({ name: 'camporeeId', type: Number })
+  @ApiParam({ name: 'paymentId', type: String, description: 'UUID del pago' })
+  @ApiConsumes('multipart/form-data')
+  @ApiBody({
+    schema: {
+      type: 'object',
+      properties: {
+        file: { type: 'string', format: 'binary' },
+      },
+    },
+  })
+  @ApiResponse({ status: 201, description: 'Comprobante adjuntado' })
+  @ApiResponse({ status: 400, description: 'Archivo inválido' })
+  @ApiResponse({
+    status: 404,
+    description: 'Pago no encontrado o no pertenece al camporee',
+  })
+  async uploadPaymentVoucher(
+    @Param('camporeeId', ParseIntPipe) camporeeId: number,
+    @Param('paymentId', ParseUuidParamPipe) paymentId: string,
+    @UploadedFile(
+      new FileValidationPipe({
+        maxSize: 10 * 1024 * 1024,
+        allowedMimeTypes: ALLOWED_MIME_TYPES.IMAGES_AND_DOCUMENTS,
+      }),
+    )
+    file: Express.Multer.File,
+  ) {
+    return this.camporeesService.uploadPaymentVoucher(
+      camporeeId,
+      paymentId,
+      file,
+    );
+  }
+
+  @Delete(':camporeeId/payments/:paymentId/voucher')
+  @UseGuards(CamporeeDivisionClubRouteGuard)
+  @RequirePermissions('attendance:manage')
+  @AuthorizationResource({ type: 'camporee', idParam: 'camporeeId' })
+  @ApiOperation({
+    summary: 'Remover comprobante de un pago',
+    description:
+      'Elimina el archivo de comprobante asociado al pago. Mantiene el registro del pago.',
+  })
+  @ApiParam({ name: 'camporeeId', type: Number })
+  @ApiParam({ name: 'paymentId', type: String, description: 'UUID del pago' })
+  @ApiResponse({ status: 200, description: 'Comprobante removido' })
+  @ApiResponse({
+    status: 404,
+    description: 'Pago no encontrado o no pertenece al camporee',
+  })
+  async removePaymentVoucher(
+    @Param('camporeeId', ParseIntPipe) camporeeId: number,
+    @Param('paymentId', ParseUuidParamPipe) paymentId: string,
+  ) {
+    return this.camporeesService.removePaymentVoucher(camporeeId, paymentId);
+  }
+
   @Patch('payments/:camporeePaymentId/approve')
+  @UseGuards(CamporeeDivisionReadOnlyGuard)
   @RequirePermissions('attendance:approve_late')
-  @AuthorizationResource({ type: 'active_assignment' })
+  @AuthorizationResource({
+    type: 'camporee_payment',
+    idParam: 'camporeePaymentId',
+  })
   @ApiOperation({ summary: 'Aprobar pago tardío de camporee' })
   @ApiParam({
     name: 'camporeePaymentId',
@@ -1017,7 +1279,7 @@ export class CamporeesController {
   @ApiResponse({ status: 200, description: 'Pago aprobado' })
   @ApiResponse({ status: 404, description: 'Pago no encontrado' })
   async approvePayment(
-    @Param('camporeePaymentId', ParseUUIDPipe) camporeePaymentId: string,
+    @Param('camporeePaymentId', ParseUuidParamPipe) camporeePaymentId: string,
     @Request() req: any,
   ) {
     return this.camporeeLateApprovalsService.approvePayment(
@@ -1027,8 +1289,12 @@ export class CamporeesController {
   }
 
   @Patch('payments/:camporeePaymentId/reject')
+  @UseGuards(CamporeeDivisionReadOnlyGuard)
   @RequirePermissions('attendance:approve_late')
-  @AuthorizationResource({ type: 'active_assignment' })
+  @AuthorizationResource({
+    type: 'camporee_payment',
+    idParam: 'camporeePaymentId',
+  })
   @ApiOperation({ summary: 'Rechazar pago tardío de camporee' })
   @ApiParam({
     name: 'camporeePaymentId',
@@ -1038,7 +1304,7 @@ export class CamporeesController {
   @ApiResponse({ status: 200, description: 'Pago rechazado' })
   @ApiResponse({ status: 404, description: 'Pago no encontrado' })
   async rejectPayment(
-    @Param('camporeePaymentId', ParseUUIDPipe) camporeePaymentId: string,
+    @Param('camporeePaymentId', ParseUuidParamPipe) camporeePaymentId: string,
     @Body() dto: RejectEnrollmentDto,
     @Request() req: any,
   ) {

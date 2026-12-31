@@ -114,7 +114,7 @@ describe('CompoundHandler', () => {
 
       expect(result.valid).toBe(false);
       expect(result.errors).toContain(
-        'conditions[0].operator must be one of: gte, lte, eq',
+        'conditions[0].operator must be one of: gte, lte, eq, streak',
       );
     });
 
@@ -415,6 +415,114 @@ describe('CompoundHandler', () => {
 
       expect(result.metadata).toBeDefined();
       expect((result.metadata!.conditions as any[]).length).toBe(2);
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+  // streak condition
+  // ---------------------------------------------------------------------------
+
+  describe('streak condition', () => {
+    const streakCriteria = {
+      logic: 'AND',
+      conditions: [
+        {
+          event: 'activity.attended',
+          operator: 'streak',
+          target: 3,
+          streak_unit: 'week',
+        },
+      ],
+    };
+    const ach = (criteria: object) => ({ achievement_id: 1, criteria }) as any;
+    // ISO weeks 2026-W01..W03 (Mon 2025-12-29, 2026-01-05, 2026-01-12)
+    const row = (iso: string, payload: object = {}) => ({
+      event_payload: payload,
+      created_at: new Date(iso),
+    });
+
+    it('validator requires streak_unit', () => {
+      const result = handler.validateCriteria({
+        logic: 'AND',
+        conditions: [{ event: 'a', operator: 'streak', target: 3 }],
+      });
+      expect(result.valid).toBe(false);
+      expect(result.errors).toContain(
+        'conditions[0].streak_unit must be one of: day, week, month',
+      );
+    });
+
+    it('validator accepts a valid streak condition and rejects target < 1', () => {
+      expect(handler.validateCriteria(streakCriteria).valid).toBe(true);
+      const bad = handler.validateCriteria({
+        logic: 'AND',
+        conditions: [
+          { event: 'a', operator: 'streak', target: 0, streak_unit: 'day' },
+        ],
+      });
+      expect(bad.valid).toBe(false);
+    });
+
+    it('completes when the consecutive streak reaches the target', async () => {
+      mockPrismaService.achievement_event_log.findMany.mockResolvedValueOnce([
+        row('2026-01-14T10:00:00Z'),
+        row('2026-01-06T10:00:00Z'),
+        row('2025-12-30T10:00:00Z'),
+      ]);
+
+      const result = await handler.evaluate('user-1', ach(streakCriteria), {
+        eventType: 'activity.attended',
+        payload: {},
+      });
+
+      expect(result.matched).toBe(true);
+      expect((result.metadata as any).conditions[0]).toMatchObject({
+        current: 3,
+        target: 3,
+        completed: true,
+      });
+    });
+
+    it('does not complete when the streak is broken', async () => {
+      mockPrismaService.achievement_event_log.findMany.mockResolvedValueOnce([
+        row('2026-01-14T10:00:00Z'),
+        row('2025-12-30T10:00:00Z'), // W02 missing
+      ]);
+
+      const result = await handler.evaluate('user-1', ach(streakCriteria), {
+        eventType: 'activity.attended',
+        payload: {},
+      });
+
+      expect(result.matched).toBe(false);
+      expect((result.metadata as any).conditions[0].current).toBe(1);
+    });
+
+    it('applies filters before computing the streak', async () => {
+      mockPrismaService.achievement_event_log.findMany.mockResolvedValueOnce([
+        row('2026-01-14T10:00:00Z', { kind: 'a' }),
+        row('2026-01-06T10:00:00Z', { kind: 'b' }),
+        row('2025-12-30T10:00:00Z', { kind: 'a' }),
+      ]);
+
+      const result = await handler.calculateProgress(
+        'user-1',
+        ach({
+          logic: 'AND',
+          conditions: [
+            {
+              event: 'activity.attended',
+              operator: 'streak',
+              target: 3,
+              streak_unit: 'week',
+              filters: { kind: 'a' },
+            },
+          ],
+        }),
+      );
+
+      expect((result.metadata as any).conditions[0].current).toBe(1);
+      expect(result.current).toBe(0);
     });
   });
 });

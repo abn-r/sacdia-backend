@@ -1,25 +1,41 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { NotificationsService } from '../notifications/notifications.service';
-import {
-  investiture_status_enum,
-  investiture_action_enum,
-} from '@prisma/client';
+import { investiture_status_enum, Prisma } from '@prisma/client';
 import {
   AppBadRequestException,
   AppNotFoundException,
 } from '../common/errors/app.exception';
 import { ErrorCode } from '../common/errors/error-codes';
+import { HonorValidationWorkflowService } from '../honors/honor-validation-workflow.service';
+import { throwLegacyInvestiturePipelineRetired } from '../investiture/legacy-investiture-pipeline-retired';
+import {
+  type ActorSectionScope,
+  type ActorSectionScopePermissions,
+  activeMembershipInScopeWhere,
+  isActorSectionScopeEmpty,
+} from '../common/authorization/actor-section-scope';
+import { ActorSectionScopeService } from '../coordination/actor-section-scope.service';
+import { findSystemConfigValue } from '../common/reference-data/reference-data';
 
 type EntityType = 'class' | 'honor';
 
+/**
+ * Who may see or decide someone else's validation: reviewers, scoped to the
+ * sections they review (club staff), coordinate, or govern (territory).
+ */
+export const VALIDATION_REVIEW_SCOPE: ActorSectionScopePermissions = {
+  club: 'validation:review',
+  global: 'validation:review',
+};
+
 @Injectable()
 export class ValidationService {
-  private readonly logger = new Logger(ValidationService.name);
-
   constructor(
     private readonly prisma: PrismaService,
     private readonly notifications: NotificationsService,
+    private readonly honorValidationWorkflow: HonorValidationWorkflowService,
+    private readonly actorSectionScope: ActorSectionScopeService,
   ) {}
 
   // ========================================
@@ -32,187 +48,9 @@ export class ValidationService {
     userId: string,
   ) {
     if (entityType === 'class') {
-      return this.submitClassForReview(entityId, userId);
+      throwLegacyInvestiturePipelineRetired();
     }
-    return this.submitHonorForReview(entityId, userId);
-  }
-
-  private async submitClassForReview(enrollmentId: number, userId: string) {
-    const enrollment = await this.prisma.enrollments.findUnique({
-      where: { enrollment_id: enrollmentId },
-    });
-
-    if (!enrollment) {
-      throw new AppNotFoundException(ErrorCode.VALIDATION_ENROLLMENT_NOT_FOUND);
-    }
-
-    if (enrollment.user_id !== userId) {
-      throw new AppBadRequestException(
-        ErrorCode.VALIDATION_ENROLLMENT_NOT_OWNED,
-      );
-    }
-
-    if (enrollment.investiture_status !== investiture_status_enum.IN_PROGRESS) {
-      throw new AppBadRequestException(
-        ErrorCode.VALIDATION_ENROLLMENT_NOT_IN_PROGRESS,
-      );
-    }
-
-    const result = await this.prisma.$transaction(async (tx) => {
-      const updated = await tx.enrollments.update({
-        where: { enrollment_id: enrollmentId },
-        data: {
-          investiture_status: investiture_status_enum.SUBMITTED_FOR_VALIDATION,
-          submitted_for_validation: true,
-          submitted_at: new Date(),
-          locked_for_validation: true,
-        },
-      });
-
-      await tx.investiture_validation_history.create({
-        data: {
-          enrollment_id: enrollmentId,
-          action: investiture_action_enum.SUBMITTED,
-          performed_by: userId,
-          comments: 'Enviado a revision por el miembro',
-        },
-      });
-
-      // Generic validation log
-      await tx.validation_logs.create({
-        data: {
-          entity_type: 'class',
-          entity_id: String(enrollmentId),
-          user_id: userId,
-          action: 'submitted',
-          performed_by: userId,
-          comment: 'Enviado a revision por el miembro',
-        },
-      });
-
-      return updated;
-    });
-
-    // Notify coordinators/directors of the member's section
-    try {
-      const memberSection = await this.prisma.club_role_assignments.findFirst({
-        where: { user_id: userId, active: true },
-        select: { club_section_id: true },
-      });
-
-      if (memberSection?.club_section_id) {
-        void this.notifications.sendToSectionRole(
-          memberSection.club_section_id,
-          ['coordinator', 'director'],
-          'Nueva clase enviada a revisión',
-          'Un miembro ha enviado una clase para validación',
-          {
-            type: 'validation',
-            entity_type: 'class',
-            entity_id: String(enrollmentId),
-          },
-          'validation:class_submitted',
-        );
-      }
-    } catch (error: unknown) {
-      this.logger.warn(
-        `Notification failed for class submission ${enrollmentId}: ${error instanceof Error ? error.message : String(error)}`,
-      );
-    }
-
-    return result;
-  }
-
-  private async submitHonorForReview(userHonorId: number, userId: string) {
-    const userHonor = await this.prisma.users_honors.findUnique({
-      where: { user_honor_id: userHonorId },
-    });
-
-    if (!userHonor) {
-      throw new AppNotFoundException(ErrorCode.VALIDATION_USER_HONOR_NOT_FOUND);
-    }
-
-    if (userHonor.user_id !== userId) {
-      throw new AppBadRequestException(ErrorCode.VALIDATION_HONOR_NOT_OWNED);
-    }
-
-    if (
-      userHonor.validate === true ||
-      userHonor.validation_status === 'APPROVED'
-    ) {
-      throw new AppBadRequestException(
-        ErrorCode.VALIDATION_HONOR_ALREADY_VALIDATED,
-      );
-    }
-
-    if (userHonor.validation_status === 'PENDING_REVIEW') {
-      throw new AppBadRequestException(
-        ErrorCode.VALIDATION_HONOR_ALREADY_PENDING,
-      );
-    }
-
-    // Allow submission from: IN_PROGRESS, REJECTED
-    const allowedStatuses = ['IN_PROGRESS', 'REJECTED'];
-    if (!allowedStatuses.includes(userHonor.validation_status)) {
-      throw new AppBadRequestException(
-        ErrorCode.VALIDATION_HONOR_INVALID_STATUS,
-      );
-    }
-
-    const result = await this.prisma.$transaction(async (tx) => {
-      const updated = await tx.users_honors.update({
-        where: { user_honor_id: userHonorId },
-        data: {
-          validation_status: 'PENDING_REVIEW',
-          submitted_at: new Date(),
-          rejection_reason: null, // Clear any previous rejection
-          modified_at: new Date(),
-        },
-      });
-
-      // Generic validation log
-      await tx.validation_logs.create({
-        data: {
-          entity_type: 'honor',
-          entity_id: String(userHonorId),
-          user_id: userId,
-          action: 'submitted',
-          performed_by: userId,
-          comment: 'Honor enviado a revision por el miembro',
-        },
-      });
-
-      return updated;
-    });
-
-    // Notify coordinators/directors of the member's section
-    try {
-      const memberSection = await this.prisma.club_role_assignments.findFirst({
-        where: { user_id: userId, active: true },
-        select: { club_section_id: true },
-      });
-
-      if (memberSection?.club_section_id) {
-        void this.notifications.sendToSectionRole(
-          memberSection.club_section_id,
-          ['coordinator', 'director'],
-          'Nuevo honor enviado a revisión',
-          'Un miembro ha enviado un honor para validación',
-          {
-            type: 'validation',
-            entity_type: 'honor',
-            entity_id: String(userHonorId),
-          },
-          'validation:honor_submitted',
-        );
-      }
-    } catch (error: unknown) {
-      this.logger.warn(
-        `Notification failed for honor submission ${userHonorId}: ${error instanceof Error ? error.message : String(error)}`,
-      );
-    }
-
-    return result;
+    return this.honorValidationWorkflow.submitForReview(entityId, userId);
   }
 
   // ========================================
@@ -226,304 +64,163 @@ export class ValidationService {
     performedBy: string,
     comment?: string,
   ) {
-    if (action === 'rejected' && !comment) {
+    if (entityType === 'class') {
+      throwLegacyInvestiturePipelineRetired();
+    }
+
+    if (action === 'rejected' && !comment?.trim()) {
       throw new AppBadRequestException(
         ErrorCode.VALIDATION_REJECT_COMMENT_REQUIRED,
       );
     }
 
-    if (entityType === 'class') {
-      return this.reviewClass(entityId, action, performedBy, comment);
-    }
-    return this.reviewHonor(entityId, action, performedBy, comment);
-  }
-
-  private async reviewClass(
-    enrollmentId: number,
-    action: 'approved' | 'rejected',
-    performedBy: string,
-    comment?: string,
-  ) {
-    const enrollment = await this.prisma.enrollments.findUnique({
-      where: { enrollment_id: enrollmentId },
-    });
-
-    if (!enrollment) {
-      throw new AppNotFoundException(ErrorCode.VALIDATION_ENROLLMENT_NOT_FOUND);
-    }
-
-    if (
-      enrollment.investiture_status !==
-      investiture_status_enum.SUBMITTED_FOR_VALIDATION
-    ) {
-      throw new AppBadRequestException(
-        ErrorCode.VALIDATION_ENROLLMENT_NOT_SUBMITTED,
-      );
-    }
-
-    const newStatus =
-      action === 'approved'
-        ? investiture_status_enum.APPROVED
-        : investiture_status_enum.IN_PROGRESS;
-
-    const historyAction =
-      action === 'approved'
-        ? investiture_action_enum.APPROVED
-        : investiture_action_enum.REJECTED;
-
-    const result = await this.prisma.$transaction(async (tx) => {
-      const updated = await tx.enrollments.update({
-        where: { enrollment_id: enrollmentId },
-        data: {
-          investiture_status: newStatus,
-          validated_by: performedBy,
-          validated_at: new Date(),
-          rejection_reason: action === 'rejected' ? comment : null,
-          locked_for_validation: action === 'approved',
-          submitted_for_validation: action === 'rejected' ? false : true,
-        },
-      });
-
-      await tx.investiture_validation_history.create({
-        data: {
-          enrollment_id: enrollmentId,
-          action: historyAction,
-          performed_by: performedBy,
-          comments: comment ?? null,
-        },
-      });
-
-      // Generic validation log
-      await tx.validation_logs.create({
-        data: {
-          entity_type: 'class',
-          entity_id: String(enrollmentId),
-          user_id: enrollment.user_id,
-          action,
-          performed_by: performedBy,
-          comment: comment ?? null,
-        },
-      });
-
-      return updated;
-    });
-
-    // Notify the member about approval/rejection
-    try {
-      const title =
-        action === 'approved' ? 'Clase aprobada' : 'Clase rechazada';
-      const body =
-        action === 'approved'
-          ? 'Tu clase ha sido aprobada por el revisor'
-          : `Tu clase ha sido rechazada: ${comment}`;
-
-      void this.notifications.notifySafe(
-        enrollment.user_id,
-        title,
-        body,
-        {
-          type: 'validation',
-          entity_type: 'class',
-          entity_id: String(enrollmentId),
-          action,
-        },
-        `validation:class_${action}`,
-      );
-    } catch (error: unknown) {
-      this.logger.warn(
-        `Notification failed for class review ${enrollmentId}: ${error instanceof Error ? error.message : String(error)}`,
-      );
-    }
-
-    return result;
-  }
-
-  private async reviewHonor(
-    userHonorId: number,
-    action: 'approved' | 'rejected',
-    performedBy: string,
-    comment?: string,
-  ) {
-    const userHonor = await this.prisma.users_honors.findUnique({
-      where: { user_honor_id: userHonorId },
-    });
-
-    if (!userHonor) {
+    // Only a reviewer whose scope covers the member may decide. Outside the
+    // scope the honor does not exist for this actor (no enumeration).
+    const owner = await this.findHonorOwner(entityId);
+    const scope = await this.actorSectionScope.resolve(
+      performedBy,
+      VALIDATION_REVIEW_SCOPE,
+    );
+    if (!(await this.actorSectionScope.includesMember(scope, owner))) {
       throw new AppNotFoundException(ErrorCode.VALIDATION_USER_HONOR_NOT_FOUND);
     }
 
-    const result = await this.prisma.$transaction(async (tx) => {
-      // Update validation_status + backward-compat boolean
-      const newValidationStatus =
-        action === 'approved' ? 'APPROVED' : 'REJECTED';
-
-      const updated = await tx.users_honors.update({
-        where: { user_honor_id: userHonorId },
-        data: {
-          validate: action === 'approved',
-          validation_status: newValidationStatus,
-          validated_by_id: performedBy,
-          validated_at: new Date(),
-          rejection_reason: action === 'rejected' ? comment : null,
-          modified_at: new Date(),
-        },
-      });
-
-      // Generic validation log
-      await tx.validation_logs.create({
-        data: {
-          entity_type: 'honor',
-          entity_id: String(userHonorId),
-          user_id: userHonor.user_id,
-          action,
-          performed_by: performedBy,
-          comment: comment ?? null,
-        },
-      });
-
-      return updated;
-    });
-
-    // Notify the member about approval/rejection
-    try {
-      const title =
-        action === 'approved' ? 'Honor aprobado' : 'Honor rechazado';
-      const body =
-        action === 'approved'
-          ? 'Tu honor ha sido aprobado por el revisor'
-          : `Tu honor ha sido rechazado: ${comment}`;
-
-      void this.notifications.notifySafe(
-        userHonor.user_id,
-        title,
-        body,
-        {
-          type: 'validation',
-          entity_type: 'honor',
-          entity_id: String(userHonorId),
-          action,
-        },
-        `validation:honor_${action}`,
-      );
-    } catch (error: unknown) {
-      this.logger.warn(
-        `Notification failed for honor review ${userHonorId}: ${error instanceof Error ? error.message : String(error)}`,
+    if (action === 'approved') {
+      return this.honorValidationWorkflow.approve(
+        entityId,
+        performedBy,
+        comment,
       );
     }
 
-    return result;
+    return this.honorValidationWorkflow.reject(entityId, performedBy, comment!);
   }
 
   // ========================================
   // PENDING REVIEWS
   // ========================================
 
-  async getPendingReviews(filters?: {
-    club_section_id?: number;
-    entity_type?: EntityType;
-  }) {
-    const results: {
-      classes: unknown[];
-      honors: unknown[];
-    } = { classes: [], honors: [] };
-
-    const shouldIncludeClasses =
-      !filters?.entity_type || filters.entity_type === 'class';
+  async getPendingReviews(
+    actorId: string,
+    filters?: {
+      club_section_id?: number;
+      entity_type?: EntityType;
+    },
+  ) {
+    const results: { classes: unknown[]; honors: unknown[] } = {
+      classes: [],
+      honors: [],
+    };
     const shouldIncludeHonors =
       !filters?.entity_type || filters.entity_type === 'honor';
 
-    if (shouldIncludeClasses) {
-      results.classes = await this.prisma.enrollments.findMany({
-        where: {
-          investiture_status: investiture_status_enum.SUBMITTED_FOR_VALIDATION,
-          active: true,
-          ...(filters?.club_section_id
-            ? {
-                users: {
-                  club_role_assignments: {
-                    some: {
-                      club_section_id: filters.club_section_id,
-                      active: true,
-                    },
-                  },
-                },
-              }
-            : {}),
-        },
-        include: {
-          users: {
-            select: {
-              user_id: true,
-              name: true,
-              paternal_last_name: true,
-              maternal_last_name: true,
-              email: true,
-            },
-          },
-          classes: {
-            select: {
-              class_id: true,
-              name: true,
-              club_type_id: true,
-            },
-          },
-        },
-        orderBy: { submitted_at: 'asc' },
-      });
+    if (!shouldIncludeHonors) {
+      return results;
     }
 
-    if (shouldIncludeHonors) {
-      results.honors = await this.prisma.users_honors.findMany({
-        where: {
-          validation_status: 'PENDING_REVIEW',
-          active: true,
-          ...(filters?.club_section_id
-            ? {
-                users: {
-                  club_role_assignments: {
-                    some: {
-                      club_section_id: filters.club_section_id,
-                      active: true,
-                    },
-                  },
-                },
-              }
-            : {}),
-        },
-        include: {
-          users: {
-            select: {
-              user_id: true,
-              name: true,
-              paternal_last_name: true,
-              maternal_last_name: true,
-              email: true,
-            },
-          },
-          honors: {
-            select: {
-              honor_id: true,
-              name: true,
-            },
-          },
-        },
-        orderBy: { created_at: 'asc' },
-      });
+    const where = await this.buildPendingHonorsWhere(
+      actorId,
+      filters?.club_section_id,
+    );
+    if (!where) {
+      // Not a reviewer anywhere: nobody else's pending items.
+      return results;
     }
+
+    results.honors = await this.prisma.users_honors.findMany({
+      where,
+      include: {
+        users: {
+          select: {
+            user_id: true,
+            name: true,
+            paternal_last_name: true,
+            maternal_last_name: true,
+          },
+        },
+        honors: {
+          select: {
+            honor_id: true,
+            name: true,
+          },
+        },
+      },
+      orderBy: { created_at: 'asc' },
+    });
 
     return results;
+  }
+
+  /**
+   * `where` of the pending honors list for one reviewer; null when the actor
+   * reviews nowhere. Used by the list.
+   */
+  private async buildPendingHonorsWhere(
+    actorId: string,
+    clubSectionId?: number,
+  ): Promise<Prisma.users_honorsWhereInput | null> {
+    const scope = await this.actorSectionScope.resolve(
+      actorId,
+      VALIDATION_REVIEW_SCOPE,
+    );
+    if (isActorSectionScopeEmpty(scope)) {
+      return null;
+    }
+    return {
+      validation_status: 'PENDING_REVIEW',
+      active: true,
+      ...this.pendingMemberWhere(scope, clubSectionId),
+    };
+  }
+
+  private pendingMemberWhere(
+    scope: ActorSectionScope,
+    clubSectionId?: number,
+  ): Pick<Prisma.users_honorsWhereInput, 'users'> {
+    if (scope.all && clubSectionId === undefined) {
+      return {};
+    }
+
+    return {
+      users: {
+        club_role_assignments: {
+          some: activeMembershipInScopeWhere(scope, clubSectionId),
+        },
+      },
+    };
   }
 
   // ========================================
   // VALIDATION HISTORY
   // ========================================
 
-  async getValidationHistory(entityType: EntityType, entityId: number) {
-    // Use the generic validation_logs table for both classes and honors
+  async getValidationHistory(
+    entityType: EntityType,
+    entityId: number,
+    actorId: string,
+  ) {
+    const ownerId =
+      entityType === 'class'
+        ? await this.findClassProgressOwner(entityId)
+        : await this.findHonorOwner(entityId);
+
+    if (ownerId !== actorId) {
+      const scope = await this.actorSectionScope.resolve(
+        actorId,
+        VALIDATION_REVIEW_SCOPE,
+      );
+      if (!(await this.actorSectionScope.includesMember(scope, ownerId))) {
+        this.throwEntityNotFound(entityType);
+      }
+    }
+
+    // Use the generic validation_logs table for both classes and honors.
+    // `user_id` pins the logs to the owner that was authorized above.
     return this.prisma.validation_logs.findMany({
       where: {
         entity_type: entityType,
         entity_id: String(entityId),
+        user_id: ownerId,
       },
       include: {
         performer: {
@@ -539,17 +236,50 @@ export class ValidationService {
     });
   }
 
+  private async findHonorOwner(userHonorId: number): Promise<string> {
+    const honor = await this.prisma.users_honors.findUnique({
+      where: { user_honor_id: userHonorId },
+      select: { user_id: true },
+    });
+    if (!honor) {
+      this.throwEntityNotFound('honor');
+    }
+    return honor.user_id;
+  }
+
+  private async findClassProgressOwner(
+    sectionProgressId: number,
+  ): Promise<string> {
+    const progress = await this.prisma.class_section_progress.findUnique({
+      where: { section_progress_id: sectionProgressId },
+      select: { user_id: true },
+    });
+    if (!progress) {
+      this.throwEntityNotFound('class');
+    }
+    return progress.user_id;
+  }
+
+  private throwEntityNotFound(entityType: EntityType): never {
+    throw new AppNotFoundException(
+      entityType === 'class'
+        ? ErrorCode.EVIDENCE_REVIEW_CLASS_RECORD_NOT_FOUND
+        : ErrorCode.VALIDATION_USER_HONOR_NOT_FOUND,
+    );
+  }
+
   // ========================================
   // INVESTITURE ELIGIBILITY CHECK
   // ========================================
 
   async checkInvestmentEligibility(userId: string) {
     // Read configurable threshold from system_config
-    const config = await this.prisma.system_config.findUnique({
-      where: { config_key: 'investiture.min_approval_percentage' },
-    });
+    const configured = await findSystemConfigValue(
+      this.prisma,
+      'investiture.min_approval_percentage',
+    );
 
-    const threshold = config ? parseFloat(config.config_value) : 80;
+    const threshold = configured === null ? 80 : parseFloat(configured);
 
     // Count approved vs total enrollments for the user
     const enrollments = await this.prisma.enrollments.findMany({

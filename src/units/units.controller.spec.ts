@@ -3,6 +3,7 @@ import { UnitsController } from './units.controller';
 import { UnitsService } from './units.service';
 import { JwtAuthGuard } from '../common/guards';
 import { PermissionsGuard } from '../common/guards';
+import { UnitWeeklyRecordWriterGuard } from './guards/unit-weekly-record-writer.guard';
 
 describe('UnitsController', () => {
   let controller: UnitsController;
@@ -17,6 +18,7 @@ describe('UnitsController', () => {
     removeMember: jest.fn(),
     findWeeklyRecords: jest.fn(),
     createWeeklyRecord: jest.fn(),
+    bulkUpsertWeeklyRecords: jest.fn(),
     updateWeeklyRecord: jest.fn(),
   };
 
@@ -28,6 +30,8 @@ describe('UnitsController', () => {
       .overrideGuard(JwtAuthGuard)
       .useValue({ canActivate: () => true })
       .overrideGuard(PermissionsGuard)
+      .useValue({ canActivate: () => true })
+      .overrideGuard(UnitWeeklyRecordWriterGuard)
       .useValue({ canActivate: () => true })
       .compile();
 
@@ -63,13 +67,13 @@ describe('UnitsController', () => {
   // ========================================
 
   describe('findOne', () => {
-    it('should call service.findOne with unitId', async () => {
+    it('should call service.findOne with clubId and unitId', async () => {
       const mockUnit = { unit_id: 5, name: 'Falange Sur' };
       mockUnitsService.findOne.mockResolvedValue(mockUnit);
 
       const result = await controller.findOne(1, 5);
 
-      expect(mockUnitsService.findOne).toHaveBeenCalledWith(5);
+      expect(mockUnitsService.findOne).toHaveBeenCalledWith(5, 1);
       expect(result).toEqual(mockUnit);
     });
   });
@@ -90,7 +94,7 @@ describe('UnitsController', () => {
       const mockUnit = { unit_id: 1, ...dto };
       mockUnitsService.create.mockResolvedValue(mockUnit);
 
-      const result = await controller.create(1, dto as any);
+      const result = await controller.create(1, dto);
 
       expect(mockUnitsService.create).toHaveBeenCalledWith(1, dto);
       expect(result).toEqual(mockUnit);
@@ -102,14 +106,14 @@ describe('UnitsController', () => {
   // ========================================
 
   describe('update', () => {
-    it('should call service.update with unitId and dto', async () => {
+    it('should call service.update with clubId, unitId and dto', async () => {
       const dto = { name: 'Falange Oeste' };
       const mockUnit = { unit_id: 5, name: 'Falange Oeste' };
       mockUnitsService.update.mockResolvedValue(mockUnit);
 
       const result = await controller.update(1, 5, dto);
 
-      expect(mockUnitsService.update).toHaveBeenCalledWith(5, dto);
+      expect(mockUnitsService.update).toHaveBeenCalledWith(5, dto, 1);
       expect(result).toEqual(mockUnit);
     });
   });
@@ -119,12 +123,12 @@ describe('UnitsController', () => {
   // ========================================
 
   describe('remove', () => {
-    it('should call service.remove with unitId', async () => {
+    it('should call service.remove with clubId and unitId', async () => {
       mockUnitsService.remove.mockResolvedValue({ unit_id: 5, active: false });
 
       const result = await controller.remove(1, 5);
 
-      expect(mockUnitsService.remove).toHaveBeenCalledWith(5);
+      expect(mockUnitsService.remove).toHaveBeenCalledWith(5, 1);
       expect(result).toEqual(expect.objectContaining({ active: false }));
     });
   });
@@ -134,7 +138,7 @@ describe('UnitsController', () => {
   // ========================================
 
   describe('addMember', () => {
-    it('should call service.addMember with unitId and dto', async () => {
+    it('should call service.addMember with clubId, unitId and dto', async () => {
       const dto = { user_id: 'uuid-user-1' };
       const mockMember = {
         unit_member_id: 1,
@@ -143,9 +147,9 @@ describe('UnitsController', () => {
       };
       mockUnitsService.addMember.mockResolvedValue(mockMember);
 
-      const result = await controller.addMember(1, 5, dto as any);
+      const result = await controller.addMember(1, 5, dto);
 
-      expect(mockUnitsService.addMember).toHaveBeenCalledWith(5, dto);
+      expect(mockUnitsService.addMember).toHaveBeenCalledWith(5, dto, 1);
       expect(result).toEqual(mockMember);
     });
   });
@@ -155,7 +159,7 @@ describe('UnitsController', () => {
   // ========================================
 
   describe('removeMember', () => {
-    it('should call service.removeMember with unitId and memberId', async () => {
+    it('should call service.removeMember with clubId, unitId and memberId', async () => {
       mockUnitsService.removeMember.mockResolvedValue({
         unit_member_id: 10,
         active: false,
@@ -163,7 +167,7 @@ describe('UnitsController', () => {
 
       const result = await controller.removeMember(1, 5, 10);
 
-      expect(mockUnitsService.removeMember).toHaveBeenCalledWith(5, 10);
+      expect(mockUnitsService.removeMember).toHaveBeenCalledWith(5, 10, 1);
       expect(result).toEqual(expect.objectContaining({ active: false }));
     });
   });
@@ -173,13 +177,13 @@ describe('UnitsController', () => {
   // ========================================
 
   describe('findWeeklyRecords', () => {
-    it('should call service.findWeeklyRecords with unitId', async () => {
+    it('should call service.findWeeklyRecords with clubId and unitId', async () => {
       const mockRecords = [{ record_id: 1, week: 5, points: 15 }];
       mockUnitsService.findWeeklyRecords.mockResolvedValue(mockRecords);
 
       const result = await controller.findWeeklyRecords(1, 5);
 
-      expect(mockUnitsService.findWeeklyRecords).toHaveBeenCalledWith(5);
+      expect(mockUnitsService.findWeeklyRecords).toHaveBeenCalledWith(5, 1);
       expect(result).toEqual(mockRecords);
     });
   });
@@ -212,8 +216,48 @@ describe('UnitsController', () => {
         5,
         dto,
         'uuid-user-1',
+        1,
       );
       expect(result).toEqual(mockRecord);
+    });
+  });
+
+  // ========================================
+  // bulkUpsertWeeklyRecords
+  // ========================================
+
+  describe('bulkUpsertWeeklyRecords', () => {
+    it('should call service.bulkUpsertWeeklyRecords with unitId and dto', async () => {
+      const dto = {
+        week: 27,
+        year: 2026,
+        records: [
+          {
+            user_id: 'uuid-user-1',
+            attendance: 1,
+            punctuality: 1,
+            scores: [{ category_id: 7, points: 10 }],
+          },
+        ],
+      };
+      const mockRecords = [{ record_id: 1, user_id: 'uuid-user-1' }];
+      mockUnitsService.bulkUpsertWeeklyRecords.mockResolvedValue(mockRecords);
+
+      const mockReq = { user: { sub: 'uuid-creator' } };
+      const result = await controller.bulkUpsertWeeklyRecords(
+        1,
+        5,
+        dto,
+        mockReq as any,
+      );
+
+      expect(mockUnitsService.bulkUpsertWeeklyRecords).toHaveBeenCalledWith(
+        5,
+        dto,
+        'uuid-creator',
+        1,
+      );
+      expect(result).toEqual(mockRecords);
     });
   });
 
@@ -233,6 +277,7 @@ describe('UnitsController', () => {
         5,
         10,
         dto,
+        1,
       );
       expect(result).toEqual(mockRecord);
     });

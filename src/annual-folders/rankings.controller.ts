@@ -1,13 +1,18 @@
 import {
   Controller,
   Get,
+  HttpCode,
+  HttpStatus,
   Param,
   ParseIntPipe,
-  ParseUUIDPipe,
   Post,
   Query,
+  Req,
   UseGuards,
 } from '@nestjs/common';
+import { ActorScope } from '../common/authorization/actor-scope';
+import { GlobalRole } from '../common/authorization/roles';
+import { ParseUuidParamPipe } from '../common/pipes/parse-uuid-param.pipe';
 import { Throttle } from '@nestjs/throttler';
 import {
   ApiBearerAuth,
@@ -20,24 +25,42 @@ import {
 import { RankingsService } from './rankings.service';
 import {
   AuthorizationResource,
+  GlobalRoles,
   RequirePermissions,
 } from '../common/decorators';
-import { JwtAuthGuard, PermissionsGuard } from '../common/guards';
+import {
+  GlobalRolesGuard,
+  JwtAuthGuard,
+  PermissionsGuard,
+} from '../common/guards';
+import {
+  AuthorizationContextService,
+  type ResolvedAuthorizationProfile,
+} from '../common/services/authorization-context.service';
+import { InstitutionalHierarchyService } from '../common/services/institutional-hierarchy.service';
+import { AppForbiddenException } from '../common/errors/app.exception';
+import { ErrorCode } from '../common/errors/error-codes';
 import { RankingBreakdownDto } from './dto/ranking-breakdown.dto';
+import { namedThrottle } from '../config/throttler.helpers';
 
-@ApiTags('Annual Folders - Rankings')
+@ApiTags('Annual Evidence Folders - Rankings')
 @ApiBearerAuth()
 @UseGuards(JwtAuthGuard, PermissionsGuard)
 @AuthorizationResource({ type: 'global' })
 @Controller('annual-folders/rankings')
 export class RankingsController {
-  constructor(private readonly rankingsService: RankingsService) {}
+  constructor(
+    private readonly rankingsService: RankingsService,
+    private readonly authorizationContext: AuthorizationContextService,
+    private readonly hierarchy: InstitutionalHierarchyService,
+  ) {}
 
   // ========================================
   // GET RANKINGS FOR A YEAR / CLUB TYPE
   // ========================================
 
   @Get()
+  @AuthorizationResource({ type: 'active_assignment' })
   @RequirePermissions('rankings:read')
   @ApiOperation({
     summary: 'Get club rankings for a given year and club type',
@@ -65,9 +88,20 @@ export class RankingsController {
       'Award category UUID. Omit for general (uncategorised) rankings.',
     example: 'b1c2d3e4-...',
   })
+  @ApiQuery({
+    name: 'local_field_id',
+    required: false,
+    description:
+      'Optional local field ID to scope club rankings to one association/field.',
+    example: 4,
+  })
   @ApiResponse({
     status: 200,
     description: 'Ranked list of clubs',
+  })
+  @ApiResponse({
+    status: 400,
+    description: 'club_type_id or year_id missing or not an integer',
   })
   @ApiResponse({ status: 401, description: 'Missing or invalid JWT' })
   @ApiResponse({
@@ -75,20 +109,114 @@ export class RankingsController {
     description: 'Insufficient permissions (rankings:read required)',
   })
   async getRankings(
-    @Query('club_type_id') clubTypeIdRaw: string,
-    @Query('year_id') yearIdRaw: string,
+    @Query('club_type_id', ParseIntPipe) clubTypeId: number,
+    @Query('year_id', ParseIntPipe) yearId: number,
     @Query('category_id') categoryId?: string,
+    @Query('local_field_id', new ParseIntPipe({ optional: true }))
+    localFieldId?: number,
+    @Req()
+    request?: { authorizationProfile?: ResolvedAuthorizationProfile },
   ) {
-    const clubTypeId = parseInt(clubTypeIdRaw, 10);
-    const yearId = parseInt(yearIdRaw, 10);
+    const scopedLocalFieldId = await this.resolveReadableLocalFieldScope(
+      localFieldId,
+      request?.authorizationProfile,
+    );
 
     const data = await this.rankingsService.getRankings(
       clubTypeId,
       yearId,
       categoryId,
+      scopedLocalFieldId,
     );
 
     return { status: 'success', data };
+  }
+
+  private async resolveReadableLocalFieldScope(
+    requestedLocalFieldId: number | undefined,
+    authorizationProfile?: ResolvedAuthorizationProfile,
+  ): Promise<number | undefined> {
+    if (!authorizationProfile) {
+      return requestedLocalFieldId;
+    }
+
+    const activeAssignmentLocalFieldId =
+      this.getActiveAssignmentLocalFieldId(authorizationProfile);
+
+    if (requestedLocalFieldId !== undefined) {
+      if (requestedLocalFieldId === activeAssignmentLocalFieldId) {
+        return requestedLocalFieldId;
+      }
+
+      try {
+        const requestedScope = await this.hierarchy.resolveCurrent({
+          localFieldId: requestedLocalFieldId,
+        });
+
+        if (
+          this.authorizationContext.canAccessHierarchyScope(
+            authorizationProfile,
+            requestedScope,
+            'historical-read',
+          )
+        ) {
+          return requestedLocalFieldId;
+        }
+      } catch {
+        // Fall through to a generic 403 so callers cannot probe hierarchy IDs.
+      }
+
+      throw new AppForbiddenException(ErrorCode.GUARD_PERMISSION_DENIED);
+    }
+
+    const defaultLocalFieldId =
+      activeAssignmentLocalFieldId ??
+      this.toNumericScopeId(
+        authorizationProfile.authorization.effective.scope.global.local_field
+          ?.id,
+      ) ??
+      authorizationProfile.profile.local_field_id;
+
+    if (typeof defaultLocalFieldId === 'number') {
+      return defaultLocalFieldId;
+    }
+
+    if (ActorScope.from(authorizationProfile).hasRole(GlobalRole.SUPER_ADMIN)) {
+      return undefined;
+    }
+
+    throw new AppForbiddenException(ErrorCode.GUARD_PERMISSION_DENIED);
+  }
+
+  private toNumericScopeId(value: number | string | undefined): number | null {
+    if (typeof value === 'number') {
+      return value;
+    }
+
+    if (typeof value === 'string') {
+      const parsed = parseInt(value, 10);
+      return Number.isNaN(parsed) ? null : parsed;
+    }
+
+    return null;
+  }
+
+  private getActiveAssignmentLocalFieldId(
+    authorizationProfile: ResolvedAuthorizationProfile,
+  ): number | null {
+    const activeAssignmentId =
+      authorizationProfile.authorization.active_assignment.assignment_id;
+
+    if (!activeAssignmentId) {
+      return null;
+    }
+
+    const activeAssignment =
+      authorizationProfile.authorization.grants.club_assignments.find(
+        (assignment) => assignment.assignment_id === activeAssignmentId,
+      );
+
+    return this.toNumericScopeId(activeAssignment?.scope.local_field?.id);
   }
 
   // ========================================
@@ -120,11 +248,9 @@ export class RankingsController {
   })
   @ApiResponse({ status: 404, description: 'Club enrollment not found' })
   async getRankingForClub(
-    @Param('enrollmentId', ParseUUIDPipe) enrollmentId: string,
-    @Query('year_id') yearIdRaw: string,
+    @Param('enrollmentId', ParseUuidParamPipe) enrollmentId: string,
+    @Query('year_id', ParseIntPipe) yearId: number,
   ) {
-    const yearId = parseInt(yearIdRaw, 10);
-
     const data = await this.rankingsService.getRankingForClub(
       enrollmentId,
       yearId,
@@ -165,7 +291,7 @@ export class RankingsController {
   })
   @ApiResponse({ status: 404, description: 'Club enrollment not found' })
   async getBreakdown(
-    @Param('enrollmentId', ParseUUIDPipe) enrollmentId: string,
+    @Param('enrollmentId', ParseUuidParamPipe) enrollmentId: string,
     @Query('year_id', ParseIntPipe) yearId: number,
   ): Promise<RankingBreakdownDto> {
     return this.rankingsService.getBreakdown(enrollmentId, yearId);
@@ -176,15 +302,22 @@ export class RankingsController {
   // ========================================
 
   @Post('recalculate')
+  @HttpCode(HttpStatus.ACCEPTED)
   @RequirePermissions('rankings:recalculate')
-  // Rate limit: 1 call per 5 minutes — this endpoint runs a full system-wide
+  // Seeds also grant the permission to field, union and division roles; the
+  // role gate keeps the system-wide run to administration (ADMIN admits
+  // assistant-admin through its alias).
+  @UseGuards(GlobalRolesGuard)
+  @GlobalRoles(GlobalRole.ADMIN, GlobalRole.SUPER_ADMIN)
+  // Rate limit: 1 call per 5 minutes — this endpoint enqueues a full system-wide
   // DB transaction; even a single extra concurrent run can DoS the DB.
-  @Throttle({ default: { ttl: 300_000, limit: 1 } })
+  @Throttle(namedThrottle({ ttl: 300_000, limit: 1 }))
   @ApiOperation({
     summary: 'Manually trigger a rankings recalculation',
     description:
-      'Recalculates rankings for the specified year (or the current active year if omitted). ' +
+      'Enqueues club rankings recalculation for the specified year (or the current active year if omitted). ' +
       'This is the same logic that runs automatically at 2:00 AM each night. ' +
+      'The HTTP response returns as soon as the job is queued. Poll GET rankings for results. ' +
       'The operation is idempotent.',
   })
   @ApiQuery({
@@ -195,40 +328,62 @@ export class RankingsController {
     example: 5,
   })
   @ApiResponse({
-    status: 201,
-    description: 'Rankings recalculated successfully',
+    status: 202,
+    description:
+      'Rankings recalculation queued (or ran inline if Redis is down)',
     schema: {
       example: {
-        status: 'success',
-        data: { message: 'Rankings recalculated', rankings_updated: 42 },
+        status: 'accepted',
+        data: {
+          message: 'Rankings recalculation queued',
+          queued: true,
+          ecclesiastical_year_id: 5,
+        },
       },
     },
   })
   @ApiResponse({ status: 401, description: 'Missing or invalid JWT' })
   @ApiResponse({
     status: 403,
-    description: 'Insufficient permissions (rankings:recalculate required)',
+    description:
+      'Insufficient permissions (rankings:recalculate and an admin, assistant-admin or super-admin global role required)',
   })
   @ApiResponse({ status: 404, description: 'Year not found or no active year' })
   @ApiResponse({
     status: 409,
-    description: 'Recalculation already in progress for this year (lock held)',
+    description:
+      'Recalculation already in progress for this year (lock held; only on inline fallback)',
   })
   @ApiResponse({
     status: 429,
     description: 'Rate limit exceeded — 1 call per 5 minutes per user',
   })
-  async recalculate(@Query('year_id') yearIdRaw?: string) {
-    const yearId =
-      yearIdRaw !== undefined ? parseInt(yearIdRaw, 10) : undefined;
+  async recalculate(
+    @Query('year_id', new ParseIntPipe({ optional: true })) yearId?: number,
+  ) {
+    const result = await this.rankingsService.enqueueRecalculation({ yearId });
 
-    const result = await this.rankingsService.recalculateRankings(yearId);
+    if (result.queued) {
+      return {
+        status: 'accepted',
+        data: {
+          message: 'Rankings recalculation queued',
+          queued: true,
+          ecclesiastical_year_id: result.ecclesiastical_year_id,
+        },
+      };
+    }
 
     return {
-      status: 'success',
+      status: 'accepted',
       data: {
-        message: 'Rankings recalculated',
-        rankings_updated: result.updated,
+        message: result.skipped
+          ? 'Rankings recalculation skipped'
+          : 'Rankings recalculated',
+        queued: false,
+        rankings_updated: result.rankings_updated ?? 0,
+        ecclesiastical_year_id: result.ecclesiastical_year_id,
+        ...(result.skipped ? { skipped: true, reason: result.reason } : {}),
       },
     };
   }

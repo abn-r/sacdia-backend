@@ -4,19 +4,20 @@ import {
   IsPositive,
   IsOptional,
   MinLength,
-  MaxLength,
   Min,
 } from 'class-validator';
+import { MaxLengthIfString } from '../../common/validation/max-length-if-string.decorator';
 import { ApiProperty } from '@nestjs/swagger';
+import { InventoryExtendedFieldsDto } from './inventory-extended-fields.dto';
 
-export class CreateItemDto {
+export class CreateItemDto extends InventoryExtendedFieldsDto {
   @ApiProperty({
     description: 'Nombre del item',
     example: 'Carpas 4 personas',
   })
   @IsString()
   @MinLength(3)
-  @MaxLength(100)
+  @MaxLengthIfString(100)
   declare name: string;
 
   @ApiProperty({
@@ -26,7 +27,7 @@ export class CreateItemDto {
   })
   @IsOptional()
   @IsString()
-  @MaxLength(500)
+  @MaxLengthIfString(500)
   description?: string;
 
   @ApiProperty({

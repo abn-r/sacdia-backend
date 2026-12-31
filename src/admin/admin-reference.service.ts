@@ -5,11 +5,24 @@ import {
   AppNotFoundException,
 } from '../common/errors/app.exception';
 import { ErrorCode } from '../common/errors/error-codes';
+import {
+  catalogInUseConflict,
+  resolveCatalogStatusChange,
+} from './catalog-status.policy';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import {
+  ECCLESIASTICAL_YEAR_TIMEZONE,
+  EcclesiasticalYearService,
+} from '../common/services/ecclesiastical-year.service';
+import { calendarDateIn } from '../common/age/age.util';
+import { filterBySearch } from '../common/search/accent-insensitive';
+import { deriveUniqueCatalogCode } from '../common/utils/catalog-code';
+import {
   CatalogCacheService,
   CATALOG_CACHE_KEYS,
+  CLASSES_CACHE_NAMESPACE,
+  HONORS_CACHE_NAMESPACE,
 } from '../catalogs/catalog-cache.service';
 import {
   CreateActivityTypeDto,
@@ -33,6 +46,25 @@ import {
   UpdateRelationshipTypeDto,
 } from './dto';
 import { TranslationService } from '../common/services/translation.service';
+import { forgetReferenceData } from '../common/reference-data/reference-memory';
+import { CoordinatorScopeCache } from '../common/services/coordinator-scope-cache.service';
+import { lockInvestitureAuthorizationYear } from '../investiture-requests/investiture-request-lock';
+
+/** activity_types.code is VARCHAR(50). */
+const ACTIVITY_TYPE_CODE_MAX_LENGTH = 50;
+
+export type CatalogSummaryItem = {
+  catalog: string;
+  active: number;
+  inactive: number;
+};
+
+type ActiveGroups = Array<{ active: boolean; _count: { _all: number } }>;
+
+const activeGroup = () => ({
+  by: ['active' as const],
+  _count: { _all: true as const },
+});
 
 type HonorCategoryRecord = Prisma.honors_categoriesGetPayload<{
   include: { _count: { select: { honors: true } } };
@@ -46,6 +78,8 @@ export class AdminReferenceService {
     private readonly prisma: PrismaService,
     private readonly catalogCache: CatalogCacheService,
     private readonly translationService: TranslationService,
+    private readonly ecclesiasticalYears: EcclesiasticalYearService,
+    private readonly coordinatorScopeCache: CoordinatorScopeCache,
   ) {}
 
   private normalizeName(value: string): string {
@@ -70,6 +104,70 @@ export class AdminReferenceService {
   }
 
   // ========================================
+  // SUMMARY
+  // ========================================
+
+  /**
+   * Active/inactive row counts for every catalog the admin panel manages.
+   * `certifications` counts certification definitions (`certifications.active`).
+   * Not cached: it is read once per panel load and must reflect a status
+   * change made a moment ago.
+   */
+  async getCatalogsSummary(): Promise<{ items: CatalogSummaryItem[] }> {
+    const p = this.prisma;
+    const sources: Array<readonly [string, () => PromiseLike<unknown>]> = [
+      ['divisions', () => p.divisions.groupBy(activeGroup())],
+      ['countries', () => p.countries.groupBy(activeGroup())],
+      ['unions', () => p.unions.groupBy(activeGroup())],
+      ['local-fields', () => p.local_fields.groupBy(activeGroup())],
+      ['districts', () => p.districts.groupBy(activeGroup())],
+      ['churches', () => p.churches.groupBy(activeGroup())],
+      ['club-types', () => p.club_types.groupBy(activeGroup())],
+      ['club-ideals', () => p.club_ideals.groupBy(activeGroup())],
+      ['classes', () => p.classes.groupBy(activeGroup())],
+      ['class-modules', () => p.class_modules.groupBy(activeGroup())],
+      ['class-sections', () => p.class_sections.groupBy(activeGroup())],
+      ['certifications', () => p.certifications.groupBy(activeGroup())],
+      [
+        'ecclesiastical-years',
+        () => p.ecclesiastical_years.groupBy(activeGroup()),
+      ],
+      ['activity-types', () => p.activity_types.groupBy(activeGroup())],
+      ['honor-categories', () => p.honors_categories.groupBy(activeGroup())],
+      ['honors', () => p.honors.groupBy(activeGroup())],
+      ['master-honors', () => p.master_honors.groupBy(activeGroup())],
+      ['allergies', () => p.allergies.groupBy(activeGroup())],
+      ['diseases', () => p.diseases.groupBy(activeGroup())],
+      ['medicines', () => p.medicines.groupBy(activeGroup())],
+      ['relationship-types', () => p.relationship_types.groupBy(activeGroup())],
+      [
+        'finance-categories',
+        () => p.finances_categories.groupBy(activeGroup()),
+      ],
+      [
+        'inventory-categories',
+        () => p.inventory_categories.groupBy(activeGroup()),
+      ],
+      [
+        'camporee-event-types',
+        () => p.camporee_event_types.groupBy(activeGroup()),
+      ],
+    ];
+
+    const groups = (await Promise.all(
+      sources.map(([, count]) => count()),
+    )) as ActiveGroups[];
+
+    return {
+      items: sources.map(([catalog], index) => ({
+        catalog,
+        active: groups[index].find((g) => g.active)?._count._all ?? 0,
+        inactive: groups[index].find((g) => !g.active)?._count._all ?? 0,
+      })),
+    };
+  }
+
+  // ========================================
   // ACTIVITY TYPES
   // ========================================
 
@@ -84,9 +182,11 @@ export class AdminReferenceService {
 
   async createActivityType(dto: CreateActivityTypeDto, actorId: string) {
     const name = this.normalizeName(dto.name);
-    const code = dto.code.trim();
 
     this.translationService.validateTranslations(dto.translations);
+    // The admin catalog form does not send a code: derive one from the name.
+    const explicitCode = dto.code?.trim();
+    const code = explicitCode || (await this.deriveActivityTypeCode(name));
     await this.ensureActivityTypeUnique(name, code);
 
     const activityType = await this.prisma.$transaction(async (tx) => {
@@ -128,8 +228,18 @@ export class AdminReferenceService {
     activityTypeId: number,
     dto: UpdateActivityTypeDto,
     actorId: string,
+    canChangeStatus = false,
   ) {
-    await this.ensureActivityTypeExists(activityTypeId);
+    const currentRecord = await this.ensureActivityTypeExists(activityTypeId);
+    const statusChange = resolveCatalogStatusChange(
+      currentRecord.active,
+      dto.active,
+      canChangeStatus,
+    );
+    if (statusChange === 'deactivate') {
+      await this.assertCanDeactivateActivityType(activityTypeId);
+    }
+    const nextActive = statusChange === 'none' ? undefined : dto.active;
 
     const name = dto.name ? this.normalizeName(dto.name) : undefined;
     const code = dto.code ? dto.code.trim() : undefined;
@@ -153,7 +263,7 @@ export class AdminReferenceService {
           ...(typeof dto.description === 'string'
             ? { description: dto.description }
             : {}),
-          ...(typeof dto.active === 'boolean' ? { active: dto.active } : {}),
+          ...(typeof nextActive === 'boolean' ? { active: nextActive } : {}),
           modified_at: new Date(),
         },
       });
@@ -181,15 +291,7 @@ export class AdminReferenceService {
   async deleteActivityType(activityTypeId: number, actorId: string) {
     await this.ensureActivityTypeExists(activityTypeId);
 
-    const inUseCount = await this.prisma.activities.count({
-      where: { activity_type_id: activityTypeId, active: true },
-    });
-
-    if (inUseCount > 0) {
-      throw new AppConflictException(ErrorCode.ADMIN_ACTIVITY_TYPE_IN_USE, {
-        id: activityTypeId,
-      });
-    }
+    await this.assertCanDeactivateActivityType(activityTypeId);
 
     const activityType = await this.prisma.activity_types.update({
       where: { activity_type_id: activityTypeId },
@@ -206,6 +308,21 @@ export class AdminReferenceService {
     return activityType;
   }
 
+  private async assertCanDeactivateActivityType(
+    activityTypeId: number,
+  ): Promise<void> {
+    const count = await this.prisma.activities.count({
+      where: { activity_type_id: activityTypeId, active: true },
+    });
+    if (count > 0) {
+      throw catalogInUseConflict(
+        ErrorCode.ADMIN_ACTIVITY_TYPE_IN_USE,
+        activityTypeId,
+        count,
+      );
+    }
+  }
+
   private async ensureActivityTypeExists(activityTypeId: number) {
     const entity = await this.prisma.activity_types.findUnique({
       where: { activity_type_id: activityTypeId },
@@ -218,6 +335,28 @@ export class AdminReferenceService {
     }
 
     return entity;
+  }
+
+  private async deriveActivityTypeCode(name: string): Promise<string> {
+    const code = await deriveUniqueCatalogCode(
+      name,
+      ACTIVITY_TYPE_CODE_MAX_LENGTH,
+      async (candidate) =>
+        Boolean(
+          await this.prisma.activity_types.findFirst({
+            where: { code: { equals: candidate, mode: 'insensitive' } },
+            select: { activity_type_id: true },
+          }),
+        ),
+    );
+
+    if (!code) {
+      throw new AppConflictException(
+        ErrorCode.ADMIN_ACTIVITY_TYPE_CODE_CONFLICT,
+      );
+    }
+
+    return code;
   }
 
   private async ensureActivityTypeUnique(
@@ -311,8 +450,20 @@ export class AdminReferenceService {
     relationshipTypeId: string,
     dto: UpdateRelationshipTypeDto,
     actorId: string,
+    canChangeStatus = false,
   ) {
-    await this.ensureRelationshipTypeExists(relationshipTypeId);
+    const currentRecord =
+      await this.ensureRelationshipTypeExists(relationshipTypeId);
+    const statusChange = resolveCatalogStatusChange(
+      currentRecord.active,
+      dto.active,
+      canChangeStatus,
+    );
+    if (statusChange === 'deactivate') {
+      await this.assertCanDeactivateRelationshipType(relationshipTypeId);
+    }
+    const nextActive = statusChange === 'none' ? undefined : dto.active;
+
     const name = dto.name ? this.normalizeName(dto.name) : undefined;
 
     if (name) {
@@ -329,7 +480,7 @@ export class AdminReferenceService {
           ...(typeof dto.description === 'string'
             ? { description: dto.description }
             : {}),
-          ...(typeof dto.active === 'boolean' ? { active: dto.active } : {}),
+          ...(typeof nextActive === 'boolean' ? { active: nextActive } : {}),
           modified_at: new Date(),
         },
       });
@@ -362,15 +513,8 @@ export class AdminReferenceService {
   async deleteRelationshipType(relationshipTypeId: string, actorId: string) {
     await this.ensureRelationshipTypeExists(relationshipTypeId);
 
-    const inUseCount = await this.prisma.legal_representatives.count({
-      where: { relationship_type_id: relationshipTypeId },
-    });
-
-    if (inUseCount > 0) {
-      throw new AppConflictException(ErrorCode.ADMIN_RELATIONSHIP_TYPE_IN_USE, {
-        id: relationshipTypeId,
-      });
-    }
+    // Guardianships reference the relationship type: any row blocks the delete.
+    await this.assertCanDeactivateRelationshipType(relationshipTypeId);
 
     const relationshipType = await this.prisma.relationship_types.update({
       where: { relationship_type_id: relationshipTypeId },
@@ -390,6 +534,21 @@ export class AdminReferenceService {
     await this.catalogCache.invalidate(CATALOG_CACHE_KEYS.RELATIONSHIP_TYPES);
 
     return relationshipType;
+  }
+
+  private async assertCanDeactivateRelationshipType(
+    relationshipTypeId: string,
+  ): Promise<void> {
+    const count = await this.prisma.guardianships.count({
+      where: { relationship_type_id: relationshipTypeId },
+    });
+    if (count > 0) {
+      throw catalogInUseConflict(
+        ErrorCode.ADMIN_RELATIONSHIP_TYPE_IN_USE,
+        relationshipTypeId,
+        count,
+      );
+    }
   }
 
   async listAllergies() {
@@ -439,8 +598,18 @@ export class AdminReferenceService {
     allergyId: number,
     dto: UpdateAllergyDto,
     actorId: string,
+    canChangeStatus = false,
   ) {
-    await this.ensureAllergyExists(allergyId);
+    const currentRecord = await this.ensureAllergyExists(allergyId);
+    const statusChange = resolveCatalogStatusChange(
+      currentRecord.active,
+      dto.active,
+      canChangeStatus,
+    );
+    if (statusChange === 'deactivate') {
+      await this.assertCanDeactivateAllergy(allergyId);
+    }
+    const nextActive = statusChange === 'none' ? undefined : dto.active;
 
     const name = dto.name ? this.normalizeName(dto.name) : undefined;
     if (name) {
@@ -457,7 +626,7 @@ export class AdminReferenceService {
           ...(typeof dto.description === 'string'
             ? { description: dto.description }
             : {}),
-          ...(typeof dto.active === 'boolean' ? { active: dto.active } : {}),
+          ...(typeof nextActive === 'boolean' ? { active: nextActive } : {}),
           modified_at: new Date(),
         },
       });
@@ -485,18 +654,7 @@ export class AdminReferenceService {
   async deleteAllergy(allergyId: number, actorId: string) {
     await this.ensureAllergyExists(allergyId);
 
-    const inUseCount = await this.prisma.users_allergies.count({
-      where: {
-        allergy_id: allergyId,
-        active: true,
-      },
-    });
-
-    if (inUseCount > 0) {
-      throw new AppConflictException(ErrorCode.ADMIN_ALLERGY_IN_USE, {
-        id: allergyId,
-      });
-    }
+    await this.assertCanDeactivateAllergy(allergyId);
 
     const allergy = await this.prisma.allergies.update({
       where: { allergy_id: allergyId },
@@ -511,6 +669,22 @@ export class AdminReferenceService {
     await this.catalogCache.invalidate(CATALOG_CACHE_KEYS.ALLERGIES);
 
     return allergy;
+  }
+
+  private async assertCanDeactivateAllergy(allergyId: number): Promise<void> {
+    const count = await this.prisma.users_allergies.count({
+      where: {
+        allergy_id: allergyId,
+        active: true,
+      },
+    });
+    if (count > 0) {
+      throw catalogInUseConflict(
+        ErrorCode.ADMIN_ALLERGY_IN_USE,
+        allergyId,
+        count,
+      );
+    }
   }
 
   async listDiseases() {
@@ -560,8 +734,18 @@ export class AdminReferenceService {
     diseaseId: number,
     dto: UpdateDiseaseDto,
     actorId: string,
+    canChangeStatus = false,
   ) {
-    await this.ensureDiseaseExists(diseaseId);
+    const currentRecord = await this.ensureDiseaseExists(diseaseId);
+    const statusChange = resolveCatalogStatusChange(
+      currentRecord.active,
+      dto.active,
+      canChangeStatus,
+    );
+    if (statusChange === 'deactivate') {
+      await this.assertCanDeactivateDisease(diseaseId);
+    }
+    const nextActive = statusChange === 'none' ? undefined : dto.active;
 
     const name = dto.name ? this.normalizeName(dto.name) : undefined;
     if (name) {
@@ -578,7 +762,7 @@ export class AdminReferenceService {
           ...(typeof dto.description === 'string'
             ? { description: dto.description }
             : {}),
-          ...(typeof dto.active === 'boolean' ? { active: dto.active } : {}),
+          ...(typeof nextActive === 'boolean' ? { active: nextActive } : {}),
           modified_at: new Date(),
         },
       });
@@ -606,18 +790,7 @@ export class AdminReferenceService {
   async deleteDisease(diseaseId: number, actorId: string) {
     await this.ensureDiseaseExists(diseaseId);
 
-    const inUseCount = await this.prisma.users_diseases.count({
-      where: {
-        disease_id: diseaseId,
-        active: true,
-      },
-    });
-
-    if (inUseCount > 0) {
-      throw new AppConflictException(ErrorCode.ADMIN_DISEASE_IN_USE, {
-        id: diseaseId,
-      });
-    }
+    await this.assertCanDeactivateDisease(diseaseId);
 
     const disease = await this.prisma.diseases.update({
       where: { disease_id: diseaseId },
@@ -632,6 +805,22 @@ export class AdminReferenceService {
     await this.catalogCache.invalidate(CATALOG_CACHE_KEYS.DISEASES);
 
     return disease;
+  }
+
+  private async assertCanDeactivateDisease(diseaseId: number): Promise<void> {
+    const count = await this.prisma.users_diseases.count({
+      where: {
+        disease_id: diseaseId,
+        active: true,
+      },
+    });
+    if (count > 0) {
+      throw catalogInUseConflict(
+        ErrorCode.ADMIN_DISEASE_IN_USE,
+        diseaseId,
+        count,
+      );
+    }
   }
 
   async listMedicines() {
@@ -671,6 +860,9 @@ export class AdminReferenceService {
     });
 
     this.logMutation('create', 'medicines', medicine.medicine_id, actorId);
+
+    await this.catalogCache.invalidate(CATALOG_CACHE_KEYS.MEDICINES);
+
     return medicine;
   }
 
@@ -678,8 +870,18 @@ export class AdminReferenceService {
     medicineId: number,
     dto: UpdateMedicineDto,
     actorId: string,
+    canChangeStatus = false,
   ) {
-    await this.ensureMedicineExists(medicineId);
+    const currentRecord = await this.ensureMedicineExists(medicineId);
+    const statusChange = resolveCatalogStatusChange(
+      currentRecord.active,
+      dto.active,
+      canChangeStatus,
+    );
+    if (statusChange === 'deactivate') {
+      await this.assertCanDeactivateMedicine(medicineId);
+    }
+    const nextActive = statusChange === 'none' ? undefined : dto.active;
 
     const name = dto.name ? this.normalizeName(dto.name) : undefined;
     if (name) {
@@ -696,7 +898,7 @@ export class AdminReferenceService {
           ...(typeof dto.description === 'string'
             ? { description: dto.description }
             : {}),
-          ...(typeof dto.active === 'boolean' ? { active: dto.active } : {}),
+          ...(typeof nextActive === 'boolean' ? { active: nextActive } : {}),
           modified_at: new Date(),
         },
       });
@@ -715,24 +917,16 @@ export class AdminReferenceService {
     });
 
     this.logMutation('update', 'medicines', medicineId, actorId);
+
+    await this.catalogCache.invalidate(CATALOG_CACHE_KEYS.MEDICINES);
+
     return medicine;
   }
 
   async deleteMedicine(medicineId: number, actorId: string) {
     await this.ensureMedicineExists(medicineId);
 
-    const inUseCount = await this.prisma.users_medicines.count({
-      where: {
-        medicine_id: medicineId,
-        active: true,
-      },
-    });
-
-    if (inUseCount > 0) {
-      throw new AppConflictException(ErrorCode.ADMIN_MEDICINE_IN_USE, {
-        id: medicineId,
-      });
-    }
+    await this.assertCanDeactivateMedicine(medicineId);
 
     const medicine = await this.prisma.medicines.update({
       where: { medicine_id: medicineId },
@@ -743,15 +937,33 @@ export class AdminReferenceService {
     });
 
     this.logMutation('delete', 'medicines', medicineId, actorId);
+
+    await this.catalogCache.invalidate(CATALOG_CACHE_KEYS.MEDICINES);
+
     return medicine;
+  }
+
+  private async assertCanDeactivateMedicine(medicineId: number): Promise<void> {
+    const count = await this.prisma.users_medicines.count({
+      where: {
+        medicine_id: medicineId,
+        active: true,
+      },
+    });
+    if (count > 0) {
+      throw catalogInUseConflict(
+        ErrorCode.ADMIN_MEDICINE_IN_USE,
+        medicineId,
+        count,
+      );
+    }
   }
 
   async listEcclesiasticalYears() {
     // One record per year: expected to grow by at most one row per year.
-    // Filter to active=true so deactivated/historical years are not surfaced
-    // for new administrative selections.
+    // Admin view: inactive years are listed too so the panel can show and
+    // reactivate them. Public selectors read through CatalogsService.
     return this.prisma.ecclesiastical_years.findMany({
-      where: { active: true },
       orderBy: { start_date: 'desc' },
       take: 100,
     });
@@ -804,8 +1016,12 @@ export class AdminReferenceService {
       return created;
     });
 
+    forgetReferenceData(this.prisma, 'clubs');
+
     this.logMutation('create', 'club_types', clubType.club_type_id, actorId);
     await this.catalogCache.invalidate(CATALOG_CACHE_KEYS.CLUB_TYPES);
+    await this.catalogCache.bumpEpoch(HONORS_CACHE_NAMESPACE);
+    await this.catalogCache.bumpEpoch(CLASSES_CACHE_NAMESPACE);
 
     return clubType;
   }
@@ -814,8 +1030,18 @@ export class AdminReferenceService {
     clubTypeId: number,
     dto: UpdateClubTypeDto,
     actorId: string,
+    canChangeStatus = false,
   ) {
-    await this.ensureClubTypeExists(clubTypeId);
+    const currentRecord = await this.ensureClubTypeExists(clubTypeId);
+    const statusChange = resolveCatalogStatusChange(
+      currentRecord.active,
+      dto.active,
+      canChangeStatus,
+    );
+    if (statusChange === 'deactivate') {
+      await this.assertCanDeactivateClubType(clubTypeId);
+    }
+    const nextActive = statusChange === 'none' ? undefined : dto.active;
 
     const name = dto.name ? this.normalizeName(dto.name) : undefined;
     if (name) {
@@ -829,7 +1055,7 @@ export class AdminReferenceService {
         where: { club_type_id: clubTypeId },
         data: {
           ...(name ? { name } : {}),
-          ...(typeof dto.active === 'boolean' ? { active: dto.active } : {}),
+          ...(typeof nextActive === 'boolean' ? { active: nextActive } : {}),
           modified_at: new Date(),
         },
       });
@@ -847,8 +1073,13 @@ export class AdminReferenceService {
       return updated;
     });
 
+    forgetReferenceData(this.prisma, 'clubs');
+    await this.coordinatorScopeCache.invalidateAll();
+
     this.logMutation('update', 'club_types', clubTypeId, actorId);
     await this.catalogCache.invalidate(CATALOG_CACHE_KEYS.CLUB_TYPES);
+    await this.catalogCache.bumpEpoch(HONORS_CACHE_NAMESPACE);
+    await this.catalogCache.bumpEpoch(CLASSES_CACHE_NAMESPACE);
 
     return clubType;
   }
@@ -856,15 +1087,7 @@ export class AdminReferenceService {
   async deleteClubType(clubTypeId: number, actorId: string) {
     await this.ensureClubTypeExists(clubTypeId);
 
-    const inUseCount = await this.prisma.club_sections.count({
-      where: { club_type_id: clubTypeId, active: true },
-    });
-
-    if (inUseCount > 0) {
-      throw new AppConflictException(ErrorCode.ADMIN_CLUB_TYPE_IN_USE, {
-        id: clubTypeId,
-      });
-    }
+    await this.assertCanDeactivateClubType(clubTypeId);
 
     const clubType = await this.prisma.club_types.update({
       where: { club_type_id: clubTypeId },
@@ -874,10 +1097,28 @@ export class AdminReferenceService {
       },
     });
 
+    forgetReferenceData(this.prisma, 'clubs');
+    await this.coordinatorScopeCache.invalidateAll();
+
     this.logMutation('delete', 'club_types', clubTypeId, actorId);
     await this.catalogCache.invalidate(CATALOG_CACHE_KEYS.CLUB_TYPES);
+    await this.catalogCache.bumpEpoch(HONORS_CACHE_NAMESPACE);
+    await this.catalogCache.bumpEpoch(CLASSES_CACHE_NAMESPACE);
 
     return clubType;
+  }
+
+  private async assertCanDeactivateClubType(clubTypeId: number): Promise<void> {
+    const count = await this.prisma.club_sections.count({
+      where: { club_type_id: clubTypeId, active: true },
+    });
+    if (count > 0) {
+      throw catalogInUseConflict(
+        ErrorCode.ADMIN_CLUB_TYPE_IN_USE,
+        clubTypeId,
+        count,
+      );
+    }
   }
 
   private async ensureClubTypeExists(clubTypeId: number) {
@@ -957,8 +1198,15 @@ export class AdminReferenceService {
     clubIdealId: number,
     dto: UpdateClubIdealDto,
     actorId: string,
+    canChangeStatus = false,
   ) {
     const existing = await this.ensureClubIdealExists(clubIdealId);
+    const statusChange = resolveCatalogStatusChange(
+      existing.active,
+      dto.active,
+      canChangeStatus,
+    );
+    const nextActive = statusChange === 'none' ? undefined : dto.active;
 
     const name = dto.name ? this.normalizeName(dto.name) : undefined;
 
@@ -973,7 +1221,7 @@ export class AdminReferenceService {
             ? { ideal_order: dto.ideal_order }
             : {}),
           ...(typeof dto.ideal === 'string' ? { ideal: dto.ideal } : {}),
-          ...(typeof dto.active === 'boolean' ? { active: dto.active } : {}),
+          ...(typeof nextActive === 'boolean' ? { active: nextActive } : {}),
           modified_at: new Date(),
         },
       });
@@ -1035,13 +1283,41 @@ export class AdminReferenceService {
     return entity;
   }
 
+  private async activeYearIds(
+    tx: Prisma.TransactionClient,
+    exceptYearId?: number,
+  ): Promise<number[]> {
+    const rows = await tx.ecclesiastical_years.findMany({
+      where: {
+        active: true,
+        ...(exceptYearId === undefined
+          ? {}
+          : { NOT: { year_id: exceptYearId } }),
+      },
+      select: { year_id: true },
+    });
+    return Array.isArray(rows) ? rows.map((row) => row.year_id) : [];
+  }
+
+  private async lockEcclesiasticalYears(
+    tx: Prisma.TransactionClient,
+    yearIds: number[],
+  ): Promise<void> {
+    for (const yearId of [...new Set(yearIds)].sort(
+      (left, right) => left - right,
+    )) {
+      await lockInvestitureAuthorizationYear(tx, yearId);
+    }
+  }
+
   async createEcclesiasticalYear(
     dto: CreateEcclesiasticalYearDto,
     actorId: string,
   ) {
-    const startDate = new Date(dto.start_date);
-    const endDate = new Date(dto.end_date);
+    const startDate = this.parseCatalogDate(dto.start_date);
+    const endDate = this.parseCatalogDate(dto.end_date);
     this.validateDateRange(startDate, endDate);
+    this.assertEcclesiasticalYearShape(startDate, endDate);
 
     const data = {
       start_date: startDate,
@@ -1049,16 +1325,32 @@ export class AdminReferenceService {
       active: dto.active ?? false,
     };
 
-    const year = await this.prisma.$transaction(async (tx) => {
-      if (data.active) {
-        await tx.ecclesiastical_years.updateMany({
-          where: { active: true },
-          data: { active: false, modified_at: new Date() },
-        });
-      }
+    const year = await this.withEcclesiasticalYearOverlapGuard(() =>
+      this.prisma.$transaction(async (tx) => {
+        await this.assertNoEcclesiasticalYearOverlap(tx, startDate, endDate);
+        await this.assertNoEcclesiasticalYearGap(tx, startDate, endDate);
+        if (data.active) {
+          await this.lockEcclesiasticalYears(tx, await this.activeYearIds(tx));
+          await tx.ecclesiastical_years.updateMany({
+            where: { active: true },
+            data: { active: false, modified_at: new Date() },
+          });
+        }
 
-      return tx.ecclesiastical_years.create({ data });
-    });
+        const created = await tx.ecclesiastical_years.create({ data });
+        if (
+          await this.activateIfClosingWaits(tx, {
+            year_id: created.year_id,
+            start_date: startDate,
+            end_date: endDate,
+            active: data.active,
+          })
+        ) {
+          return { ...created, active: true };
+        }
+        return created;
+      }),
+    );
 
     this.logMutation('create', 'ecclesiastical_years', year.year_id, actorId);
 
@@ -1066,6 +1358,9 @@ export class AdminReferenceService {
       CATALOG_CACHE_KEYS.ECCLESIASTICAL_YEARS,
       CATALOG_CACHE_KEYS.ECCLESIASTICAL_YEARS_CURRENT,
     ]);
+    // The public classes list filters by the active year's availability window.
+    await this.catalogCache.bumpEpoch(CLASSES_CACHE_NAMESPACE);
+    this.ecclesiasticalYears.invalidateCurrentYearCache();
 
     return year;
   }
@@ -1074,33 +1369,73 @@ export class AdminReferenceService {
     yearId: number,
     dto: UpdateEcclesiasticalYearDto,
     actorId: string,
+    canChangeStatus = false,
   ) {
     const current = await this.ensureEcclesiasticalYearExists(yearId);
+    const statusChange = resolveCatalogStatusChange(
+      current.active,
+      dto.active,
+      canChangeStatus,
+    );
+    if (statusChange === 'deactivate') {
+      await this.assertCanDeactivateEcclesiasticalYear(yearId);
+    }
+    const nextActive = statusChange === 'none' ? undefined : dto.active;
 
     const startDate = dto.start_date
-      ? new Date(dto.start_date)
+      ? this.parseCatalogDate(dto.start_date)
       : current.start_date;
-    const endDate = dto.end_date ? new Date(dto.end_date) : current.end_date;
+    const endDate = dto.end_date
+      ? this.parseCatalogDate(dto.end_date)
+      : current.end_date;
     this.validateDateRange(startDate, endDate);
+    const datesChange =
+      startDate.getTime() !== current.start_date.getTime() ||
+      endDate.getTime() !== current.end_date.getTime();
+    if (datesChange) {
+      await this.assertEcclesiasticalYearDatesEditable(yearId);
+      this.assertEcclesiasticalYearShape(startDate, endDate);
+    }
 
-    const year = await this.prisma.$transaction(async (tx) => {
-      if (dto.active === true) {
-        await tx.ecclesiastical_years.updateMany({
-          where: { active: true, NOT: { year_id: yearId } },
-          data: { active: false, modified_at: new Date() },
+    const year = await this.withEcclesiasticalYearOverlapGuard(() =>
+      this.prisma.$transaction(async (tx) => {
+        await this.assertNoEcclesiasticalYearOverlap(
+          tx,
+          startDate,
+          endDate,
+          yearId,
+        );
+        if (datesChange) {
+          await this.assertNoEcclesiasticalYearGap(
+            tx,
+            startDate,
+            endDate,
+            yearId,
+          );
+        }
+        const closing = [yearId];
+        if (nextActive === true) {
+          closing.push(...(await this.activeYearIds(tx, yearId)));
+        }
+        await this.lockEcclesiasticalYears(tx, closing);
+        if (nextActive === true) {
+          await tx.ecclesiastical_years.updateMany({
+            where: { active: true, NOT: { year_id: yearId } },
+            data: { active: false, modified_at: new Date() },
+          });
+        }
+
+        return tx.ecclesiastical_years.update({
+          where: { year_id: yearId },
+          data: {
+            ...(dto.start_date ? { start_date: startDate } : {}),
+            ...(dto.end_date ? { end_date: endDate } : {}),
+            ...(typeof nextActive === 'boolean' ? { active: nextActive } : {}),
+            modified_at: new Date(),
+          },
         });
-      }
-
-      return tx.ecclesiastical_years.update({
-        where: { year_id: yearId },
-        data: {
-          ...(dto.start_date ? { start_date: startDate } : {}),
-          ...(dto.end_date ? { end_date: endDate } : {}),
-          ...(typeof dto.active === 'boolean' ? { active: dto.active } : {}),
-          modified_at: new Date(),
-        },
-      });
-    });
+      }),
+    );
 
     this.logMutation('update', 'ecclesiastical_years', yearId, actorId);
 
@@ -1108,6 +1443,9 @@ export class AdminReferenceService {
       CATALOG_CACHE_KEYS.ECCLESIASTICAL_YEARS,
       CATALOG_CACHE_KEYS.ECCLESIASTICAL_YEARS_CURRENT,
     ]);
+    // The public classes list filters by the active year's availability window.
+    await this.catalogCache.bumpEpoch(CLASSES_CACHE_NAMESPACE);
+    this.ecclesiasticalYears.invalidateCurrentYearCache();
 
     return year;
   }
@@ -1115,26 +1453,17 @@ export class AdminReferenceService {
   async deleteEcclesiasticalYear(yearId: number, actorId: string) {
     await this.ensureEcclesiasticalYearExists(yearId);
 
-    const activeAssignments = await this.prisma.club_role_assignments.count({
-      where: {
-        ecclesiastical_year_id: yearId,
-        active: true,
-      },
-    });
+    await this.assertCanDeactivateEcclesiasticalYear(yearId);
 
-    if (activeAssignments > 0) {
-      throw new AppConflictException(
-        ErrorCode.ADMIN_ECCLESIASTICAL_YEAR_HAS_ACTIVE_ASSIGNMENTS,
-        { id: yearId },
-      );
-    }
-
-    const year = await this.prisma.ecclesiastical_years.update({
-      where: { year_id: yearId },
-      data: {
-        active: false,
-        modified_at: new Date(),
-      },
+    const year = await this.prisma.$transaction(async (tx) => {
+      await lockInvestitureAuthorizationYear(tx, yearId);
+      return tx.ecclesiastical_years.update({
+        where: { year_id: yearId },
+        data: {
+          active: false,
+          modified_at: new Date(),
+        },
+      });
     });
 
     this.logMutation('delete', 'ecclesiastical_years', yearId, actorId);
@@ -1143,8 +1472,29 @@ export class AdminReferenceService {
       CATALOG_CACHE_KEYS.ECCLESIASTICAL_YEARS,
       CATALOG_CACHE_KEYS.ECCLESIASTICAL_YEARS_CURRENT,
     ]);
+    // The public classes list filters by the active year's availability window.
+    await this.catalogCache.bumpEpoch(CLASSES_CACHE_NAMESPACE);
+    this.ecclesiasticalYears.invalidateCurrentYearCache();
 
     return year;
+  }
+
+  private async assertCanDeactivateEcclesiasticalYear(
+    yearId: number,
+  ): Promise<void> {
+    const count = await this.prisma.club_role_assignments.count({
+      where: {
+        ecclesiastical_year_id: yearId,
+        active: true,
+      },
+    });
+    if (count > 0) {
+      throw catalogInUseConflict(
+        ErrorCode.ADMIN_ECCLESIASTICAL_YEAR_HAS_ACTIVE_ASSIGNMENTS,
+        yearId,
+        count,
+      );
+    }
   }
 
   async listHonorCategories(
@@ -1153,28 +1503,38 @@ export class AdminReferenceService {
     const page = query.page ?? 1;
     const limit = query.limit ?? 20;
     const search = query.search?.trim();
-    const where: Prisma.honors_categoriesWhereInput = search
-      ? {
-          name: {
-            contains: search,
-            mode: 'insensitive',
-          },
-        }
-      : {};
+    const args = {
+      orderBy: { name: 'asc' as const },
+      include: {
+        _count: {
+          select: { honors: true },
+        },
+      },
+    };
+
+    // Accent-insensitive search cannot be expressed as a Prisma filter. The
+    // catalog is tiny, so it is filtered and paginated here.
+    if (search) {
+      const matches = filterBySearch(
+        await this.prisma.honors_categories.findMany(args),
+        search,
+        (category) => [category.name],
+      );
+      return {
+        items: matches.slice((page - 1) * limit, page * limit),
+        total: matches.length,
+        page,
+        limit,
+      };
+    }
 
     const [items, total] = await Promise.all([
       this.prisma.honors_categories.findMany({
-        where,
+        ...args,
         skip: (page - 1) * limit,
         take: limit,
-        orderBy: { name: 'asc' },
-        include: {
-          _count: {
-            select: { honors: true },
-          },
-        },
       }),
-      this.prisma.honors_categories.count({ where }),
+      this.prisma.honors_categories.count(),
     ]);
 
     return {
@@ -1239,6 +1599,7 @@ export class AdminReferenceService {
       category.honor_category_id,
       actorId,
     );
+    await this.catalogCache.bumpEpoch(HONORS_CACHE_NAMESPACE);
     return category;
   }
 
@@ -1246,9 +1607,19 @@ export class AdminReferenceService {
     id: number,
     dto: UpdateHonorCategoryDto,
     actorId: string,
+    canChangeStatus = false,
   ): Promise<HonorCategoryRecord> {
     this.translationService.validateTranslations(dto.translations);
-    await this.ensureHonorCategoryExists(id);
+    const currentRecord = await this.ensureHonorCategoryExists(id);
+    const statusChange = resolveCatalogStatusChange(
+      currentRecord.active,
+      dto.active,
+      canChangeStatus,
+    );
+    if (statusChange === 'deactivate') {
+      await this.assertCanDeactivateHonorCategory(id);
+    }
+    const nextActive = statusChange === 'none' ? undefined : dto.active;
 
     const name = dto.name ? this.normalizeName(dto.name) : undefined;
     if (name) {
@@ -1266,9 +1637,7 @@ export class AdminReferenceService {
             ? { description: mainDto.description }
             : {}),
           ...(mainDto.icon !== undefined ? { icon: mainDto.icon } : {}),
-          ...(typeof mainDto.active === 'boolean'
-            ? { active: mainDto.active }
-            : {}),
+          ...(typeof nextActive === 'boolean' ? { active: nextActive } : {}),
           modified_at: new Date(),
         },
         include: {
@@ -1291,6 +1660,7 @@ export class AdminReferenceService {
     });
 
     this.logMutation('update', 'honors_categories', id, actorId);
+    await this.catalogCache.bumpEpoch(HONORS_CACHE_NAMESPACE);
     return category;
   }
 
@@ -1300,18 +1670,7 @@ export class AdminReferenceService {
   ): Promise<HonorCategoryRecord> {
     await this.ensureHonorCategoryExists(id);
 
-    const inUseCount = await this.prisma.honors.count({
-      where: {
-        honors_category_id: id,
-        active: true,
-      },
-    });
-
-    if (inUseCount > 0) {
-      throw new AppConflictException(ErrorCode.ADMIN_HONOR_CATEGORY_IN_USE, {
-        id,
-      });
-    }
+    await this.assertCanDeactivateHonorCategory(id);
 
     const category = await this.prisma.honors_categories.update({
       where: { honor_category_id: id },
@@ -1327,7 +1686,220 @@ export class AdminReferenceService {
     });
 
     this.logMutation('delete', 'honors_categories', id, actorId);
+    await this.catalogCache.bumpEpoch(HONORS_CACHE_NAMESPACE);
     return category;
+  }
+
+  private async assertCanDeactivateHonorCategory(id: number): Promise<void> {
+    const count = await this.prisma.honors.count({
+      where: {
+        honors_category_id: id,
+        active: true,
+      },
+    });
+    if (count > 0) {
+      throw catalogInUseConflict(
+        ErrorCode.ADMIN_HONOR_CATEGORY_IN_USE,
+        id,
+        count,
+      );
+    }
+  }
+
+  private parseCatalogDate(value: string): Date {
+    const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(value);
+    if (!match) {
+      return new Date(value);
+    }
+    return new Date(
+      Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3])),
+    );
+  }
+
+  private async assertNoEcclesiasticalYearOverlap(
+    tx: Prisma.TransactionClient,
+    startDate: Date,
+    endDate: Date,
+    excludeYearId?: number,
+  ) {
+    const overlap = await tx.ecclesiastical_years.findFirst({
+      where: {
+        start_date: { lte: endDate },
+        end_date: { gte: startDate },
+        ...(excludeYearId ? { year_id: { not: excludeYearId } } : {}),
+      },
+      select: { year_id: true },
+    });
+    if (overlap) {
+      throw new AppConflictException(
+        ErrorCode.ADMIN_ECCLESIASTICAL_YEAR_OVERLAP,
+        { id: overlap.year_id },
+      );
+    }
+  }
+
+  /**
+   * Quarters and the monthly report per calendar month only add up when the
+   * year starts on day 1 of a month, ends on the last day of a month and lasts
+   * exactly 12 months.
+   */
+  private assertEcclesiasticalYearShape(startDate: Date, endDate: Date) {
+    const dayAfterEnd = new Date(endDate.getTime() + 24 * 60 * 60 * 1000);
+    if (startDate.getUTCDate() !== 1 || dayAfterEnd.getUTCDate() !== 1) {
+      throw new AppBadRequestException(
+        ErrorCode.ADMIN_ECCLESIASTICAL_YEAR_MONTH_BOUNDS,
+      );
+    }
+    const twelveMonthsLater = new Date(
+      Date.UTC(startDate.getUTCFullYear(), startDate.getUTCMonth() + 12, 1),
+    );
+    if (dayAfterEnd.getTime() !== twelveMonthsLater.getTime()) {
+      throw new AppBadRequestException(
+        ErrorCode.ADMIN_ECCLESIASTICAL_YEAR_LENGTH,
+      );
+    }
+  }
+
+  /**
+   * Consecutive years leave no gap: the previous year (if any) ends the day
+   * before `startDate` and the next one (if any) starts the day after
+   * `endDate`.
+   */
+  private async assertNoEcclesiasticalYearGap(
+    tx: Prisma.TransactionClient,
+    startDate: Date,
+    endDate: Date,
+    excludeYearId?: number,
+  ) {
+    const notSelf = excludeYearId ? { year_id: { not: excludeYearId } } : {};
+    const [previous, next] = await Promise.all([
+      tx.ecclesiastical_years.findFirst({
+        where: { start_date: { lt: startDate }, ...notSelf },
+        orderBy: { start_date: 'desc' },
+        select: { year_id: true, end_date: true },
+      }),
+      tx.ecclesiastical_years.findFirst({
+        where: { start_date: { gt: startDate }, ...notSelf },
+        orderBy: { start_date: 'asc' },
+        select: { year_id: true, start_date: true },
+      }),
+    ]);
+    const dayMs = 24 * 60 * 60 * 1000;
+    if (
+      previous &&
+      previous.end_date.getTime() + dayMs !== startDate.getTime()
+    ) {
+      throw new AppBadRequestException(
+        ErrorCode.ADMIN_ECCLESIASTICAL_YEAR_GAP,
+        {
+          id: previous.year_id,
+        },
+      );
+    }
+    if (next && endDate.getTime() + dayMs !== next.start_date.getTime()) {
+      throw new AppBadRequestException(
+        ErrorCode.ADMIN_ECCLESIASTICAL_YEAR_GAP,
+        {
+          id: next.year_id,
+        },
+      );
+    }
+  }
+
+  /**
+   * A year whose closing is running or done keeps its dates: its reports,
+   * quarters and closing were computed with them.
+   */
+  private async assertEcclesiasticalYearDatesEditable(yearId: number) {
+    const closure = await this.prisma.year_end_closures.findUnique({
+      where: { year_id: yearId },
+      select: { status: true },
+    });
+    if (closure && ['running', 'completed'].includes(closure.status)) {
+      throw new AppConflictException(
+        ErrorCode.ADMIN_ECCLESIASTICAL_YEAR_CLOSED_LOCKED,
+      );
+    }
+  }
+
+  /**
+   * A year created after its predecessor already closed is activated at once
+   * when it covers today: the closing could not activate it then (contract
+   * §4, "the closing happens anyway; activation waits").
+   */
+  private async activateIfClosingWaits(
+    tx: Prisma.TransactionClient,
+    year: {
+      year_id: number;
+      start_date: Date;
+      end_date: Date;
+      active: boolean;
+    },
+  ): Promise<boolean> {
+    const today = calendarDateIn(ECCLESIASTICAL_YEAR_TIMEZONE);
+    if (
+      year.active ||
+      year.start_date.getTime() > today.getTime() ||
+      year.end_date.getTime() < today.getTime()
+    ) {
+      return false;
+    }
+    const previousEnd = new Date(year.start_date.getTime() - 86_400_000);
+    const previous = await tx.ecclesiastical_years.findFirst({
+      where: { end_date: previousEnd },
+      select: { year_id: true },
+    });
+    if (!previous) return false;
+    const closure = await tx.year_end_closures.findUnique({
+      where: { year_id: previous.year_id },
+      select: { status: true, next_year_id: true },
+    });
+    if (closure?.status !== 'completed' || closure.next_year_id !== null) {
+      return false;
+    }
+    const now = new Date();
+    await tx.ecclesiastical_years.updateMany({
+      where: { active: true, NOT: { year_id: year.year_id } },
+      data: { active: false, modified_at: now },
+    });
+    await tx.ecclesiastical_years.update({
+      where: { year_id: year.year_id },
+      data: { active: true, modified_at: now },
+    });
+    await tx.year_end_closures.update({
+      where: { year_id: previous.year_id },
+      data: { next_year_id: year.year_id, next_year_activated_at: now },
+    });
+    return true;
+  }
+
+  private async withEcclesiasticalYearOverlapGuard<T>(
+    operation: () => Promise<T>,
+  ): Promise<T> {
+    try {
+      return await operation();
+    } catch (error) {
+      if (this.isEcclesiasticalYearOverlapError(error)) {
+        throw new AppConflictException(
+          ErrorCode.ADMIN_ECCLESIASTICAL_YEAR_OVERLAP,
+        );
+      }
+      throw error;
+    }
+  }
+
+  private isEcclesiasticalYearOverlapError(error: unknown): boolean {
+    if (!error || typeof error !== 'object') {
+      return false;
+    }
+    const message =
+      'message' in error && typeof error.message === 'string'
+        ? error.message
+        : '';
+    return (
+      message.includes('23P01') ||
+      message.includes('ecclesiastical_years_no_overlap')
+    );
   }
 
   private validateDateRange(startDate: Date, endDate: Date) {

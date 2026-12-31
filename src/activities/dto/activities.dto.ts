@@ -16,9 +16,14 @@ import {
   Matches,
   IsUrl,
   IsUUID,
+  IsIn,
+  ArrayMaxSize,
+  ValidateNested,
+  IsNotEmpty,
+  MinLength,
 } from 'class-validator';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { Type } from 'class-transformer';
+import { Transform, Type } from 'class-transformer';
 
 function IsAfterOrEqualDate(
   property: string,
@@ -47,9 +52,21 @@ function IsAfterOrEqualDate(
   };
 }
 
+const trimString = ({ value }: { value: unknown }) =>
+  typeof value === 'string' ? value.trim() : value;
+
+/** Same rule as the app form: required, at least 3 chars after trimming. */
+const ACTIVITY_NAME_MIN_LENGTH = 3;
+
 export class CreateActivityDto {
-  @ApiProperty({ description: 'Nombre de la actividad' })
+  @ApiProperty({
+    description: 'Nombre de la actividad',
+    minLength: ACTIVITY_NAME_MIN_LENGTH,
+  })
+  @Transform(trimString)
   @IsString()
+  @IsNotEmpty()
+  @MinLength(ACTIVITY_NAME_MIN_LENGTH)
   declare name: string;
 
   @ApiPropertyOptional({ description: 'Descripción de la actividad' })
@@ -88,13 +105,14 @@ export class CreateActivityDto {
   })
   activity_time?: string;
 
-  @ApiPropertyOptional({
-    description: 'Fecha de la actividad (ISO date: YYYY-MM-DD)',
+  @ApiProperty({
+    description:
+      'Fecha de la actividad (ISO date: YYYY-MM-DD). Obligatoria: sin fecha la actividad no aparece en el calendario.',
     example: '2025-06-15',
   })
-  @IsOptional()
+  @IsNotEmpty()
   @IsDateString()
-  activity_date?: string;
+  declare activity_date: string;
 
   @ApiPropertyOptional({
     description:
@@ -149,7 +167,18 @@ export class CreateActivityDto {
   @ApiPropertyOptional({ description: 'Clases invitadas (IDs)' })
   @IsOptional()
   @IsArray()
+  @IsInt({ each: true })
   classes?: number[];
+
+  @ApiPropertyOptional({
+    description:
+      'Público. all = toda la sección. board = directiva de las secciones. classes = solo las clases indicadas.',
+    enum: ['all', 'board', 'classes'],
+    default: 'all',
+  })
+  @IsOptional()
+  @IsIn(['all', 'board', 'classes'])
+  audience?: 'all' | 'board' | 'classes';
 
   @ApiPropertyOptional({
     description:
@@ -185,9 +214,12 @@ export class CreateActivityDto {
 }
 
 export class UpdateActivityDto {
-  @ApiPropertyOptional()
+  @ApiPropertyOptional({ minLength: ACTIVITY_NAME_MIN_LENGTH })
   @IsOptional()
+  @Transform(trimString)
   @IsString()
+  @IsNotEmpty()
+  @MinLength(ACTIVITY_NAME_MIN_LENGTH)
   name?: string;
 
   @ApiPropertyOptional()
@@ -214,10 +246,14 @@ export class UpdateActivityDto {
   activity_time?: string;
 
   @ApiPropertyOptional({
-    description: 'Fecha de la actividad (ISO date: YYYY-MM-DD)',
+    description:
+      'Fecha de la actividad (ISO date: YYYY-MM-DD). Se puede cambiar pero no borrar: null o vacío responde 400.',
     example: '2025-06-15',
   })
-  @IsOptional()
+  // Optional only when absent: null or '' would clear the date and hide the
+  // activity from the calendar, so they fail validation.
+  @ValidateIf((o: { activity_date?: unknown }) => o.activity_date !== undefined)
+  @IsNotEmpty()
   @IsDateString()
   activity_date?: string;
 
@@ -264,13 +300,18 @@ export class UpdateActivityDto {
 
   @ApiPropertyOptional()
   @IsOptional()
-  @IsBoolean()
-  active?: boolean;
-
-  @ApiPropertyOptional()
-  @IsOptional()
   @IsArray()
+  @IsInt({ each: true })
   classes?: number[];
+
+  @ApiPropertyOptional({
+    enum: ['all', 'board', 'classes'],
+    description:
+      'Público. all = toda la sección. board = directiva. classes = clases indicadas.',
+  })
+  @IsOptional()
+  @IsIn(['all', 'board', 'classes'])
+  audience?: 'all' | 'board' | 'classes';
 
   @ApiPropertyOptional({
     description:
@@ -295,11 +336,72 @@ export class UpdateActivityDto {
   is_joint?: boolean;
 }
 
+export class RecurrenceDto {
+  @ApiProperty({ enum: ['interval', 'weekly'] })
+  @IsIn(['interval', 'weekly'])
+  declare kind: 'interval' | 'weekly';
+
+  @ApiPropertyOptional({
+    description: 'Cada N días (1-365). Requerido si kind=interval.',
+  })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(365)
+  interval_days?: number;
+
+  @ApiPropertyOptional({
+    description:
+      'Días ISO 8601 (1=lunes … 7=domingo). En v1 exactamente un valor si kind=weekly.',
+    type: [Number],
+  })
+  @IsOptional()
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(1)
+  @IsInt({ each: true })
+  @Min(1, { each: true })
+  @Max(7, { each: true })
+  weekdays?: number[];
+
+  @ApiPropertyOptional({
+    description:
+      'Fecha límite inclusive (YYYY-MM-DD). Si se omite, fin del año eclesiástico activo.',
+  })
+  @IsOptional()
+  @IsDateString()
+  until?: string;
+}
+
+export class CreateActivitySeriesDto extends CreateActivityDto {
+  @ApiProperty({ type: RecurrenceDto })
+  @ValidateNested()
+  @Type(() => RecurrenceDto)
+  declare recurrence: RecurrenceDto;
+}
+
+export class ExtendActivitySeriesDto {
+  @ApiProperty({ description: 'Nueva fecha límite inclusive (YYYY-MM-DD)' })
+  @IsDateString()
+  declare until: string;
+}
+
 export class RecordAttendanceDto {
   @ApiProperty({ description: 'Lista de IDs de usuarios que asistieron' })
   @IsArray()
-  @IsUUID('4', { each: true })
+  @IsUUID('all', { each: true })
   declare user_ids: string[];
+}
+
+export class SetActivityRsvpDto {
+  @ApiProperty({
+    description:
+      'Intención de asistir. No confirma la asistencia. going = hará lo posible; not_going = no asistirá.',
+    enum: ['going', 'not_going'],
+  })
+  @IsIn(['going', 'not_going'])
+  declare status: 'going' | 'not_going';
 }
 
 export class ActivityFiltersDto {
@@ -319,4 +421,36 @@ export class ActivityFiltersDto {
   @Type(() => Number)
   @IsInt()
   activityTypeId?: number;
+
+  @ApiPropertyOptional({ description: 'Filtrar por serie de actividades' })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  seriesId?: number;
+
+  @ApiPropertyOptional({
+    description:
+      'Primera activity_date incluida (YYYY-MM-DD). Con from o to el orden pasa a activity_date, activity_time, activity_id ascendente.',
+    example: '2026-04-01',
+  })
+  @IsOptional()
+  @Matches(/^\d{4}-\d{2}-\d{2}$/)
+  from?: string;
+
+  @ApiPropertyOptional({
+    description: 'Última activity_date incluida (YYYY-MM-DD)',
+    example: '2026-06-30',
+  })
+  @IsOptional()
+  @Matches(/^\d{4}-\d{2}-\d{2}$/)
+  to?: string;
+
+  @ApiPropertyOptional({
+    description:
+      'Solo actividades en las que participa la sección (dueña o instancia activa)',
+  })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  sectionId?: number;
 }

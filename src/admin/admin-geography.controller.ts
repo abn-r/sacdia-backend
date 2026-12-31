@@ -13,9 +13,12 @@ import {
 } from '@nestjs/common';
 import {
   ApiBearerAuth,
+  ApiBody,
+  ApiExtraModels,
   ApiOperation,
   ApiQuery,
   ApiTags,
+  getSchemaPath,
 } from '@nestjs/swagger';
 import {
   AuthorizationResource,
@@ -31,30 +34,98 @@ import { AdminGeographyService } from './admin-geography.service';
 import {
   CreateChurchDto,
   CreateCountryDto,
+  CreateDivisionDto,
   CreateDistrictDto,
+  CreateLocalFieldActiveOpenApiDto,
   CreateLocalFieldDto,
+  CreateLocalFieldInactiveOpenApiDto,
   CreateUnionDto,
   UpdateChurchDto,
   UpdateCountryDto,
+  UpdateDivisionDto,
   UpdateDistrictDto,
   UpdateLocalFieldDto,
   UpdateUnionDto,
 } from './dto';
+import { GlobalRole } from '../common/authorization/roles';
+import { canChangeCatalogStatus } from './catalog-status.policy';
+import { filterBySearch } from '../common/search/accent-insensitive';
 
 @ApiTags('admin-geography')
 @ApiBearerAuth()
+@ApiExtraModels(
+  CreateLocalFieldActiveOpenApiDto,
+  CreateLocalFieldInactiveOpenApiDto,
+)
 @UseGuards(JwtAuthGuard, GlobalRolesGuard, PermissionsGuard)
-@GlobalRoles('admin', 'super-admin')
+@GlobalRoles(GlobalRole.ADMIN, GlobalRole.SUPER_ADMIN)
 @AuthorizationResource({ type: 'global' })
 @Controller('admin')
 export class AdminGeographyController {
   constructor(private readonly geographyService: AdminGeographyService) {}
 
+  @Get('divisions')
+  @RequirePermissions('countries:read')
+  @ApiOperation({
+    summary: 'List institutional divisions for admin management',
+  })
+  async listDivisions(@Query('search') search?: string) {
+    const data = filterBySearch(
+      await this.geographyService.listDivisions(),
+      search,
+      (item) => [item.name],
+    );
+    return { status: 'success', data };
+  }
+
+  @Post('divisions')
+  @RequirePermissions('countries:create')
+  @ApiOperation({ summary: 'Create institutional division' })
+  async createDivision(@Body() dto: CreateDivisionDto, @Request() req) {
+    const data = await this.geographyService.createDivision(dto, req.user.sub);
+    return { status: 'success', data };
+  }
+
+  @Patch('divisions/:id')
+  @RequirePermissions('countries:update')
+  @ApiOperation({ summary: 'Update institutional division' })
+  async updateDivision(
+    @Param('id', ParseIntPipe) divisionId: number,
+    @Body() dto: UpdateDivisionDto,
+    @Request() req,
+  ) {
+    const data = await this.geographyService.updateDivision(
+      divisionId,
+      dto,
+      req.user.sub,
+      canChangeCatalogStatus(req, { deletePermission: 'countries:delete' }),
+    );
+    return { status: 'success', data };
+  }
+
+  @Delete('divisions/:id')
+  @RequirePermissions('countries:delete')
+  @ApiOperation({ summary: 'Soft delete institutional division' })
+  async deleteDivision(
+    @Param('id', ParseIntPipe) divisionId: number,
+    @Request() req,
+  ) {
+    const data = await this.geographyService.deleteDivision(
+      divisionId,
+      req.user.sub,
+    );
+    return { status: 'success', data };
+  }
+
   @Get('countries')
   @RequirePermissions('countries:read')
   @ApiOperation({ summary: 'List countries for admin management' })
-  async listCountries() {
-    const data = await this.geographyService.listCountries();
+  async listCountries(@Query('search') search?: string) {
+    const data = filterBySearch(
+      await this.geographyService.listCountries(),
+      search,
+      (item) => [item.name],
+    );
     return { status: 'success', data };
   }
 
@@ -78,6 +149,7 @@ export class AdminGeographyController {
       countryId,
       dto,
       req.user.sub,
+      canChangeCatalogStatus(req, { deletePermission: 'countries:delete' }),
     );
     return { status: 'success', data };
   }
@@ -100,11 +172,22 @@ export class AdminGeographyController {
   @RequirePermissions('unions:read')
   @ApiOperation({ summary: 'List unions for admin management' })
   @ApiQuery({ name: 'countryId', required: false, type: Number })
+  @ApiQuery({ name: 'divisionId', required: false, type: Number })
   async listUnions(
     @Query('countryId', new ParseIntPipe({ optional: true }))
     countryId?: number,
+    @Query('divisionId', new ParseIntPipe({ optional: true }))
+    divisionId?: number,
+    @Query('search') search?: string,
   ) {
-    const data = await this.geographyService.listUnions(countryId);
+    const data = filterBySearch(
+      await this.geographyService.listUnions({
+        countryId,
+        divisionId,
+      }),
+      search,
+      (item) => [item.name],
+    );
     return { status: 'success', data };
   }
 
@@ -116,11 +199,11 @@ export class AdminGeographyController {
     return { status: 'success', data };
   }
 
-  @Patch('unions/:unionId')
+  @Patch('unions/:id')
   @RequirePermissions('unions:update')
   @ApiOperation({ summary: 'Update union' })
   async updateUnion(
-    @Param('unionId', ParseIntPipe) unionId: number,
+    @Param('id', ParseIntPipe) unionId: number,
     @Body() dto: UpdateUnionDto,
     @Request() req,
   ) {
@@ -128,15 +211,16 @@ export class AdminGeographyController {
       unionId,
       dto,
       req.user.sub,
+      canChangeCatalogStatus(req, { deletePermission: 'unions:delete' }),
     );
     return { status: 'success', data };
   }
 
-  @Delete('unions/:unionId')
+  @Delete('unions/:id')
   @RequirePermissions('unions:delete')
   @ApiOperation({ summary: 'Soft delete union' })
   async deleteUnion(
-    @Param('unionId', ParseIntPipe) unionId: number,
+    @Param('id', ParseIntPipe) unionId: number,
     @Request() req,
   ) {
     const data = await this.geographyService.deleteUnion(unionId, req.user.sub);
@@ -150,14 +234,33 @@ export class AdminGeographyController {
   async listLocalFields(
     @Query('unionId', new ParseIntPipe({ optional: true }))
     unionId?: number,
+    @Query('search') search?: string,
   ) {
-    const data = await this.geographyService.listLocalFields(unionId);
+    const data = filterBySearch(
+      await this.geographyService.listLocalFields(unionId),
+      search,
+      (item) => [item.name],
+    );
     return { status: 'success', data };
   }
 
   @Post('local-fields')
   @RequirePermissions('local_fields:create')
-  @ApiOperation({ summary: 'Create local field' })
+  @ApiOperation({
+    summary: 'Create local field',
+    description:
+      'timezone is required when active is omitted or true; it may be omitted only when active is false.',
+  })
+  @ApiBody({
+    description:
+      'OpenAPI oneOf: active/timezone conditional contract. Runtime still validates via CreateLocalFieldDto + service rules.',
+    schema: {
+      oneOf: [
+        { $ref: getSchemaPath(CreateLocalFieldActiveOpenApiDto) },
+        { $ref: getSchemaPath(CreateLocalFieldInactiveOpenApiDto) },
+      ],
+    },
+  })
   async createLocalField(@Body() dto: CreateLocalFieldDto, @Request() req) {
     const data = await this.geographyService.createLocalField(
       dto,
@@ -166,11 +269,11 @@ export class AdminGeographyController {
     return { status: 'success', data };
   }
 
-  @Patch('local-fields/:localFieldId')
+  @Patch('local-fields/:id')
   @RequirePermissions('local_fields:update')
   @ApiOperation({ summary: 'Update local field' })
   async updateLocalField(
-    @Param('localFieldId', ParseIntPipe) localFieldId: number,
+    @Param('id', ParseIntPipe) localFieldId: number,
     @Body() dto: UpdateLocalFieldDto,
     @Request() req,
   ) {
@@ -178,15 +281,16 @@ export class AdminGeographyController {
       localFieldId,
       dto,
       req.user.sub,
+      canChangeCatalogStatus(req, { deletePermission: 'local_fields:delete' }),
     );
     return { status: 'success', data };
   }
 
-  @Delete('local-fields/:localFieldId')
+  @Delete('local-fields/:id')
   @RequirePermissions('local_fields:delete')
   @ApiOperation({ summary: 'Soft delete local field' })
   async deleteLocalField(
-    @Param('localFieldId', ParseIntPipe) localFieldId: number,
+    @Param('id', ParseIntPipe) localFieldId: number,
     @Request() req,
   ) {
     const data = await this.geographyService.deleteLocalField(
@@ -203,13 +307,18 @@ export class AdminGeographyController {
   async listDistricts(
     @Query('localFieldId', new ParseIntPipe({ optional: true }))
     localFieldId?: number,
+    @Query('search') search?: string,
   ) {
-    const data = await this.geographyService.listDistricts(localFieldId);
+    const data = filterBySearch(
+      await this.geographyService.listDistricts(localFieldId),
+      search,
+      (item) => [item.name],
+    );
     return { status: 'success', data };
   }
 
   @Post('districts')
-  @RequirePermissions('local_fields:update')
+  @RequirePermissions('local_fields:create')
   @ApiOperation({ summary: 'Create district' })
   async createDistrict(@Body() dto: CreateDistrictDto, @Request() req) {
     const data = await this.geographyService.createDistrict(dto, req.user.sub);
@@ -228,6 +337,7 @@ export class AdminGeographyController {
       districtId,
       dto,
       req.user.sub,
+      canChangeCatalogStatus(req, { deletePermission: 'local_fields:delete' }),
     );
     return { status: 'success', data };
   }
@@ -253,8 +363,13 @@ export class AdminGeographyController {
   async listChurches(
     @Query('districtId', new ParseIntPipe({ optional: true }))
     districtId?: number,
+    @Query('search') search?: string,
   ) {
-    const data = await this.geographyService.listChurches(districtId);
+    const data = filterBySearch(
+      await this.geographyService.listChurches(districtId),
+      search,
+      (item) => [item.name],
+    );
     return { status: 'success', data };
   }
 
@@ -278,6 +393,7 @@ export class AdminGeographyController {
       churchId,
       dto,
       req.user.sub,
+      canChangeCatalogStatus(req, { deletePermission: 'churches:delete' }),
     );
     return { status: 'success', data };
   }

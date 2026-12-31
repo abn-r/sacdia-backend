@@ -4,12 +4,12 @@ import {
   Delete,
   Get,
   Param,
-  ParseUUIDPipe,
   Patch,
   Post,
   Req,
   UseGuards,
 } from '@nestjs/common';
+import { ParseUuidParamPipe } from '../common/pipes/parse-uuid-param.pipe';
 import {
   ApiBearerAuth,
   ApiOperation,
@@ -17,9 +17,15 @@ import {
   ApiResponse,
   ApiTags,
 } from '@nestjs/swagger';
-import { JwtAuthGuard, PermissionsGuard } from '../common/guards';
+import {
+  GlobalRolesGuard,
+  JwtAuthGuard,
+  PermissionsGuard,
+} from '../common/guards';
+import { GlobalRole } from '../common/authorization/roles';
 import {
   AuthorizationResource,
+  ExactGlobalRoles,
   RequirePermissions,
 } from '../common/decorators';
 import { RankingWeightsService } from './ranking-weights.service';
@@ -28,7 +34,7 @@ import { UpdateRankingWeightsDto } from './dto/update-ranking-weights.dto';
 
 @ApiTags('Ranking Weights')
 @ApiBearerAuth()
-@UseGuards(JwtAuthGuard, PermissionsGuard)
+@UseGuards(JwtAuthGuard, PermissionsGuard, GlobalRolesGuard)
 @AuthorizationResource({ type: 'global' })
 @Controller('ranking-weights')
 export class RankingWeightsController {
@@ -60,7 +66,7 @@ export class RankingWeightsController {
   @ApiParam({ name: 'id', description: 'ranking_weight_config_id UUID' })
   @ApiResponse({ status: 200, description: 'Ranking weight config' })
   @ApiResponse({ status: 404, description: 'Not found' })
-  getById(@Param('id', ParseUUIDPipe) id: string) {
+  getById(@Param('id', ParseUuidParamPipe) id: string) {
     return this.svc.getById(id);
   }
 
@@ -70,6 +76,7 @@ export class RankingWeightsController {
 
   @Post()
   @RequirePermissions('ranking_weights:write')
+  @ExactGlobalRoles(GlobalRole.ADMIN, GlobalRole.ASSISTANT_ADMIN)
   @ApiOperation({
     summary: 'Create a club-type ranking weight override',
     description:
@@ -77,8 +84,14 @@ export class RankingWeightsController {
       'All four weights must be provided and sum to 100.',
   })
   @ApiResponse({ status: 201, description: 'Override created' })
-  @ApiResponse({ status: 400, description: 'Validation error (missing club_type_id or sum ≠ 100)' })
-  @ApiResponse({ status: 409, description: 'Override already exists for this club_type_id' })
+  @ApiResponse({
+    status: 400,
+    description: 'Validation error (missing club_type_id or sum ≠ 100)',
+  })
+  @ApiResponse({
+    status: 409,
+    description: 'Override already exists for this club_type_id',
+  })
   create(@Body() dto: CreateRankingWeightsDto, @Req() req: any) {
     return this.svc.create(dto, req?.user?.userId);
   }
@@ -89,6 +102,7 @@ export class RankingWeightsController {
 
   @Patch(':id')
   @RequirePermissions('ranking_weights:write')
+  @ExactGlobalRoles(GlobalRole.ADMIN, GlobalRole.ASSISTANT_ADMIN)
   @ApiOperation({
     summary: 'Partially update a ranking weight config',
     description:
@@ -99,7 +113,7 @@ export class RankingWeightsController {
   @ApiResponse({ status: 400, description: 'Merged weights do not sum to 100' })
   @ApiResponse({ status: 404, description: 'Not found' })
   update(
-    @Param('id', ParseUUIDPipe) id: string,
+    @Param('id', ParseUuidParamPipe) id: string,
     @Body() dto: UpdateRankingWeightsDto,
     @Req() req: any,
   ) {
@@ -112,15 +126,17 @@ export class RankingWeightsController {
 
   @Delete(':id')
   @RequirePermissions('ranking_weights:write')
+  @ExactGlobalRoles(GlobalRole.ADMIN, GlobalRole.ASSISTANT_ADMIN)
   @ApiOperation({
     summary: 'Delete a ranking weight override',
-    description: 'The default global config (club_type_id = null) cannot be deleted.',
+    description:
+      'The default global config (club_type_id = null) cannot be deleted.',
   })
   @ApiParam({ name: 'id', description: 'ranking_weight_config_id UUID' })
   @ApiResponse({ status: 200, description: 'Deleted' })
   @ApiResponse({ status: 400, description: 'Cannot delete default global' })
   @ApiResponse({ status: 404, description: 'Not found' })
-  delete(@Param('id', ParseUUIDPipe) id: string) {
+  delete(@Param('id', ParseUuidParamPipe) id: string) {
     return this.svc.delete(id);
   }
 }

@@ -7,6 +7,7 @@ type MigrationTable =
   | 'users'
   | 'activities'
   | 'honors'
+  | 'master_honors'
   | 'classes'
   | 'users_honors';
 
@@ -45,6 +46,7 @@ const ALL_TABLES: MigrationTable[] = [
   'users',
   'activities',
   'honors',
+  'master_honors',
   'classes',
   'users_honors',
 ];
@@ -395,6 +397,16 @@ function loadStorageTargets() {
     legacyPrefixes: ['honors', 'secure-documents/honors'],
   };
 
+  // Master honor images have no storage alias: they live under `master-honors/`
+  // in the honors images bucket, at the root of its public domain.
+  const masterHonors: StorageTarget = {
+    name: 'MASTER_HONORS',
+    bucket: honorsImages.bucket,
+    publicBaseUrl: new URL(honorsImages.publicBaseUrl).origin,
+    keyPrefix: 'master-honors',
+    legacyPrefixes: [],
+  };
+
   const honorsPdf: StorageTarget = {
     name: 'HONORS_PDF',
     bucket: getRequiredEnv('R2_BUCKET_HONORS_PDF'),
@@ -438,6 +450,7 @@ function loadStorageTargets() {
   return {
     userProfiles,
     honorsImages,
+    masterHonors,
     honorsPdf,
     usersHonors,
     usersHonorsCert,
@@ -622,6 +635,65 @@ async function migrateHonors(
     } catch (error) {
       result.errors += 1;
       console.error(`[honors:${row.honor_id}] Failed to update`, error);
+    }
+  }
+
+  return result;
+}
+
+async function migrateMasterHonors(
+  prisma: PrismaClient,
+  options: MigrateOptions,
+  targets: ReturnType<typeof loadStorageTargets>,
+): Promise<MigrationResult> {
+  const result: MigrationResult = {
+    table: 'master_honors',
+    scanned: 0,
+    changed: 0,
+    applied: 0,
+    errors: 0,
+    samples: [],
+  };
+
+  const rows = await prisma.master_honors.findMany({
+    where: { master_image: { not: null } },
+    select: { master_honor_id: true, master_image: true },
+    ...(options.limit ? { take: options.limit } : {}),
+  });
+
+  for (const row of rows) {
+    result.scanned += 1;
+    // Bare file names are left alone: nothing says they exist in the bucket.
+    if (!row.master_image || !looksLikeUrl(row.master_image)) continue;
+
+    const migrated = migrateAssetUrlValue(
+      row.master_image,
+      targets.masterHonors,
+    );
+    if (!migrated || migrated === row.master_image) continue;
+
+    result.changed += 1;
+    addSample(result, {
+      id: String(row.master_honor_id),
+      field: 'master_image',
+      before: row.master_image,
+      after: migrated,
+    });
+
+    if (!options.apply) continue;
+
+    try {
+      await prisma.master_honors.update({
+        where: { master_honor_id: row.master_honor_id },
+        data: { master_image: migrated },
+      });
+      result.applied += 1;
+    } catch (error) {
+      result.errors += 1;
+      console.error(
+        `[master_honors:${row.master_honor_id}] Failed to update master_image`,
+        error,
+      );
     }
   }
 
@@ -854,6 +926,9 @@ async function main() {
     }
     if (options.onlyTables.has('honors')) {
       results.push(await migrateHonors(prisma, options, targets));
+    }
+    if (options.onlyTables.has('master_honors')) {
+      results.push(await migrateMasterHonors(prisma, options, targets));
     }
     if (options.onlyTables.has('classes')) {
       results.push(await migrateClasses(prisma, options, targets));

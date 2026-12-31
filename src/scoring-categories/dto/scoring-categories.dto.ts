@@ -4,31 +4,45 @@ import {
   IsInt,
   IsOptional,
   IsBoolean,
-  MaxLength,
+  IsEnum,
   Min,
-  Max,
   ValidateNested,
 } from 'class-validator';
+import { MaxLengthIfString } from '../../common/validation/max-length-if-string.decorator';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
 import { CatalogTranslationDto } from '../../common/dto/catalog-translation.dto';
 
+export enum ScoringModeDto {
+  NUMERIC = 'numeric',
+  BOOLEAN_FULL = 'boolean_full',
+}
+
 export class CreateScoringCategoryDto {
   @ApiProperty({ description: 'Nombre de la categoría (máx 100 chars)' })
   @IsString()
-  @MaxLength(100)
+  @MaxLengthIfString(100)
   declare name: string;
 
   @ApiProperty({
-    description: 'Puntos máximos por sesión para esta categoría',
+    description:
+      'Puntos máximos semanales para esta categoría (cap dinámico desde system_config: scoring.category_max_points_cap)',
     minimum: 1,
-    maximum: 1000,
   })
   @Type(() => Number)
   @IsInt()
   @Min(1)
-  @Max(1000)
   declare max_points: number;
+
+  @ApiPropertyOptional({
+    description:
+      'Modo de captura: numeric permite puntos intermedios; boolean_full otorga 0 o max_points',
+    enum: ScoringModeDto,
+    default: ScoringModeDto.NUMERIC,
+  })
+  @IsOptional()
+  @IsEnum(ScoringModeDto)
+  scoring_mode?: ScoringModeDto;
 
   @ApiPropertyOptional({
     description:
@@ -46,20 +60,28 @@ export class UpdateScoringCategoryDto {
   @ApiPropertyOptional({ description: 'Nombre de la categoría' })
   @IsOptional()
   @IsString()
-  @MaxLength(100)
+  @MaxLengthIfString(100)
   name?: string;
 
   @ApiPropertyOptional({
-    description: 'Puntos máximos por sesión',
+    description:
+      'Puntos máximos semanales (cap dinámico desde system_config: scoring.category_max_points_cap)',
     minimum: 1,
-    maximum: 1000,
   })
   @IsOptional()
   @Type(() => Number)
   @IsInt()
   @Min(1)
-  @Max(1000)
   max_points?: number;
+
+  @ApiPropertyOptional({
+    description:
+      'Modo de captura: numeric permite puntos intermedios; boolean_full otorga 0 o max_points',
+    enum: ScoringModeDto,
+  })
+  @IsOptional()
+  @IsEnum(ScoringModeDto)
+  scoring_mode?: ScoringModeDto;
 
   @ApiPropertyOptional({ description: 'Estado activo de la categoría' })
   @IsOptional()
