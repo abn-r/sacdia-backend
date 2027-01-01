@@ -91,6 +91,18 @@ describe('CertificateBulkImportApplicationService', () => {
 
   let service: CertificateBulkImportApplicationService;
 
+  // The fixtures treat 2026 as the open year.
+  beforeEach(() => {
+    jest.useFakeTimers({
+      now: new Date('2026-12-15T18:00:00Z'),
+      advanceTimers: true,
+    });
+  });
+
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
   beforeEach(() => {
     jest.resetAllMocks();
     prisma.$transaction.mockImplementation(
