@@ -60,8 +60,9 @@ export default defineRailway((ctx) => {
     preDeploy: 'node_modules/.bin/prisma migrate deploy',
     start: 'node dist/src/main.js',
     healthcheck: '/api/v1/health',
+    // `deploy.region` is accepted but Railway ignores it on services.
+    regions: { [REGION]: 1 },
     deploy: {
-      region: REGION,
       // SIGTERM -> SIGKILL window. The OCR worker drains its in-flight job on
       // shutdown and a Vision call can take ~40 s.
       drainingSeconds: 90,
