@@ -28,6 +28,8 @@ const mapping = new Map([
   [2, 'America/Cancun'],
 ]);
 const correlationId = '00000000-0000-0000-0000-000000000099';
+// The preflight reads the database clock, so the assignments must be in force today.
+const currentYear = new Date().getUTCFullYear();
 const applyMapping = (client: Client, values: ReadonlyMap<number, string>) =>
   applyLocalFieldTimezoneBackfill(client, values, catalog, correlationId);
 const applyBackfill = (client: Client) => applyMapping(client, mapping);
@@ -49,10 +51,10 @@ async function fixture(client: Client, schema: string, badAudit = false) {
     INSERT INTO classes VALUES (1,'GM-01'); INSERT INTO clubs VALUES (1,1),(2,2);
     INSERT INTO club_sections VALUES (1,1),(2,2);
     INSERT INTO roles VALUES ('00000000-0000-0000-0000-000000000001','Director','CLUB');
-    INSERT INTO ecclesiastical_years VALUES (1,'2026-01-01','2026-12-31');
+    INSERT INTO ecclesiastical_years VALUES (1,'${currentYear}-01-01','${currentYear}-12-31');
     INSERT INTO club_role_assignments VALUES
-      ('00000000-0000-0000-0000-000000000011','00000000-0000-0000-0000-000000000010','00000000-0000-0000-0000-000000000001',1,'2026-01-01','2026-12-31',true,'active',NULL,1),
-      ('00000000-0000-0000-0000-000000000012','00000000-0000-0000-0000-000000000020','00000000-0000-0000-0000-000000000001',1,'2026-01-01','2026-12-31',true,'active',NULL,2);
+      ('00000000-0000-0000-0000-000000000011','00000000-0000-0000-0000-000000000010','00000000-0000-0000-0000-000000000001',1,'${currentYear}-01-01','${currentYear}-12-31',true,'active',NULL,1),
+      ('00000000-0000-0000-0000-000000000012','00000000-0000-0000-0000-000000000020','00000000-0000-0000-0000-000000000001',1,'${currentYear}-01-01','${currentYear}-12-31',true,'active',NULL,2);
     INSERT INTO authorization_context_versions VALUES
       ('00000000-0000-0000-0000-000000000010',7,NOW()),
       ('00000000-0000-0000-0000-000000000020',9,NOW());
