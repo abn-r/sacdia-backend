@@ -9,36 +9,36 @@ import {
   NEW_PASSWORD_MIN_LENGTH,
 } from './password-policy';
 
-const COMPLEX_12 = 'Password123!';
 const COMPLEX_8 = 'Pass1!ab';
+const COMPLEX_7 = 'Pass1!a';
 const LONG_NO_SPECIAL = 'Password1234';
 
 describe('new password policy', () => {
-  it('is 12 characters', () => {
-    expect(NEW_PASSWORD_MIN_LENGTH).toBe(12);
-    expect(COMPLEX_12).toHaveLength(12);
+  it('is 8 characters', () => {
+    expect(NEW_PASSWORD_MIN_LENGTH).toBe(8);
     expect(COMPLEX_8).toHaveLength(8);
+    expect(COMPLEX_7).toHaveLength(7);
   });
 
-  it('rejects an 8-char complex password on register', async () => {
+  it('rejects a 7-char complex password on register', async () => {
+    const dto = plainToInstance(RegisterDto, {
+      name: 'Juan',
+      paternal_last_name: 'Garcia',
+      maternal_last_name: 'Lopez',
+      email: 'juan.garcia@example.com',
+      password: COMPLEX_7,
+    });
+    const errors = await validate(dto);
+    expect(errors.some((error) => error.property === 'password')).toBe(true);
+  });
+
+  it('accepts an 8-char complex password on register', async () => {
     const dto = plainToInstance(RegisterDto, {
       name: 'Juan',
       paternal_last_name: 'Garcia',
       maternal_last_name: 'Lopez',
       email: 'juan.garcia@example.com',
       password: COMPLEX_8,
-    });
-    const errors = await validate(dto);
-    expect(errors.some((error) => error.property === 'password')).toBe(true);
-  });
-
-  it('accepts a 12-char complex password on register', async () => {
-    const dto = plainToInstance(RegisterDto, {
-      name: 'Juan',
-      paternal_last_name: 'Garcia',
-      maternal_last_name: 'Lopez',
-      email: 'juan.garcia@example.com',
-      password: COMPLEX_12,
     });
     const errors = await validate(dto);
     expect(
@@ -62,14 +62,14 @@ describe('new password policy', () => {
   it('applies the same floor to reset, update, and admin set', async () => {
     const reset = plainToInstance(ResetPasswordDto, {
       token: 'a'.repeat(32),
-      password: COMPLEX_8,
+      password: COMPLEX_7,
     });
     const update = plainToInstance(UpdatePasswordDto, {
       currentPassword: COMPLEX_8,
-      password: COMPLEX_8,
+      password: COMPLEX_7,
     });
     const admin = plainToInstance(AdminSetPasswordDto, {
-      newPassword: COMPLEX_8,
+      newPassword: COMPLEX_7,
     });
 
     const [resetErrors, updateErrors, adminErrors] = await Promise.all([

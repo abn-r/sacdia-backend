@@ -19,7 +19,7 @@ const trim = ({ value }: { value: unknown }): unknown =>
 
 /**
  * The password length here is only a sanity bound against huge bodies: the
- * password POLICY (12+ chars, upper, lower, digit, special) is enforced by the
+ * password POLICY (8+ chars, upper, lower, digit, special) is enforced by the
  * service so a weak password answers 422 SUPERVISED_LOGIN_PASSWORD_INVALID and
  * rolls everything back. The value is never logged or audited.
  */
