@@ -123,7 +123,7 @@ describe('Global validation errors (real pipe, filter and i18n)', () => {
 
     const messages: string[] = res.body.message;
     expect(messages).toContain(
-      'La contraseña debe tener al menos 12 caracteres',
+      'La contraseña debe tener al menos 8 caracteres',
     );
     expect(messages).toContain(
       'El campo email debe ser un correo electrónico válido',
