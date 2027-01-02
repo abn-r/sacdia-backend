@@ -20,7 +20,7 @@
 > | SEC-005 | Corregido | `trust proxy` configurable con `TRUST_PROXY_HOPS` (`src/main.ts:149`, `src/config/trust-proxy.ts`) |
 > | SEC-006 | Mitigado | `/qr/me` no devuelve grants, sangre ni contacto de emergencia; la tarjeta imprimible conserva `blood_type` (`src/qr/qr.service.ts:584-588`) |
 > | SEC-007 | Corregido | `detailedErrors: shouldExposeI18nValidationDetails()` (`src/main.ts:299`) |
-> | SEC-008 | Corregido | Mínimo de 12 caracteres para contraseñas nuevas (`src/auth/password-policy.ts:7`) |
+> | SEC-008 | Aceptado | Mínimo de 8 caracteres para contraseñas nuevas, con mayúscula, minúscula, número y símbolo (`src/auth/password-policy.ts:8`). Estuvo en 12 desde el 2026-08-24; producto lo fijó en 8 el 2027-01-01 |
 > | SEC-009, SEC-012 | Corregido | Ya marcados como corregidos en este informe |
 > | SEC-010 | Aceptado | IDs numéricos secuenciales; sin migración a UUID |
 > | SEC-011 | Eliminado (flujo borrado) | El flujo OAuth por navegador y `trustedOrigins` ya no existen |

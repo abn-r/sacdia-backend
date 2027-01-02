@@ -44640,9 +44640,9 @@
           },
           "password": {
             "type": "string",
-            "description": "Contraseña (mínimo 12 caracteres, mayúscula, minúscula, número y carácter especial @$!%*?&)",
+            "description": "Contraseña (mínimo 8 caracteres, mayúscula, minúscula, número y carácter especial @$!%*?&)",
             "example": "Password123!",
-            "minLength": 12,
+            "minLength": 8,
             "maxLength": 128
           },
           "accepted_terms_version": {
@@ -44743,9 +44743,9 @@
           },
           "password": {
             "type": "string",
-            "description": "Contraseña (mínimo 12 caracteres, mayúscula, minúscula, número y carácter especial @$!%*?&)",
+            "description": "Contraseña (mínimo 8 caracteres, mayúscula, minúscula, número y carácter especial @$!%*?&)",
             "example": "NewPassword123!",
-            "minLength": 12,
+            "minLength": 8,
             "maxLength": 128
           }
         },
@@ -44779,9 +44779,9 @@
           },
           "password": {
             "type": "string",
-            "description": "Contraseña (mínimo 12 caracteres, mayúscula, minúscula, número y carácter especial @$!%*?&)",
+            "description": "Contraseña (mínimo 8 caracteres, mayúscula, minúscula, número y carácter especial @$!%*?&)",
             "example": "NewPassword123!",
-            "minLength": 12,
+            "minLength": 8,
             "maxLength": 128
           }
         },
@@ -49217,9 +49217,9 @@
         "properties": {
           "newPassword": {
             "type": "string",
-            "description": "Contraseña (mínimo 12 caracteres, mayúscula, minúscula, número y carácter especial @$!%*?&)",
+            "description": "Contraseña (mínimo 8 caracteres, mayúscula, minúscula, número y carácter especial @$!%*?&)",
             "example": "SecurePass1!",
-            "minLength": 12,
+            "minLength": 8,
             "maxLength": 128
           }
         },
@@ -56718,9 +56718,9 @@
           },
           "password": {
             "type": "string",
-            "description": "Contraseña (mínimo 12 caracteres, mayúscula, minúscula, número y carácter especial @$!%*?&)",
+            "description": "Contraseña (mínimo 8 caracteres, mayúscula, minúscula, número y carácter especial @$!%*?&)",
             "example": "Password123!",
-            "minLength": 12,
+            "minLength": 8,
             "maxLength": 128
           }
         },

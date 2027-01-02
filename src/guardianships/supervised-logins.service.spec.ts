@@ -286,7 +286,7 @@ afterAll(() => jest.useRealTimers());
 
 describe('assertPasswordPolicy', () => {
   it.each([
-    ['too short', 'Aa1@aaaa'],
+    ['too short', 'Pass1!a'],
     ['no uppercase', 'abcdefghij1@x'],
     ['no digit', 'Abcdefghijk@x'],
     ['no special', 'Abcdefghijk1x'],
