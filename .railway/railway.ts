@@ -22,6 +22,10 @@
 // running (expand/contract, no destructive change in the same release). Never
 // replace it with `prisma db push`.
 //
+// Autodeploy itself is switched on per service in the dashboard. It needs a
+// project member whose Railway account is connected to a GitHub account with
+// access to this repository; without one, merges do not deploy.
+//
 // Secrets are set in the Railway dashboard, never in this file. `preserve()`
 // declares that the variable exists and keeps whatever value Railway holds.
 // Variables matched by `ignore` are left alone. Anything else found on the
@@ -50,6 +54,8 @@ export default defineRailway((ctx) => {
   const api = service('api', {
     source: github('abn-r/sacdia-backend', {
       branch: production ? 'main' : 'preproduction',
+      // "Wait for CI": a commit deploys only after its GitHub Actions pass.
+      checkSuites: true,
     }),
     build: {
       builder: 'RAILPACK',
